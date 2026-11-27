@@ -150,11 +150,13 @@ describe('the report view', () => {
       external: { state: 'not_configured' } });
     expect(data.text).toEqual((await internal.loadEssay(s.mine._id)).text);
     const [own, other] = data.sources;
+    // percent and words are each source's OWN match (sources overlap: 25% + 15% while the overall union is 25%)
     expect(own).toEqual({ sourceId: 's1', number: 1, kind: 'internal', label: 'Another submission in Rubrilo', percent: 25, words: 20, excluded: false,
-      compared: true, spans: [expect.objectContaining({ start: expect.any(Number), end: expect.any(Number) })],
+      compared: true, sameAs: null, alsoIn: [2], spans: [expect.objectContaining({ start: expect.any(Number), end: expect.any(Number) })],
       open: { studentId: String(s.sameClass.student), classId: String(s.a.klass._id), assignmentId: String(s.a.assignment._id), submissionId: String(s.sameClass._id) } });
-    expect(other).toEqual({ sourceId: 's2', number: null, kind: 'internal', label: 'Another submission in Rubrilo', percent: 0, words: 0, excluded: false,
-      compared: true });
+    // another teacher's essay whose words are all inside source 1: its own 15%, its number, "same text as 1"; still no passages, ids or link
+    expect(other).toEqual({ sourceId: 's2', number: 2, kind: 'internal', label: 'Another submission in Rubrilo', percent: 15, words: 12, excluded: false,
+      compared: true, sameAs: 1, alsoIn: [1] });
     const json = JSON.stringify(data);
     expect(json).not.toContain(String(s.otherTeacher._id));
     expect(json).not.toContain(String(s.other.user._id));

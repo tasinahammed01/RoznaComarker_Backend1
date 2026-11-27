@@ -135,3 +135,22 @@ describe('GET /api/similarity/submissions/:id/pdf', () => {
     expect(text).toContain('Another submission in Rubrilo');
   });
 });
+
+describe('the PDF: each source\'s own percentage, the overall line and its note', () => {
+  const OVERLAP = { ...VIEW, overallPercent: 30, matchedWords: 3, totalWords: 10,
+    highlights: [{ start: 0, end: 3, sourceId: 's1' }],
+    sources: [
+      { sourceId: 's1', number: 1, kind: 'internal', label: 'Another submission in Rubrilo', percent: 30, words: 3, excluded: false, compared: true, sameAs: null, alsoIn: [2] },
+      { sourceId: 's2', number: 2, kind: 'internal', label: 'Another submission in Rubrilo', percent: 20, words: 2, excluded: false, compared: true, sameAs: 1, alsoIn: [1] }] };
+  const html = renderSimilarityHtml(OVERLAP, { generatedAt: new Date() });
+  test('every counted source with its own percentage (they may add up to more than the overall), and the note', () => {
+    expect(html).toContain('Overall counts each word once; sources can overlap.');
+    expect(html).toMatch(/data-number="1"[\s\S]*?30%/);
+    expect(html).toMatch(/data-number="2"[\s\S]*?same text as source 1[\s\S]*?20%/);
+  });
+  test('another teacher\'s essay: only its label and percentage, never a name, text or id', () => {
+    expect(html).not.toMatch(/refSubmissionId|refTeacherId|"open"|studentId/);
+    const line = html.slice(html.indexOf('<li data-number="2"'), html.indexOf('</li>', html.indexOf('<li data-number="2"')));
+    expect(line.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()).toBe('2 Another submission in Rubrilo same text as source 1 20%');
+  });
+});
