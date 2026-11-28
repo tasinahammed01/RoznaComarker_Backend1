@@ -186,3 +186,51 @@ describe('computeView: the percentages (server-side, recomputed on every read)',
     expect(v.highlights).toEqual([{ start: t[0].start, end: t[9].end, sourceId: 's1' }, { start: t[15].start, end: t[24].end, sourceId: 's1' }]);
   });
 });
+
+describe('computeView: each source\'s OWN percentage (sources may overlap; the overall stays the union)', () => {
+  const text = words(100);
+  const t = tokenize(text);
+  const span = (a, b) => ({ wordStart: a, wordEnd: b, start: t[a].start, end: t[b - 1].end });
+  const src = (sourceId, spans, over = {}) => ({ sourceId, kind: 'internal', label: 'x', spans, excluded: false, compared: true, ...over });
+
+  test('20 near-identical copies: every source shows its own percentage and a number; none reads 0%', () => {
+    const many = Array.from({ length: 20 }, (_, i) => src(`s${i + 1}`, [span(0, i === 0 ? 92 : 90)]));
+    const v = computeView(many, t);
+    expect(v.overallPercent).toBe(92);
+    expect(v.sources[0]).toMatchObject({ sourceId: 's1', rank: 1, ownPercent: 92, sameAs: null });
+    for (const row of v.sources.slice(1)) {
+      expect(row.ownPercent).toBe(90);
+      expect(row.rank).toBeGreaterThan(1);
+      expect(row.sameAs).toBe(1);                     // only text already shown by source 1
+    }
+    expect(v.sources.every(r => r.ownPercent > 0)).toBe(true);
+  });
+  test('overlapping sources may add up to more than the overall; also-in lists the other sources sharing words (by number)', () => {
+    const v = computeView([src('s1', [span(0, 50)]), src('s2', [span(40, 60)]), src('s3', [span(80, 90)])], t);
+    expect(v.overallPercent).toBe(70);
+    const by = Object.fromEntries(v.sources.map(r => [r.sourceId, r]));
+    expect([by.s1.ownPercent, by.s2.ownPercent, by.s3.ownPercent]).toEqual([50, 20, 10]);
+    expect(by.s1.ownPercent + by.s2.ownPercent + by.s3.ownPercent).toBeGreaterThan(v.overallPercent);
+    expect(by.s1.alsoIn).toEqual([2]);
+    expect(by.s2.alsoIn).toEqual([1]);
+    expect(by.s3.alsoIn).toEqual([]);
+    expect(by.s2.sameAs).toBeNull();                  // it also has words of its own (50-60)
+  });
+  test('after an exclusion the percentages are recomputed; an excluded source has no percentage, number or also-in; restore brings them back', () => {
+    const before = computeView([src('s1', [span(0, 92)]), src('s2', [span(0, 50)]), src('s3', [span(50, 58)])], t);
+    expect(before.overallPercent).toBe(92);
+    const v = computeView([src('s1', [span(0, 92)], { excluded: true }), src('s2', [span(0, 50)]), src('s3', [span(50, 58)])], t);
+    expect(v.overallPercent).toBe(58);
+    const by = Object.fromEntries(v.sources.map(r => [r.sourceId, r]));
+    expect(by.s1).toMatchObject({ ownPercent: null, rank: null, sameAs: null, alsoIn: [] });
+    expect(by.s2).toMatchObject({ ownPercent: 50, rank: 1, sameAs: null, alsoIn: [] });
+    expect(by.s3).toMatchObject({ ownPercent: 8, rank: 2, sameAs: null, alsoIn: [] });
+    expect(before.sources.find(r => r.sourceId === 's2')).toMatchObject({ ownPercent: 50, sameAs: 1, alsoIn: [1] });
+  });
+  test('a source with matched words never reads 0% (rounds to under 1, shown by the client as <1%); one without words has none', () => {
+    const t300 = tokenize(words(300));
+    const v = computeView([src('s1', [{ wordStart: 0, wordEnd: 1, start: 0, end: 3 }]), src('s2', [], { compared: false })], t300);
+    expect(v.sources.find(r => r.sourceId === 's1')).toMatchObject({ ownWords: 1, ownPercent: 0, rank: 1 });
+    expect(v.sources.find(r => r.sourceId === 's2')).toMatchObject({ ownPercent: null, rank: null });
+  });
+});

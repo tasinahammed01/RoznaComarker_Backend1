@@ -45,7 +45,7 @@ function essayHtml(view, numberOf) {
 }
 
 const sourceLine = s => `<li data-number="${s.number ?? ''}"><span class="badge" style="background:${s.number ? colorOf(s.number) : '#eee'}">${s.number ?? '&ndash;'}</span>`
-  + ` <b>${escapeHtml(s.label)}</b>${s.title ? ` &middot; ${escapeHtml(s.title)}` : ''}${s.url ? `<br><span class="url">${escapeHtml(s.url)}</span>` : ''}`
+  + ` <b>${escapeHtml(s.label)}</b>${s.title ? ` &middot; ${escapeHtml(s.title)}` : ''}${Number.isInteger(s.sameAs) ? ` <span class="same">same text as source ${s.sameAs}</span>` : ''}${s.url ? `<br><span class="url">${escapeHtml(s.url)}</span>` : ''}`
   + `<span class="pct">${s.percent === null || s.percent === undefined ? '' : pct(s.percent)}</span></li>`;
 
 /** view: the teacher view of a completed (or expired) report. { generatedAt, title } -> a whole HTML document. */
@@ -68,12 +68,13 @@ h1 { font-size: 16pt; margin: 0 0 2mm; } h2 { font-size: 11pt; margin: 6mm 0 2mm
 .note { background: #fff6e0; border: 1px solid #f0d9a0; padding: 2mm 3mm; margin: 2mm 0; }
 ul.sources { list-style: none; padding: 0; margin: 0; } ul.sources li { padding: 1.5mm 0; border-bottom: 1px solid #e6ecef; position: relative; padding-right: 16mm; }
 .badge { display: inline-block; min-width: 5mm; text-align: center; border-radius: 1mm; font-weight: bold; border: 1px solid #9aa9b3; }
-.pct { position: absolute; right: 0; top: 1.5mm; font-weight: bold; } .url { color: #5a6b77; font-size: 8pt; word-break: break-all; }
+.same { color: #5a6b77; font-size: 8pt; } .pct { position: absolute; right: 0; top: 1.5mm; font-weight: bold; } .url { color: #5a6b77; font-size: 8pt; word-break: break-all; }
 .essay { border: 1px solid #dfe6ea; padding: 4mm; white-space: normal; } mark { border-bottom: 1px solid #6b7b86; } sup { font-size: 6.5pt; font-weight: bold; }
 </style></head><body>
 <h1>Similarity Report</h1>
 <div class="meta">${title ? `${escapeHtml(title)} &middot; ` : ''}Checked ${escapeHtml(dateOf(view.checkedAt))} &middot; Generated ${escapeHtml(dateOf(generatedAt))}</div>
 <p><span class="overall">${pct(view.overallPercent)}</span> of the essay matches other text (${escapeHtml(view.matchedWords)} of ${escapeHtml(view.totalWords)} words; each word counted once).</p>
+<p class="meta">Overall counts each word once; sources can overlap. Each source's percentage is its own match.</p>
 ${notes.map(n => `<div class="note">${escapeHtml(n)}</div>`).join('')}
 ${counted.length ? list('Sources', counted) : '<p>No matching text was found.</p>'}
 ${list('Found but not compared', notCompared)}

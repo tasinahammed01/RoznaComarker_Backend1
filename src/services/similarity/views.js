@@ -53,8 +53,11 @@ async function teacherView({ report, essay, viewerId, checksLeftToday, noticeSho
   const computed = computeView(report.sources || [], essay.tokens);
   const sources = computed.sources.map(row => {
     const source = report.sources.find(s => s.sourceId === row.sourceId);
-    const out = { sourceId: row.sourceId, number: row.rank && row.words > 0 ? row.rank : null, kind: source.kind, label: source.label,
-      percent: row.percent, words: row.words, excluded: row.excluded, compared: row.compared };
+    // percent and words: the source's OWN match (sources may overlap; the overall above is the union, each word once). Every counted source
+    // has a number; sameAs: the number of the source whose highlight shows its words when it has none of its own; alsoIn: sources sharing words.
+    const out = { sourceId: row.sourceId, number: row.rank, kind: source.kind, label: source.label,
+      percent: row.ownPercent, words: row.rank ? row.ownWords : 0, excluded: row.excluded, compared: row.compared };
+    if (row.rank) { out.sameAs = row.sameAs; out.alsoIn = row.alsoIn; }
     if (!row.compared && Number.isFinite(source.approxWords)) out.approxWords = source.approxWords;
     const spans = (source.spans || []).map(sp => ({ start: sp.start, end: sp.end }));
     if (source.kind !== 'internal') {
