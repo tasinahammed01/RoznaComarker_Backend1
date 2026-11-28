@@ -69,6 +69,9 @@ const reportSchema = new Schema({
     minMatchWords: Number,
     internalScope: String
   },
+  // The teacher's "exclude matches shorter than N words" (raised from the check's minimum, at most 50), applied on every read like the
+  // exclusions and kept for the next check. Unset: the check's minimum.
+  viewMinMatchWords: { type: Number, min: 1, max: 50 },
   external: {
     state: { type: String, enum: EXTERNAL_STATES },
     reason: { type: String, maxlength: 64 }

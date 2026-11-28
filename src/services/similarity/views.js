@@ -11,9 +11,10 @@ const Submission = require('../../models/Submission');
 const Class = require('../../models/class.model');
 const { readSettings } = require('./policy');
 const { getProvider } = require('./provider');
-const { computeView } = require('./overall');
+const { computeView, withMinWords } = require('./overall');
 
 const REMOVED = 'A submission that was removed';
+const MAX_VIEW_MIN_MATCH_WORDS = 50;
 const SAME_STUDENT = 'Same student, another assignment';
 const sha256 = value => crypto.createHash('sha256').update(value).digest('hex');
 
@@ -44,6 +45,11 @@ function emptyView({ essay, checksLeftToday, settings, used, noticeShown, env })
     externalAvailable: configured && noticeShown, noticeShown, confirmationNeeded: configured && !noticeShown };
 }
 
+/** The minimum matched run the check itself used (older reports: the current setting). */
+const checkMinOf = (report, settings) => report?.settings?.minMatchWords ?? settings.minMatchWords;
+/** The minimum in use: the teacher's when set, never below the check's (shorter runs were never stored). */
+const viewMinOf = (report, settings) => Math.max(checkMinOf(report, settings), Number.isInteger(report?.viewMinMatchWords) ? report.viewMinMatchWords : 0);
+
 /** The full report for its owning teacher. */
 async function teacherView({ report, essay, viewerId, checksLeftToday, noticeShown, env = process.env }) {
   const { settings } = readSettings(env);
@@ -51,9 +57,13 @@ async function teacherView({ report, essay, viewerId, checksLeftToday, noticeSho
   if (!report) return emptyView({ essay, checksLeftToday, settings, used, noticeShown, env });
   const base = emptyView({ essay, checksLeftToday, settings, used, noticeShown, env });
   const visibility = await internalVisibility(report.sources || [], viewerId);
-  const computed = computeView(report.sources || [], essay.tokens);
+  // the matched runs shorter than the teacher's minimum drop out of the percentages, the highlights and the passages alike
+  const checkMin = checkMinOf(report, settings);
+  const viewMin = viewMinOf(report, settings);
+  const stored = viewMin > checkMin ? withMinWords(report.sources || [], viewMin) : (report.sources || []);
+  const computed = computeView(stored, essay.tokens);
   const sources = computed.sources.map(row => {
-    const source = report.sources.find(s => s.sourceId === row.sourceId);
+    const source = stored.find(s => s.sourceId === row.sourceId);
     // percent and words: the source's OWN match (sources may overlap; the overall above is the union, each word once). Every counted source
     // has a number; sameAs: the number of the source whose highlight shows its words when it has none of its own; alsoIn: sources sharing words.
     // origin: what kind of source this is, for the type line under its name. Internal: removed, same_student, own_class (one of the viewer's
@@ -89,10 +99,10 @@ async function teacherView({ report, essay, viewerId, checksLeftToday, noticeSho
     outdated: Boolean(report.text?.sha256) && report.text.sha256 !== sha256(essay.text),
     text: essay.text, totalWords: computed.totalWords, matchedWords: computed.matchedWords, overallPercent: computed.overallPercent,
     external: { state: report.external?.state || 'skipped', reason: genericReason(report.external?.reason) },
-    settings: { excludeQuotes: report.settings?.excludeQuotes ?? settings.excludeQuotes, minMatchWords: report.settings?.minMatchWords ?? settings.minMatchWords },
+    settings: { excludeQuotes: report.settings?.excludeQuotes ?? settings.excludeQuotes, minMatchWords: checkMin, viewMinMatchWords: viewMin },
     sources, highlights: computed.highlights,
     audit: { provider: audit.provider || null, units: audit.units ?? null, costUsd: audit.costUsd ?? null, resultCount: audit.resultCount ?? null },
     ...(report.status === 'failed' ? { failed: { reason: genericReason(report.errorCode) } } : {}) };
 }
 
-module.exports = { teacherView, emptyView, genericReason, REMOVED, SAME_STUDENT };
+module.exports = { teacherView, emptyView, genericReason, checkMinOf, REMOVED, SAME_STUDENT, MAX_VIEW_MIN_MATCH_WORDS };

@@ -4,7 +4,7 @@
 const { tokenize, quoteMask, PAGE_BREAK } = require('../src/services/similarity/normalize');
 const { shingleHashes, winnow, matchRuns, fnv1a, K, W } = require('../src/services/similarity/fingerprints');
 const { locateFragments, mapForeignSpans } = require('../src/services/similarity/locate');
-const { computeView } = require('../src/services/similarity/overall');
+const { computeView, withMinWords } = require('../src/services/similarity/overall');
 
 const words = n => Array.from({ length: n }, (_, i) => `w${i}`).join(' ');
 
@@ -232,5 +232,30 @@ describe('computeView: each source\'s OWN percentage (sources may overlap; the o
     const v = computeView([src('s1', [{ wordStart: 0, wordEnd: 1, start: 0, end: 3 }]), src('s2', [], { compared: false })], t300);
     expect(v.sources.find(r => r.sourceId === 's1')).toMatchObject({ ownWords: 1, ownPercent: 0, rank: 1 });
     expect(v.sources.find(r => r.sourceId === 's2')).toMatchObject({ ownPercent: null, rank: null });
+  });
+});
+
+describe("withMinWords: the teacher's 'exclude matches shorter than N words' (applied on read, before computeView)", () => {
+  const t = tokenize(words(100));
+  const span = (a, b) => ({ wordStart: a, wordEnd: b, start: t[a].start, end: t[b - 1].end });
+  const src = (sourceId, spans, over = {}) => ({ sourceId, kind: 'web', label: 'Internet source', spans, excluded: false, compared: true, ...over });
+  const sources = [src('s1', [span(0, 8), span(20, 40)]), src('s2', [span(50, 62)]), src('s3', [], { compared: false })];
+  test('drops each matched run shorter than N words; a run of exactly N stays; nothing else changes', () => {
+    const out = withMinWords(sources, 12);
+    expect(out[0].spans).toEqual([span(20, 40)]);
+    expect(out[1].spans).toEqual([span(50, 62)]);
+    expect(out[2]).toEqual(sources[2]);
+    expect(out[0]).toMatchObject({ sourceId: 's1', kind: 'web', excluded: false, compared: true });
+    expect(sources[0].spans).toHaveLength(2);   // the stored sources are not changed
+  });
+  test('the percentages follow: a source with no run left is not counted (no number, no percentage)', () => {
+    expect(computeView(sources, t)).toMatchObject({ matchedWords: 40, overallPercent: 40 });
+    const v = computeView(withMinWords(sources, 13), t);
+    expect(v).toMatchObject({ matchedWords: 20, overallPercent: 20 });
+    expect(v.sources.find(r => r.sourceId === 's2')).toMatchObject({ rank: null, ownPercent: null });
+  });
+  test('no N (or not a number): the sources unchanged', () => {
+    expect(withMinWords(sources, undefined)).toEqual(sources);
+    expect(withMinWords(sources, null)).toEqual(sources);
   });
 });

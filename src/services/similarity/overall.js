@@ -78,4 +78,14 @@ function computeView(sources, tokens) {
     highlights: highlights.map(({ start, end, sourceId }) => ({ start, end, sourceId })) };
 }
 
-module.exports = { computeView, percentOf };
+/**
+ * The teacher's "exclude matches shorter than N words", applied on read like the exclusions: each source keeps only its matched runs of at
+ * least N words (a stored span is one run). Returns new source objects; the stored ones are not changed. No N: the sources as they are.
+ */
+function withMinWords(sources, minWords) {
+  const list = Array.isArray(sources) ? sources : [];
+  if (!Number.isInteger(minWords)) return list;
+  return list.map(source => ({ ...source, spans: (source.spans || []).filter(span => span.wordEnd - span.wordStart >= minWords) }));
+}
+
+module.exports = { computeView, percentOf, withMinWords };
