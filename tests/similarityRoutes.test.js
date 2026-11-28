@@ -151,11 +151,11 @@ describe('the report view', () => {
     expect(data.text).toEqual((await internal.loadEssay(s.mine._id)).text);
     const [own, other] = data.sources;
     // percent and words are each source's OWN match (sources overlap: 25% + 15% while the overall union is 25%)
-    expect(own).toEqual({ sourceId: 's1', number: 1, kind: 'internal', label: 'Another submission in Rubrilo', percent: 25, words: 20, excluded: false,
+    expect(own).toEqual({ sourceId: 's1', number: 1, kind: 'internal', origin: 'own_class', label: 'Another submission in Rubrilo', percent: 25, words: 20, excluded: false,
       compared: true, sameAs: null, alsoIn: [2], spans: [expect.objectContaining({ start: expect.any(Number), end: expect.any(Number) })],
       open: { studentId: String(s.sameClass.student), classId: String(s.a.klass._id), assignmentId: String(s.a.assignment._id), submissionId: String(s.sameClass._id) } });
     // another teacher's essay whose words are all inside source 1: its own 15%, its number, "same text as 1"; still no passages, ids or link
-    expect(other).toEqual({ sourceId: 's2', number: 2, kind: 'internal', label: 'Another submission in Rubrilo', percent: 15, words: 12, excluded: false,
+    expect(other).toEqual({ sourceId: 's2', number: 2, kind: 'internal', origin: 'other_class', label: 'Another submission in Rubrilo', percent: 15, words: 12, excluded: false,
       compared: true, sameAs: 1, alsoIn: [1] });
     const json = JSON.stringify(data);
     expect(json).not.toContain(String(s.otherTeacher._id));
@@ -168,8 +168,18 @@ describe('the report view', () => {
     await checked(s);
     await Submission.deleteOne({ _id: s.sameClass._id });
     const data = (await get(s, s.teacher)).body.data;
-    expect(data.sources[0]).toMatchObject({ label: 'A submission that was removed' });
+    expect(data.sources[0]).toMatchObject({ label: 'A submission that was removed', origin: 'removed' });
     expect(data.sources[0].open).toBeUndefined();
+  });
+  test("origin: the same student's essay for another assignment is same_student (even in the teacher's own class); no id or name in it", async () => {
+    const s = await scene();
+    const later = await classWithEssay({ teacher: s.teacher, label: 'a2' });
+    const sameStudent = await essay({ ...later, studentUser: s.sa.user, text: `${words('d', 6)} ${words('a', 25)}` });
+    await internal.indexSubmission(sameStudent._id);
+    const data = await checked(s);
+    const row = data.sources.find(x => x.label === 'Same student, another assignment');
+    expect(row).toMatchObject({ kind: 'internal', origin: 'same_student' });
+    expect(data.sources.map(x => x.origin).sort()).toEqual(['other_class', 'own_class', 'same_student']);
   });
   test('the essay text changed after the check: outdated', async () => {
     const s = await scene();

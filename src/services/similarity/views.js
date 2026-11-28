@@ -4,6 +4,7 @@
 //   - in the viewer's own class (the other essay's class is still the viewer's): label, percentage, matched passages, and a link to open it;
 //   - anywhere else: the label and the percentage only (never its text, id, student or teacher);
 //   - an essay that no longer exists: "A submission that was removed".
+// Every source carries origin: web, repository, removed, same_student, own_class or other_class (never a teacher's identity).
 // Provider names appear only in the audit block; external failure reasons are generic.
 const crypto = require('crypto');
 const Submission = require('../../models/Submission');
@@ -55,7 +56,9 @@ async function teacherView({ report, essay, viewerId, checksLeftToday, noticeSho
     const source = report.sources.find(s => s.sourceId === row.sourceId);
     // percent and words: the source's OWN match (sources may overlap; the overall above is the union, each word once). Every counted source
     // has a number; sameAs: the number of the source whose highlight shows its words when it has none of its own; alsoIn: sources sharing words.
-    const out = { sourceId: row.sourceId, number: row.rank, kind: source.kind, label: source.label,
+    // origin: what kind of source this is, for the type line under its name. Internal: removed, same_student, own_class (one of the viewer's
+    // classes) or other_class (another teacher's class: never who). Decided here, on read, like the rest of what an internal source shows.
+    const out = { sourceId: row.sourceId, number: row.rank, kind: source.kind, origin: source.kind === 'internal' ? 'removed' : source.kind, label: source.label,
       percent: row.ownPercent, words: row.rank ? row.ownWords : 0, excluded: row.excluded, compared: row.compared };
     if (row.rank) { out.sameAs = row.sameAs; out.alsoIn = row.alsoIn; }
     if (!row.compared && Number.isFinite(source.approxWords)) out.approxWords = source.approxWords;
@@ -69,6 +72,7 @@ async function teacherView({ report, essay, viewerId, checksLeftToday, noticeSho
     }
     const seen = visibility.get(String(source.refSubmissionId));
     if (!seen) { out.label = REMOVED; return out; }
+    out.origin = source.sameStudent ? 'same_student' : seen.own ? 'own_class' : 'other_class';
     if (source.sameStudent) out.label = SAME_STUDENT;
     if (seen.own) {
       if (spans.length) out.spans = spans;
