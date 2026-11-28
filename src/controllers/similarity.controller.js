@@ -11,7 +11,8 @@ const Submission = require('../models/Submission');
 const { similarityEnabled } = require('../services/similarity/policy');
 const internal = require('../services/similarity/internal.service');
 const check = require('../services/similarity/check.service');
-const { teacherView } = require('../services/similarity/views');
+const { teacherView, checkMinOf, MAX_VIEW_MIN_MATCH_WORDS } = require('../services/similarity/views');
+const { readSettings } = require('../services/similarity/policy');
 const { kickSimilarityWorker } = require('../services/similarity/worker');
 
 const NOT_FOUND = Object.freeze({ success: false, code: 'NOT_FOUND', message: 'Not found.' });
@@ -142,6 +143,34 @@ async function restoreAll(req, res, next) {
   } catch (error) { return next(error); }
 }
 
+/**
+ * The teacher's "exclude matches shorter than N words": { minMatchWords, revision, requestId }. N is a whole number from the check's own
+ * minimum up to 50 (shorter runs were never stored). Saved with the report like the exclusions; the answer is the recomputed report.
+ */
+async function setSettings(req, res, next) {
+  try {
+    const input = mutationInput(req, res, { needsExcluded: false });
+    if (!input) return undefined;
+    const { minMatchWords } = req.body || {};
+    if (!Number.isInteger(minMatchWords) || minMatchWords < 1 || minMatchWords > MAX_VIEW_MIN_MATCH_WORDS) {
+      return invalid(res, `minMatchWords must be a whole number up to ${MAX_VIEW_MIN_MATCH_WORDS}.`);
+    }
+    const essay = await ownedEssay(req);
+    if (!essay) return notFound(res);
+    const replay = await SimilarityReport.findOne({ submissionId: essay.submission._id, lastMutationId: input.requestId }).select('_id').lean();
+    if (replay) return res.json({ success: true, data: await viewFor(req, essay) });
+    const current = await SimilarityReport.findOne({ submissionId: essay.submission._id }).select('settings').lean();
+    if (!current) return notFound(res);
+    const floor = checkMinOf(current, readSettings().settings);
+    if (minMatchWords < floor) return invalid(res, `minMatchWords must be at least ${floor} (the check's own minimum).`);
+    const updated = await SimilarityReport.findOneAndUpdate(
+      { submissionId: essay.submission._id, revision: input.revision, status: { $in: VIEWABLE } },
+      { $set: { viewMinMatchWords: minMatchWords, lastMutationId: input.requestId }, $inc: { revision: 1 } }, { returnDocument: 'after' });
+    if (!updated) return refused(req, res, essay, null);
+    return res.json({ success: true, data: await viewFor(req, essay) });
+  } catch (error) { return next(error); }
+}
+
 /** The teacher-only similarity PDF of a completed (or expired) report, with the saved exclusions. 409 before there is one. */
 async function pdf(req, res, next) {
   let outputPath = null;
@@ -182,4 +211,5 @@ const copyleaksExport = kind => async (req, res, next) => {
   } catch (error) { return next(error); }
 };
 
-module.exports = { NOT_FOUND, requireEnabled, hideFromNonTeachers, notice, pdf, getReport, startCheck, retry, setExcluded, restoreAll, copyleaksStatus, copyleaksExport };
+module.exports = { NOT_FOUND, requireEnabled, hideFromNonTeachers, notice, pdf, getReport, startCheck, retry, setExcluded, restoreAll, setSettings,
+  copyleaksStatus, copyleaksExport };

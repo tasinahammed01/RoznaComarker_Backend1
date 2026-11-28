@@ -62,7 +62,8 @@ describe('the switch and who may see it', () => {
     const id = s.mine._id;
     for (const [method, url] of [['get', `/api/similarity/submissions/${id}`], ['post', `/api/similarity/submissions/${id}/checks`],
       ['post', `/api/similarity/submissions/${id}/checks/retry`], ['patch', `/api/similarity/submissions/${id}/sources/s1`],
-      ['post', `/api/similarity/submissions/${id}/sources/restore-all`], ['get', `/api/similarity/submissions/${id}/pdf`],
+      ['post', `/api/similarity/submissions/${id}/sources/restore-all`], ['post', `/api/similarity/submissions/${id}/sources/settings`],
+      ['get', `/api/similarity/submissions/${id}/pdf`],
       ['post', '/api/similarity/webhooks/copyleaks/completed/rb0123456789abcdef01234567']]) {
       const res = await request(app)[method](url).send({});
       expect(res.status).toBe(404);
@@ -151,11 +152,11 @@ describe('the report view', () => {
     expect(data.text).toEqual((await internal.loadEssay(s.mine._id)).text);
     const [own, other] = data.sources;
     // percent and words are each source's OWN match (sources overlap: 25% + 15% while the overall union is 25%)
-    expect(own).toEqual({ sourceId: 's1', number: 1, kind: 'internal', label: 'Another submission in Rubrilo', percent: 25, words: 20, excluded: false,
+    expect(own).toEqual({ sourceId: 's1', number: 1, kind: 'internal', origin: 'own_class', label: 'Another submission in Rubrilo', percent: 25, words: 20, excluded: false,
       compared: true, sameAs: null, alsoIn: [2], spans: [expect.objectContaining({ start: expect.any(Number), end: expect.any(Number) })],
       open: { studentId: String(s.sameClass.student), classId: String(s.a.klass._id), assignmentId: String(s.a.assignment._id), submissionId: String(s.sameClass._id) } });
     // another teacher's essay whose words are all inside source 1: its own 15%, its number, "same text as 1"; still no passages, ids or link
-    expect(other).toEqual({ sourceId: 's2', number: 2, kind: 'internal', label: 'Another submission in Rubrilo', percent: 15, words: 12, excluded: false,
+    expect(other).toEqual({ sourceId: 's2', number: 2, kind: 'internal', origin: 'other_class', label: 'Another submission in Rubrilo', percent: 15, words: 12, excluded: false,
       compared: true, sameAs: 1, alsoIn: [1] });
     const json = JSON.stringify(data);
     expect(json).not.toContain(String(s.otherTeacher._id));
@@ -168,8 +169,18 @@ describe('the report view', () => {
     await checked(s);
     await Submission.deleteOne({ _id: s.sameClass._id });
     const data = (await get(s, s.teacher)).body.data;
-    expect(data.sources[0]).toMatchObject({ label: 'A submission that was removed' });
+    expect(data.sources[0]).toMatchObject({ label: 'A submission that was removed', origin: 'removed' });
     expect(data.sources[0].open).toBeUndefined();
+  });
+  test("origin: the same student's essay for another assignment is same_student (even in the teacher's own class); no id or name in it", async () => {
+    const s = await scene();
+    const later = await classWithEssay({ teacher: s.teacher, label: 'a2' });
+    const sameStudent = await essay({ ...later, studentUser: s.sa.user, text: `${words('d', 6)} ${words('a', 25)}` });
+    await internal.indexSubmission(sameStudent._id);
+    const data = await checked(s);
+    const row = data.sources.find(x => x.label === 'Same student, another assignment');
+    expect(row).toMatchObject({ kind: 'internal', origin: 'same_student' });
+    expect(data.sources.map(x => x.origin).sort()).toEqual(['other_class', 'own_class', 'same_student']);
   });
   test('the essay text changed after the check: outdated', async () => {
     const s = await scene();
@@ -230,6 +241,79 @@ describe('exclude and restore', () => {
     const busy = await patch(s, 's1', { excluded: true, revision: data.revision + 1, requestId: 'y' });
     expect(busy.status).toBe(409);
     expect(busy.body.code).toBe('SIMILARITY_IN_PROGRESS');
+  });
+});
+
+describe("the teacher's setting: exclude matches shorter than N words", () => {
+  const setMin = (s, body, who = s.teacher) => request(app).post(`/api/similarity/submissions/${s.mine._id}/sources/settings`).set(auth(who.token)).send(body);
+  test("the view shows the settings: quotes, the check's minimum, and the minimum in use (the check's until the teacher raises it)", async () => {
+    const s = await scene();
+    const data = await checked(s);
+    expect(data.settings).toEqual({ excludeQuotes: true, minMatchWords: 8, viewMinMatchWords: 8 });
+  });
+  test('raising N recomputes the percentages and the passages at once; the same request id again changes nothing; it is saved with the report', async () => {
+    const s = await scene();
+    const data = await checked(s);
+    const res = await setMin(s, { minMatchWords: 13, revision: data.revision, requestId: 'min-1' });
+    expect(res.status).toBe(200);
+    expect(res.body.data).toMatchObject({ revision: data.revision + 1, overallPercent: 25, settings: { minMatchWords: 8, viewMinMatchWords: 13 } });
+    // the other teacher's essay shares a run of 12 words: no longer counted; source 1 (a run of 20) stays
+    expect(res.body.data.sources.find(x => x.sourceId === 's1')).toMatchObject({ number: 1, percent: 25, alsoIn: [] });
+    expect(res.body.data.sources.find(x => x.sourceId === 's2')).toMatchObject({ number: null, percent: null, excluded: false });
+    const again = await setMin(s, { minMatchWords: 13, revision: data.revision, requestId: 'min-1' });
+    expect(again.status).toBe(200);
+    expect(again.body.data.revision).toBe(data.revision + 1);
+    expect((await get(s, s.teacher)).body.data.settings.viewMinMatchWords).toBe(13);
+    const all = await setMin(s, { minMatchWords: 21, revision: data.revision + 1, requestId: 'min-2' });
+    expect(all.body.data).toMatchObject({ overallPercent: 0, matchedWords: 0, highlights: [] });
+    expect(all.body.data.sources.find(x => x.sourceId === 's1').spans).toBeUndefined();
+    const back = await setMin(s, { minMatchWords: 8, revision: data.revision + 2, requestId: 'min-3' });
+    expect(back.body.data).toMatchObject({ overallPercent: 25, settings: { viewMinMatchWords: 8 } });
+  });
+  test('the setting stays for the next check (like the exclusions)', async () => {
+    const s = await scene();
+    const data = await checked(s);
+    await setMin(s, { minMatchWords: 13, revision: data.revision, requestId: 'keep-1' });
+    const next = await checked(s);
+    expect(next.settings.viewMinMatchWords).toBe(13);
+    expect(next.overallPercent).toBe(25);
+    expect(next.sources.find(x => x.sourceId === 's2')).toMatchObject({ number: null });
+  });
+  test("only from the check's minimum up to 50, a whole number; revision and request id required; stale revision 409 with the report", async () => {
+    const s = await scene();
+    const data = await checked(s);
+    for (const minMatchWords of [7, 51, 12.5, '12', null, undefined]) {
+      expect((await setMin(s, { minMatchWords, revision: data.revision, requestId: 'bad' })).status).toBe(400);
+    }
+    expect((await setMin(s, { minMatchWords: 12, requestId: 'r' })).status).toBe(400);
+    expect((await setMin(s, { minMatchWords: 12, revision: data.revision })).status).toBe(400);
+    expect((await setMin(s, { minMatchWords: 50, revision: data.revision, requestId: 'max' })).status).toBe(200);
+    const stale = await setMin(s, { minMatchWords: 12, revision: data.revision, requestId: 'stale' });
+    expect(stale.status).toBe(409);
+    expect(stale.body.code).toBe('SIMILARITY_REVISION_CONFLICT');
+    expect(stale.body.data.settings.viewMinMatchWords).toBe(50);
+  });
+  test('404 for another teacher, a student and before any report; 409 while a check runs', async () => {
+    const s = await scene();
+    expect((await setMin(s, { minMatchWords: 12, revision: 0, requestId: 'none' })).status).toBe(404);
+    const data = await checked(s);
+    expect((await setMin(s, { minMatchWords: 12, revision: data.revision, requestId: 'o' }, s.other)).status).toBe(404);
+    expect((await setMin(s, { minMatchWords: 12, revision: data.revision, requestId: 'st' }, s.sa)).status).toBe(404);
+    await startCheck(s, s.teacher);
+    const busy = await setMin(s, { minMatchWords: 12, revision: data.revision + 1, requestId: 'busy' });
+    expect(busy.status).toBe(409);
+    expect(busy.body.code).toBe('SIMILARITY_IN_PROGRESS');
+  });
+  test('404 for an audio submission (essays only), even with a report stored for it', async () => {
+    const s = await scene();
+    const data = await checked(s);
+    await Submission.updateOne({ _id: s.mine._id }, { $set: { sourceKind: 'audio' } });
+    expect((await setMin(s, { minMatchWords: 12, revision: data.revision, requestId: 'audio' })).status).toBe(404);
+    expect((await SimilarityReport.findOne({ submissionId: s.mine._id }).lean()).viewMinMatchWords).toBeUndefined();
+  });
+  test('the route has the per-user mutation rate limit, like exclude and restore (source check)', () => {
+    const routes = require('fs').readFileSync(require('path').join(__dirname, '../src/routes/similarity.routes.js'), 'utf8');
+    expect(routes).toMatch(/router\.post\('\/submissions\/:submissionId\/sources\/settings', verifyJwtToken, controller\.hideFromNonTeachers, requireRole\('teacher'\), mutationLimiter, controller\.setSettings\);/);
   });
 });
 

@@ -42,7 +42,7 @@ describe('flowText and the essay in the PDF: lines flow as paragraphs', () => {
     const view = { ...VIEW, text: 'one two\nthree four\n\nfive six', highlights: [{ start: 4, end: 13, sourceId: 's1' }] };
     const html = renderSimilarityHtml(view, { generatedAt: new Date() });
     const essay = html.slice(html.indexOf('<div class="essay">'), html.indexOf('</div>', html.indexOf('<div class="essay">')));
-    expect(essay).toContain('one <mark class="m1" style="background:#f8c9c9">two three<sup>1</sup></mark> four<br><br>five six');
+    expect(essay).toContain('one <mark class="m1" style="background:#f8c9c9"><sup>1</sup>two three</mark> four<br><br>five six');
   });
 });
 
@@ -63,9 +63,9 @@ describe('renderSimilarityHtml', () => {
     expect(html).toMatch(/Found but not compared[\s\S]*Not compared/);
     expect(html).toMatch(/Excluded by the teacher[\s\S]*Published or institutional source/);
   });
-  test('each highlight carries its source number as text, not only a colour', () => {
-    expect(html).toMatch(/<mark class="m1"[^>]*>one<sup>1<\/sup><\/mark>/);
-    expect(html).toMatch(/<mark class="m2"[^>]*>&lt;script&gt;two&lt;\/script&gt;<sup>2<\/sup><\/mark>/);
+  test('each highlight carries its source number as text, at the start of the passage (not only a colour)', () => {
+    expect(html).toMatch(/<mark class="m1"[^>]*><sup>1<\/sup>one<\/mark>/);
+    expect(html).toMatch(/<mark class="m2"[^>]*><sup>2<\/sup>&lt;script&gt;two&lt;\/script&gt;<\/mark>/);
   });
   test('a highlight of a source that does not count (no number) is not marked', () => {
     const out = renderSimilarityHtml({ ...VIEW, highlights: [{ start: 0, end: 3, sourceId: 's4' }] }, { generatedAt: new Date() });
@@ -152,5 +152,69 @@ describe('the PDF: each source\'s own percentage, the overall line and its note'
     expect(html).not.toMatch(/refSubmissionId|refTeacherId|"open"|studentId/);
     const line = html.slice(html.indexOf('<li data-number="2"'), html.indexOf('</li>', html.indexOf('<li data-number="2"')));
     expect(line.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()).toBe('2 Another submission in Rubrilo same text as source 1 20%');
+  });
+});
+
+describe('the PDF: the source type line and the settings in use', () => {
+  const line = (html, n) => { const at = html.indexOf(`<li data-number="${n}"`); return html.slice(at, html.indexOf('</li>', at)).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(); };
+  const ORIGINS = { ...VIEW, sources: [
+    { sourceId: 's1', number: 1, kind: 'web', origin: 'web', label: 'Internet source', title: 'A page', percent: 20, words: 2, excluded: false, compared: true },
+    { sourceId: 's2', number: 2, kind: 'repository', origin: 'repository', label: 'Published or institutional source', percent: 10, words: 1, excluded: false, compared: true },
+    { sourceId: 's3', number: 3, kind: 'internal', origin: 'own_class', label: 'Another submission in Rubrilo', percent: 10, words: 1, excluded: false, compared: true },
+    { sourceId: 's4', number: 4, kind: 'internal', origin: 'other_class', label: 'Another submission in Rubrilo', percent: 10, words: 1, excluded: false, compared: true },
+    { sourceId: 's5', number: 5, kind: 'internal', origin: 'same_student', label: 'Same student, another assignment', percent: 10, words: 1, excluded: false, compared: true },
+    { sourceId: 's6', number: 6, kind: 'internal', origin: 'removed', label: 'A submission that was removed', percent: 10, words: 1, excluded: false, compared: true }] };
+  const html = renderSimilarityHtml(ORIGINS, { generatedAt: new Date() });
+  test('each source shows its type under its name, the same words as the page; never twice, nothing for a removed essay', () => {
+    expect(line(html, 1)).toBe('1 Internet source &middot; A page Web 20%');
+    expect(line(html, 2)).toBe('2 Published or institutional source Academic or repository 10%');
+    expect(line(html, 3)).toBe('3 Another submission in Rubrilo Rubrilo essay 10%');
+    expect(line(html, 4)).toBe('4 Another submission in Rubrilo Another class 10%');
+    expect(line(html, 5)).toBe('5 Same student, another assignment 10%');
+    expect(line(html, 6)).toBe('6 A submission that was removed 10%');
+    expect(html).toContain('<span class="type">Rubrilo essay</span>');
+  });
+  test('the settings in use: quotes, and the shortest match counted (the teacher\'s raised minimum)', () => {
+    const at = view => renderSimilarityHtml(view, { generatedAt: new Date() });
+    expect(at({ ...VIEW, settings: { excludeQuotes: true, minMatchWords: 8, viewMinMatchWords: 8 } }))
+      .toContain('<p class="meta settings">Quotes excluded. Matches shorter than 8 words are not counted.</p>');
+    expect(at({ ...VIEW, settings: { excludeQuotes: false, minMatchWords: 8, viewMinMatchWords: 15 } }))
+      .toContain('<p class="meta settings">Quotes included. Matches shorter than 15 words are not counted.</p>');
+    expect(at(VIEW)).not.toContain('class="meta settings"');
+  });
+  test('the badge sits before the words in the flow (inline, with its own space): it never covers the text', () => {
+    expect(html).toMatch(/sup \{[^}]*margin-right: 0\.6mm[^}]*\}/);
+    expect(html).not.toMatch(/sup \{[^}]*position: absolute/);
+  });
+});
+
+describe('the PDF follows the teacher\'s minimum (route)', () => {
+  test('raising N changes the PDF like the page: fewer highlights, and the setting line', async () => {
+    const a = await classWithEssay({ label: 'm' });
+    const sa = await student(a.klass, 'ma');
+    const sb = await student(a.klass, 'mb');
+    const mine = await essay({ ...a, studentUser: sa.user, text: `${words('a', 30)} ${words('s', 20)} ${words('a', 10, 30)} ${words('t', 10)}` });
+    const other = await essay({ ...a, studentUser: sb.user, text: `${words('b', 10)} ${words('s', 20)} ${words('c', 4)} ${words('t', 10)}` });
+    await internal.indexSubmission(other._id);
+    const auth = { Authorization: `Bearer ${a.teacher.token}` };
+    await request(app).post(`/api/similarity/submissions/${mine._id}/checks`).set(auth).set('Idempotency-Key', 'km').send({});
+    await check.runQueued({ env: process.env });
+    process.env.ENABLE_TEST_PDF_HTTP = 'true';
+    const generator = require('../src/modules/assignmentReportPdfGenerator');
+    const seen = [];
+    jest.spyOn(generator, 'generateAssignmentReportPdf').mockImplementation(async (html, outputPath) => {
+      seen.push(html); await fs.promises.writeFile(outputPath, Buffer.from('%PDF-1.4 fake')); return { path: outputPath, pageCount: 1 };
+    });
+    await request(app).get(`/api/similarity/submissions/${mine._id}/pdf`).set(auth);
+    const view = (await request(app).get(`/api/similarity/submissions/${mine._id}`).set(auth)).body.data;
+    expect(view.overallPercent).toBe(43);   // 30 of 70 words: the runs of 20 and 10
+    await request(app).post(`/api/similarity/submissions/${mine._id}/sources/settings`).set(auth).send({ minMatchWords: 15, revision: view.revision, requestId: 'pm' });
+    await request(app).get(`/api/similarity/submissions/${mine._id}/pdf`).set(auth);
+    expect(seen[0]).toContain('43%');
+    expect(seen[0]).toContain('Matches shorter than 8 words are not counted.');
+    expect(seen[1]).toContain('29%');       // only the run of 20 counts
+    expect(seen[1]).toContain('Matches shorter than 15 words are not counted.');
+    expect((seen[0].match(/<mark /g) || []).length).toBe(2);
+    expect((seen[1].match(/<mark /g) || []).length).toBe(1);
   });
 });

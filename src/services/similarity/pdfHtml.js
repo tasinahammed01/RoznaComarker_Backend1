@@ -1,12 +1,17 @@
 'use strict';
 // The teacher-only similarity PDF as HTML, built from the same view the page shows (views.js), so the saved exclusions and the server's
-// percentages apply. Every text is escaped. Each highlight carries its source number as text (colour is never the only signal). No provider
+// percentages apply. Every text is escaped. Each highlight starts with its source number as text (colour is never the only signal); each
+// source shows its type (origin) and the settings in use (quotes, the shortest match counted) are stated. No provider
 // name appears (the PDF may be shared). The renderer waits for window.__REPORT_READY__.
 
 const COLORS = Object.freeze(['#f8c9c9', '#c9dff8', '#cdeccf', '#f8e2c0', '#e3d1f5', '#c8eeee', '#f5d0e6', '#e6e6b8']);
 const escapeHtml = value => String(value ?? '').replace(/&/gu, '&amp;').replace(/</gu, '&lt;').replace(/>/gu, '&gt;')
   .replace(/"/gu, '&quot;').replace(/'/gu, '&#39;');
 const colorOf = number => COLORS[(Math.max(1, number) - 1) % COLORS.length];
+/** The source type under its name: the same words as the teacher page (frontend utils/similarity-display.ts ORIGIN_TEXT). */
+const ORIGIN_TEXT = Object.freeze({ web: 'Web', repository: 'Academic or repository', own_class: 'Rubrilo essay', same_student: 'Same student, another assignment',
+  other_class: 'Another class', removed: '' });
+const typeOf = s => { const text = ORIGIN_TEXT[s.origin] || ''; return text && text !== s.label ? text : ''; };
 const pct = value => `${value}%`;
 const dateOf = value => { const d = new Date(value); return Number.isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10); };
 
@@ -38,14 +43,14 @@ function essayHtml(view, numberOf) {
     const n = numberOf.get(h.sourceId);
     if (!n || h.start < at || h.end > text.length) continue;
     out += escapeHtml(text.slice(at, h.start));
-    out += `<mark class="m${n}" style="background:${colorOf(n)}">${escapeHtml(text.slice(h.start, h.end))}<sup>${n}</sup></mark>`;
+    out += `<mark class="m${n}" style="background:${colorOf(n)}"><sup>${n}</sup>${escapeHtml(text.slice(h.start, h.end))}</mark>`;
     at = h.end;
   }
   return (out + escapeHtml(text.slice(at))).replace(/\f/gu, '').replace(/\n/gu, '<br>');
 }
 
 const sourceLine = s => `<li data-number="${s.number ?? ''}"><span class="badge" style="background:${s.number ? colorOf(s.number) : '#eee'}">${s.number ?? '&ndash;'}</span>`
-  + ` <b>${escapeHtml(s.label)}</b>${s.title ? ` &middot; ${escapeHtml(s.title)}` : ''}${Number.isInteger(s.sameAs) ? ` <span class="same">same text as source ${s.sameAs}</span>` : ''}${s.url ? `<br><span class="url">${escapeHtml(s.url)}</span>` : ''}`
+  + ` <b>${escapeHtml(s.label)}</b>${s.title ? ` &middot; ${escapeHtml(s.title)}` : ''}${typeOf(s) ? ` <span class="type">${escapeHtml(typeOf(s))}</span>` : ''}${Number.isInteger(s.sameAs) ? ` <span class="same">same text as source ${s.sameAs}</span>` : ''}${s.url ? `<br><span class="url">${escapeHtml(s.url)}</span>` : ''}`
   + `<span class="pct">${s.percent === null || s.percent === undefined ? '' : pct(s.percent)}</span></li>`;
 
 /** view: the teacher view of a completed (or expired) report. { generatedAt, title } -> a whole HTML document. */
@@ -59,6 +64,9 @@ function renderSimilarityHtml(view, { generatedAt = new Date(), title = '' } = {
   if (view.outdated) notes.push('The essay changed after this check. Run a new check for an up-to-date report.');
   if (view.state === 'expired' || view.external?.state === 'expired') notes.push('The internet check did not finish; this report shows the comparison with other Rubrilo essays only.');
   if (view.external?.state === 'failed') notes.push('The internet check could not be completed; this report shows the comparison with other Rubrilo essays only.');
+  const set = view.settings;
+  const settingsLine = set && Number.isInteger(set.viewMinMatchWords ?? set.minMatchWords)
+    ? `<p class="meta settings">Quotes ${set.excludeQuotes ? 'excluded' : 'included'}. Matches shorter than ${escapeHtml(set.viewMinMatchWords ?? set.minMatchWords)} words are not counted.</p>` : '';
   const list = (heading, items) => (items.length ? `<h2>${heading}</h2><ul class="sources">${items.map(sourceLine).join('')}</ul>` : '');
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Similarity Report</title><style>
 @page { size: A4 portrait; margin: 18mm 12mm 16mm; }
@@ -69,12 +77,14 @@ h1 { font-size: 16pt; margin: 0 0 2mm; } h2 { font-size: 11pt; margin: 6mm 0 2mm
 ul.sources { list-style: none; padding: 0; margin: 0; } ul.sources li { padding: 1.5mm 0; border-bottom: 1px solid #e6ecef; position: relative; padding-right: 16mm; }
 .badge { display: inline-block; min-width: 5mm; text-align: center; border-radius: 1mm; font-weight: bold; border: 1px solid #9aa9b3; }
 .same { color: #5a6b77; font-size: 8pt; } .pct { position: absolute; right: 0; top: 1.5mm; font-weight: bold; } .url { color: #5a6b77; font-size: 8pt; word-break: break-all; }
-.essay { border: 1px solid #dfe6ea; padding: 4mm; white-space: normal; } mark { border-bottom: 1px solid #6b7b86; } sup { font-size: 6.5pt; font-weight: bold; }
+.essay { border: 1px solid #dfe6ea; padding: 4mm; white-space: normal; } mark { border-bottom: 1px solid #6b7b86; } sup { font-size: 6.5pt; font-weight: bold; margin-right: 0.6mm; }
+.type { display: block; color: #5a6b77; font-size: 8pt; }
 </style></head><body>
 <h1>Similarity Report</h1>
 <div class="meta">${title ? `${escapeHtml(title)} &middot; ` : ''}Checked ${escapeHtml(dateOf(view.checkedAt))} &middot; Generated ${escapeHtml(dateOf(generatedAt))}</div>
 <p><span class="overall">${pct(view.overallPercent)}</span> of the essay matches other text (${escapeHtml(view.matchedWords)} of ${escapeHtml(view.totalWords)} words; each word counted once).</p>
 <p class="meta">Overall counts each word once; sources can overlap. Each source's percentage is its own match.</p>
+${settingsLine}
 ${notes.map(n => `<div class="note">${escapeHtml(n)}</div>`).join('')}
 ${counted.length ? list('Sources', counted) : '<p>No matching text was found.</p>'}
 ${list('Found but not compared', notCompared)}

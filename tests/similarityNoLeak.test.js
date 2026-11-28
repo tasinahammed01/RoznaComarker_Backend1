@@ -31,7 +31,7 @@ jest.setTimeout(600000);
 const uploadRoot = path.resolve(__dirname, '..', process.env.UPLOAD_BASE_PATH);
 const SENTINELS = ['SIMILARITY_SENTINEL_TITLE', 'sentinel.example.test', 'view.sentinel.example.test', 'Internet source',
   'Published or institutional source', 'Another submission in Rubrilo', 'Same student, another assignment', NOTICE_VERSION, 'similarityNotice',
-  'overallPercent', 'providerAudit', 'externalRef', 'rbsentinel'];
+  'overallPercent', 'providerAudit', 'externalRef', 'rbsentinel', 'own_class', 'other_class', 'same_student'];
 const PROVIDERS = /copyscape|copyleaks/i;
 let fixture, studentJwt;
 
@@ -92,6 +92,20 @@ test('the essay\'s own student and its guest get 404 from every similarity route
   expect((await request(app).get(`/api/similarity/submissions/${id}`).set('Authorization', `Bearer ${studentJwt}`)).status).toBe(404);
   expect((await request(app).get(`/api/similarity/submissions/${fixture.IDS.guest}`).set('X-Guest-Token', fixture.guestToken)).status).toBe(401);
   expect((await request(app).post(`/api/similarity/submissions/${id}/checks`).set('Authorization', `Bearer ${studentJwt}`).set('Idempotency-Key', 'k')).status).toBe(404);
+});
+
+test("the owning teacher's view: origin is the only key added to a source (web, repository, same_student); no teacher id or email", async () => {
+  // The source keys the teacher view had before origin (fix/similarity-source-percent); origin is the one intentional addition.
+  const BEFORE = ['sourceId', 'number', 'kind', 'label', 'percent', 'words', 'excluded', 'compared', 'sameAs', 'alsoIn', 'approxWords', 'title', 'url',
+    'viewUrl', 'spans', 'open'];
+  const teacherJwt = signTestJwt({ id: fixture.IDS.teacher, role: 'teacher', firebaseUid: 'fixture-teacher' });
+  const res = await request(app).get(`/api/similarity/submissions/${fixture.IDS.registered}`).set('Authorization', `Bearer ${teacherJwt}`);
+  expect(res.status).toBe(200);
+  const sources = res.body.data.sources;
+  for (const source of sources) expect(Object.keys(source).filter(k => !BEFORE.includes(k))).toEqual(['origin']);
+  expect(sources.map(x => x.origin)).toEqual(['web', 'repository', 'same_student']);
+  const body = JSON.stringify(res.body);
+  for (const secret of [String(fixture.IDS.otherTeacher), 'other@example.com', 'teacher@example.com', String(fixture.IDS.guest)]) expect(body).not.toContain(secret);
 });
 
 describe('the notice', () => {
