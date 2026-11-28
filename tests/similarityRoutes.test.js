@@ -304,6 +304,13 @@ describe("the teacher's setting: exclude matches shorter than N words", () => {
     expect(busy.status).toBe(409);
     expect(busy.body.code).toBe('SIMILARITY_IN_PROGRESS');
   });
+  test('404 for an audio submission (essays only), even with a report stored for it', async () => {
+    const s = await scene();
+    const data = await checked(s);
+    await Submission.updateOne({ _id: s.mine._id }, { $set: { sourceKind: 'audio' } });
+    expect((await setMin(s, { minMatchWords: 12, revision: data.revision, requestId: 'audio' })).status).toBe(404);
+    expect((await SimilarityReport.findOne({ submissionId: s.mine._id }).lean()).viewMinMatchWords).toBeUndefined();
+  });
   test('the route has the per-user mutation rate limit, like exclude and restore (source check)', () => {
     const routes = require('fs').readFileSync(require('path').join(__dirname, '../src/routes/similarity.routes.js'), 'utf8');
     expect(routes).toMatch(/router\.post\('\/submissions\/:submissionId\/sources\/settings', verifyJwtToken, controller\.hideFromNonTeachers, requireRole\('teacher'\), mutationLimiter, controller\.setSettings\);/);
