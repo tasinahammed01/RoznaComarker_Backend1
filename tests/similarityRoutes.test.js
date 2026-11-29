@@ -93,7 +93,16 @@ describe('GET before any check, and starting a check', () => {
     const res = await get(s, s.teacher);
     expect(res.status).toBe(200);
     expect(res.body.data).toEqual({ state: 'none', eligible: true, reason: null, wordCount: 80, checksLeftToday: 7, checksLeftForSubmission: 3,
-      externalAvailable: false, noticeShown: true, confirmationNeeded: false });
+      externalAvailable: false, noticeShown: true, confirmationNeeded: false, textOrigin: 'ocr' });
+  });
+  test('textOrigin: whether the essay text is a transcription (ocr) or a confirmed exact transcript, for the teacher note', () => {
+    const { emptyView } = require('../src/services/similarity/views');
+    const { readSettings } = require('../src/services/similarity/policy');
+    const base = { essay: { eligible: true, tokens: [{}], origin: 'exact' }, checksLeftToday: 1, settings: readSettings({}).settings, used: 0,
+      noticeShown: true, env: {} };
+    expect(emptyView(base).textOrigin).toBe('exact');
+    expect(emptyView({ ...base, essay: { ...base.essay, origin: 'ocr' } }).textOrigin).toBe('ocr');
+    expect(emptyView({ ...base, essay: { ...base.essay, origin: 'something else' } }).textOrigin).toBeNull();
   });
   test('the external check is offered only with a configured provider and an essay that carries the notice', async () => {
     const s = await scene();

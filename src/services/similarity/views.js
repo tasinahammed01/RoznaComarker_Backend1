@@ -34,7 +34,8 @@ async function internalVisibility(sources, viewerId) {
 /**
  * The panel before any check: { state: 'none', eligible, reason, wordCount, checksLeftToday, checksLeftForSubmission, externalAvailable,
  * noticeShown, confirmationNeeded }. confirmationNeeded: an external provider is configured but the essay has no notice, so the internet
- * check runs only if the teacher confirms permission.
+ * check runs only if the teacher confirms permission. textOrigin: 'ocr' (a transcription whose reading errors can hide internet matches: the
+ * teacher page says so) or 'exact' (a confirmed exact transcript).
  */
 function emptyView({ essay, checksLeftToday, settings, used, noticeShown, env }) {
   const provider = getProvider(env);
@@ -42,7 +43,8 @@ function emptyView({ essay, checksLeftToday, settings, used, noticeShown, env })
   return { state: 'none', eligible: essay.eligible && essay.tokens.length <= settings.maxWords,
     reason: !essay.tokens.length ? 'no_text' : !essay.eligible ? 'transcript_not_confirmed' : essay.tokens.length > settings.maxWords ? 'too_long' : null,
     wordCount: essay.tokens.length, checksLeftToday, checksLeftForSubmission: Math.max(0, settings.checksPerSubmission - used),
-    externalAvailable: configured && noticeShown, noticeShown, confirmationNeeded: configured && !noticeShown };
+    externalAvailable: configured && noticeShown, noticeShown, confirmationNeeded: configured && !noticeShown,
+    textOrigin: ['ocr', 'exact'].includes(essay.origin) ? essay.origin : null };
 }
 
 /** The minimum matched run the check itself used (older reports: the current setting). */
