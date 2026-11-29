@@ -106,6 +106,8 @@ const ALLOWED = {
   'POST /api/submissions/:submissionId/guest-access/revoke': 'guest link management, not an essay feature; the controller refuses registered submissions; it revokes a guest recording too (speakingGuest.test.js)',
   'GET /api/submissions/:submissionId/guest-access/recovery-link': 'guest link management (as above)',
   'POST /api/submissions/:submissionId/guest-access/recovery-link': 'guest link management (as above); a guest recording gets a link to the guest speaking page (speakingGuest.test.js)',
+  'PATCH /api/submissions/:submissionId/guest-email': 'guest link management for essays AND recordings: the owning teacher corrects a guest\'s address (guestEmailChange.test.js "a guest speaking submission")',
+  'GET /api/submissions/:submissionId/guest-email': 'guest link management for essays AND recordings: the edit control\'s state (guestEmailChange.test.js)',
   'POST /api/guest/submissions/:submissionId/recover': 'answers the same public answer for every id (no enumeration); a guest recording gets a link to the guest speaking page (speakingGuest.test.js)',
   'GET /api/pdf/download-worksheet/:submissionId': 'takes a WorksheetSubmission id (another collection); a Submission id finds nothing there',
   'GET /api/pdf/student-worksheet-result/:submissionId': 'takes a WorksheetSubmission id (another collection)',

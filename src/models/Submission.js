@@ -32,6 +32,10 @@ const submissionSchema = new Schema(
     guest: {
       displayName: { type: String, maxlength: 120 },
       normalizedEmail: { type: String, maxlength: 254, select: false },
+      // The owning teacher corrected the address (services/guestEmail.service.js): a counter for concurrent edits (missing = 0), and the
+      // request id of the last change (a repeated request is the same change). Teacher and server only.
+      emailRevision: { type: Number, min: 0, select: false },
+      emailChangeRequestId: { type: String, maxlength: 64, select: false },
       requestHash: { type: String, select: false },
       accessHash: { type: String, select: false },
       resultAccessHash: { type: String, select: false },

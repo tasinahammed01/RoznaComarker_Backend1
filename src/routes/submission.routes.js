@@ -35,6 +35,10 @@ router.get('/:submissionId/guest-access/recovery-link', verifyJwtToken, requireR
 router.post('/:submissionId/guest-access/recovery-link', createSensitiveRateLimiter({ limit: 30, windowMs: 15 * 60 * 1000, reason: 'teacher_recovery_link' }),
   verifyJwtToken, requireRole('teacher'),
   param('submissionId').isMongoId(), handleValidationResult, require('../controllers/teacherRecovery.controller').send);
+// The owning teacher corrects a guest submission's email address (essay or speaking; never an account email). 404 for anyone else.
+const guestEmailLimiter = createUserRateLimiter({ windowMs: 15 * 60 * 1000, limit: 20, event: 'RATE_LIMITED', reason: 'guest_email_change' });
+router.patch('/:submissionId/guest-email', verifyJwtToken, guestEmailLimiter, require('../controllers/guestEmail.controller').change);
+router.get('/:submissionId/guest-email', verifyJwtToken, require('../controllers/guestEmail.controller').status);
 const uploadUserLimiter = createUserRateLimiter({
   windowMs: process.env.UPLOAD_USER_RATE_LIMIT_WINDOW_MS || 15 * 60 * 1000,
   limit: process.env.UPLOAD_USER_RATE_LIMIT_MAX || 30,
