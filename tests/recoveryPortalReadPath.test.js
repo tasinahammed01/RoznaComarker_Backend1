@@ -72,7 +72,7 @@ async function portalSession(email = EMAIL) {
 }
 const readRoutes = submission => {
   const id = String(submission._id), fileId = String(submission.files[0]);
-  return ['', 'presentation', 'feedback', 'ocr-corrections', 'drafts', 'practice', `media/${fileId}/essay.png`,
+  return ['', 'presentation', 'feedback', 'ocr-corrections', 'drafts', 'practice', 'similarity', `media/${fileId}/essay.png`,
     `practice/${new mongoose.Types.ObjectId()}/attempts?activityId=a&questionId=q`].map(suffix => `/api/guest/submissions/${id}/${suffix}`);
 };
 const get = (url, header) => request(app).get(url).set(...header).buffer(true);
@@ -113,6 +113,29 @@ describe('A. opened results are identical via own link and via the portal sessio
     expect(own.status).toBe(409);
     expect(viaPortal).toEqual(own);
     expect(own.body.message).toBe('OCR data is not available');
+  });
+
+  test('the similarity percentage the teacher shows: the same answer via the portal session as via the own link (percentage only)', async () => {
+    const seeded = await seedRealisticGuestResult({ app, assignment: visible, teacher, email: EMAIL, png });
+    const essay = await require('../src/services/similarity/internal.service').loadEssay(seeded.submission._id);
+    expect(essay.tokens.length).toBeGreaterThanOrEqual(5);
+    await require('../src/models/SimilarityReport').create({ submissionId: seeded.submission._id, assignmentId: visible._id, classId: visible.class,
+      teacherId: teacher._id, status: 'completed', studentVisible: true, external: { state: 'completed' },
+      text: { sha256: crypto.createHash('sha256').update(essay.text).digest('hex'), words: essay.tokens.length, origin: 'ocr' },
+      settings: { excludeQuotes: true, minMatchWords: 8 },
+      sources: [{ sourceId: 's1', kind: 'web', label: 'Internet source', title: 'PORTAL_SENTINEL_TITLE', url: 'https://portal-sentinel.example.test/',
+        spans: [{ start: essay.tokens[0].start, end: essay.tokens[4].end, wordStart: 0, wordEnd: 5 }] }] });
+    const previous = process.env.SIMILARITY_ENABLED;
+    process.env.SIMILARITY_ENABLED = 'true';
+    try {
+      const session = await portalSession();
+      const url = `/api/guest/submissions/${seeded.submission._id}/similarity`;
+      const own = comparable(await get(url, ['X-Guest-Token', seeded.guestToken])), viaPortal = comparable(await get(url, ['X-Recovery-Session', session]));
+      expect(own.status).toBe(200);
+      expect(own.body.data).toEqual({ shown: true, percent: Math.round(500 / essay.tokens.length) });
+      expect(viaPortal).toEqual(own);
+      expect(JSON.stringify(viaPortal.body)).not.toMatch(/PORTAL_SENTINEL|portal-sentinel|Internet source/u);
+    } finally { if (previous === undefined) delete process.env.SIMILARITY_ENABLED; else process.env.SIMILARITY_ENABLED = previous; }
   });
 });
 
