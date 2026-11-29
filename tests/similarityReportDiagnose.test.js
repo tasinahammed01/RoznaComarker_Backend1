@@ -1,0 +1,215 @@
+'use strict';
+// scripts/similarityReportDiagnose.js: read-only, prints only metadata of one essay's similarity report (counts, codes, timings, cost).
+// Never the essay text, a source title, a URL, a name, an email, a scan id or any id other than the one asked for.
+process.env.NODE_ENV = 'test';
+const crypto = require('crypto');
+const mongoose = require('mongoose');
+const { connectInMemoryMongo, disconnectInMemoryMongo } = require('./helpers/testServer');
+const { tokenize } = require('../src/services/similarity/normalize');
+
+const script = () => require('../scripts/similarityReportDiagnose.js');
+const oid = () => new mongoose.Types.ObjectId();
+const SECRET_WORD = 'Sentinelword';
+// 107 invented words (no student writing)
+const ESSAY = Array.from({ length: 107 }, (_, i) => (i === 3 ? SECRET_WORD : `word${i}`)).join(' ');
+const SECRETS = [SECRET_WORD, 'DIAG_SENTINEL_TITLE', 'sentinel.diag.example.test', 'view.diag.example.test', 'rbsentinel', 'Sentinel Guestname',
+  'sentinel@diag.invalid', 'SENTINELUSER', 'SENTINELKEY', 'word12'];
+const ENV = { SIMILARITY_ENABLED: 'true', SIMILARITY_PROVIDER: 'copyscape', COPYSCAPE_USERNAME: 'SENTINELUSER', COPYSCAPE_API_KEY: 'SENTINELKEY',
+  COPYSCAPE_TEST_MODE: 'false' };
+const sha = text => crypto.createHash('sha256').update(text).digest('hex');
+const at = (s) => new Date(Date.UTC(2026, 10, 29, 10, 0, s));
+
+let db;
+const ids = {};
+const fakeEssay = text => async () => ({ text, tokens: tokenize(text), origin: 'ocr' });
+
+const baseReport = (submissionId, extra = {}) => ({
+  submissionId, assignmentId: oid(), classId: oid(), teacherId: oid(), status: 'completed', revision: 4, external: { state: 'completed' },
+  text: { sha256: sha(ESSAY), chars: ESSAY.length, words: 107, origin: 'ocr' }, settings: { excludeQuotes: true, minMatchWords: 8, internalScope: 'all' },
+  checks: [{ at: at(0), by: oid(), requestId: 'req-1', textSha256: sha(ESSAY), day: '2026-11-29', permitted: true, permission: 'notice', refunded: false }],
+  job: { attempts: 1, charged: false, retried: false, spendUsd: 0.03, spendDay: '2026-11-29', externalRef: 'rbsentinel000' },
+  providerAudit: { provider: 'copyscape', externalRef: 'rbsentinel000', units: 107, costUsd: 0.03, resultCount: 0, queryWords: 107, at: at(4) },
+  completedAt: at(5), sources: [], ...extra });
+
+const web = (sourceId, extra) => ({ sourceId, kind: 'web', label: 'Internet source', title: 'DIAG_SENTINEL_TITLE', url: 'https://sentinel.diag.example.test/a',
+  viewUrl: 'https://view.diag.example.test/c', compared: true, spans: [], excluded: false, ...extra });
+const span = (wordStart, wordEnd) => ({ start: wordStart * 7, end: wordEnd * 7, wordStart, wordEnd });
+
+async function seed(name, report, submission = {}) {
+  const submissionId = oid();
+  await db.collection('submissions').insertOne({ _id: submissionId, submissionMode: 'guest', guest: { displayName: 'Sentinel Guestname',
+    normalizedEmail: 'sentinel@diag.invalid' }, transcriptText: ESSAY, similarityNotice: { version: 'essay-similarity-2026-11', acceptedAt: at(0) }, ...submission });
+  if (report) await db.collection('similarityreports').insertOne(baseReport(submissionId, report));
+  ids[name] = String(submissionId);
+}
+
+beforeAll(async () => {
+  await connectInMemoryMongo();
+  db = mongoose.connection.db;
+  await seed('nothing', {});
+  await seed('unparsed', { providerAudit: { provider: 'copyscape', units: 107, costUsd: 0.03, resultCount: 3, queryWords: 107, at: at(4) } });
+  await seed('located', {
+    viewMinMatchWords: 10,
+    providerAudit: { provider: 'copyscape', units: 107, costUsd: 0.03, resultCount: 3, queryWords: 107, at: at(4),
+      locate: { returned: 3, withText: 2, runsLocated: 2, runsBelowMin: 5, wordsLocated: 18, fuzzyWords: 'many', fragments: -1 } },
+    sources: [
+      web('s1', { spans: [span(0, 12), span(20, 26)] }),
+      web('s2', { compared: false, approxWords: 30 }),
+      web('s3', { spans: [span(40, 50)], excluded: true }),
+      { sourceId: 's4', kind: 'internal', label: 'Another submission in Rubrilo', refSubmissionId: oid(), refTeacherId: oid(), compared: true,
+        spans: [span(60, 70)], excluded: false }
+    ] });
+  await seed('notPermitted', { external: { state: 'not_permitted' }, providerAudit: undefined,
+    checks: [{ at: at(0), by: oid(), requestId: 'req-2', permitted: false, permission: 'none' }] }, { similarityNotice: undefined });
+  await seed('failed', { status: 'failed', errorCode: 'submission_unavailable <b>', external: { state: 'failed', reason: 'timeout' } });
+  await seed('changed', {});
+  await seed('noReport', null);
+});
+afterAll(() => disconnectInMemoryMongo());
+
+const run = (name, opts = {}) => script().diagnose(db, ids[name], { env: ENV, loadEssay: fakeEssay(ESSAY), ...opts });
+
+test('Copyscape returned nothing: the counts say so and the hint names it', async () => {
+  const out = await run('nothing');
+  expect(out.found).toBe(true);
+  expect(out.report).toMatchObject({ status: 'completed', externalState: 'completed', externalReason: null, errorCode: null, revision: 4 });
+  expect(out.permission).toEqual({ lastCheck: 'notice', permitted: true, noticeRecorded: true, teacherConfirmed: false, checks: 1 });
+  expect(out.provider).toMatchObject({ used: 'copyscape', queryWords: 107, resultCount: 0, units: 107, costUsd: 0.03, estimatedUsd: 0.03 });
+  expect(out.sources).toMatchObject({ webStored: 0, webCompared: 0, webNotCompared: 0, repositoryStored: 0, internalStored: 0 });
+  expect(out.essay).toMatchObject({ wordsNow: 107, wordsAtCheck: 107, origin: 'ocr', changedSinceCheck: false });
+  expect(out.percent).toMatchObject({ overall: 0, external: 0, matchedWords: 0 });
+  expect(out.timing).toEqual({ requestToProviderMs: 4000, requestToCompletedMs: 5000 });
+  expect(out.hints).toContain('PROVIDER_RETURNED_NO_RESULTS');
+  expect(out.hints).not.toContain('RESULTS_COUNTED_BUT_NOT_STORED');
+});
+
+test('Copyscape counted results but none were stored: the parser hint', async () => {
+  const out = await run('unparsed');
+  expect(out.provider.resultCount).toBe(3);
+  expect(out.sources.webStored).toBe(0);
+  expect(out.hints).toContain('RESULTS_COUNTED_BUT_NOT_STORED');
+  expect(out.hints).not.toContain('PROVIDER_RETURNED_NO_RESULTS');
+});
+
+test('located passages, the view minimum and sources that could not be placed are counted per source', async () => {
+  const out = await run('located');
+  expect(out.settings).toMatchObject({ checkMinMatchWords: 8, viewMinMatchWords: 10, excludeQuotes: true });
+  expect(out.sources).toMatchObject({ webStored: 3, webCompared: 2, webNotCompared: 1, notComparedApproxWords: 30, internalStored: 1,
+    spansLocated: 4, spansBelowViewMin: 1, excluded: 1 });
+  // s1: 12 + 6 words located, the 6-word run is below the view minimum of 10; s3 excluded; s4 internal
+  expect(out.perSource).toEqual([
+    { sourceId: 's1', kind: 'web', compared: true, excluded: false, spans: 2, spanWords: [12, 6], spansBelowViewMin: 1, ownWords: 12, ownPercent: 11 },
+    { sourceId: 's2', kind: 'web', compared: false, excluded: false, spans: 0, spanWords: [], spansBelowViewMin: 0, approxWords: 30, ownWords: 0, ownPercent: null },
+    { sourceId: 's3', kind: 'web', compared: true, excluded: true, spans: 1, spanWords: [10], spansBelowViewMin: 0, ownWords: 10, ownPercent: null },
+    { sourceId: 's4', kind: 'internal', compared: true, excluded: false, spans: 1, spanWords: [10], spansBelowViewMin: 0, ownWords: 10, ownPercent: 9 }
+  ]);
+  expect(out.percent).toEqual({ overall: 21, external: 11, matchedWords: 22, totalWords: 107 });
+  // counters stored by the check (when present): numbers only, anything else printed as null
+  expect(out.locate).toEqual({ returned: 3, withText: 2, fragments: null, runsLocated: 2, runsBelowMin: 5, wordsLocated: 18, fuzzyWords: null });
+  expect(out.hints).toEqual(expect.arrayContaining(['SOURCES_NOT_LOCATED', 'SPANS_BELOW_VIEW_MIN']));
+});
+
+test('an older report without locate counters says the split is not stored', async () => {
+  expect((await run('nothing')).locate).toBe('not_stored_for_this_report');
+});
+
+test('internal only: how sending was decided, and the external state', async () => {
+  const out = await run('notPermitted');
+  expect(out.permission).toEqual({ lastCheck: 'none', permitted: false, noticeRecorded: false, teacherConfirmed: false, checks: 1 });
+  expect(out.report.externalState).toBe('not_permitted');
+  expect(out.provider.used).toBeNull();
+  expect(out.hints).toContain('EXTERNAL_NOT_RUN');
+});
+
+test('codes that are not plain codes are withheld; a failed check keeps its codes', async () => {
+  const out = await run('failed');
+  expect(out.report).toMatchObject({ status: 'failed', errorCode: null, externalState: 'failed', externalReason: 'timeout' });
+});
+
+test('an essay that changed since the check is flagged (yes/no only)', async () => {
+  const out = await run('changed', { loadEssay: fakeEssay(`${ESSAY} extra`) });
+  expect(out.essay).toMatchObject({ changedSinceCheck: true, wordsNow: 108, wordsAtCheck: 107 });
+  const gone = await run('changed', { loadEssay: async () => null });
+  expect(gone.essay).toMatchObject({ available: false, changedSinceCheck: null, wordsNow: null });
+  expect(gone.percent.totalWords).toBe(107);   // falls back to the stored word count
+});
+
+test('the environment part: provider, configured and test mode as yes/no, never the username or key', async () => {
+  const out = await run('nothing', { env: { ...ENV, COPYSCAPE_TEST_MODE: 'true' } });
+  expect(out.environment).toMatchObject({ provider: 'copyscape', configured: true, testMode: true, similarityEnabled: true, fullComparisons: 10,
+    minMatchWords: 8 });
+});
+
+test('no report, unknown submission', async () => {
+  expect(await run('noReport')).toMatchObject({ found: true, report: null, hints: ['NO_REPORT'] });
+  expect(await script().diagnose(db, '0123456789abcdef01234567', { env: ENV, loadEssay: fakeEssay(ESSAY) })).toEqual({
+    submissionId: '0123456789abcdef01234567', found: false });
+});
+
+test('nothing secret reaches the output: no text, title, URL, name, email, credential, scan id or any other id', async () => {
+  for (const name of Object.keys(ids)) {
+    const text = JSON.stringify(await run(name));
+    for (const secret of SECRETS) expect(text).not.toContain(secret);
+    const hexIds = (text.match(/[a-f0-9]{24}/gu) || []).filter(id => id !== ids[name]);
+    expect(hexIds).toEqual([]);
+  }
+});
+
+test('the database is only read: every collection is byte-identical afterwards', async () => {
+  const snapshot = async () => {
+    const out = {};
+    for (const { name } of await db.listCollections().toArray()) out[name] = sha(JSON.stringify(await db.collection(name).find({}).sort({ _id: 1 }).toArray()));
+    return out;
+  };
+  const before = await snapshot();
+  for (const name of Object.keys(ids)) await run(name);
+  expect(await snapshot()).toEqual(before);
+});
+
+test('the queries ask only for metadata fields (no text, title, url, name, email, scan id)', async () => {
+  const seen = [];
+  const spy = { collection: name => ({ findOne: async (filter, options) => { seen.push({ name, projection: options?.projection });
+    return name === 'submissions' ? { _id: new mongoose.Types.ObjectId(ids.located) } : null; } }) };
+  await script().diagnose(spy, ids.located, { env: ENV, loadEssay: fakeEssay(ESSAY) });
+  expect(seen.map(s => s.name).sort()).toEqual(['similarityreports', 'submissions']);
+  for (const { projection } of seen) {
+    expect(projection).toBeTruthy();
+    const keys = JSON.stringify(Object.keys(projection));
+    for (const forbidden of ['title', 'url', 'viewUrl', 'externalRef', 'guest', 'email', 'transcript', 'ocr', 'refSubmissionId', 'refTeacherId', '"text"',
+      'teacherId', 'classId', 'assignmentId', 'checks.by', 'requestId', 'permissionConfirmedBy', 'excludedBy', 'student', 'attemptKey']) {
+      expect(keys).not.toContain(forbidden);
+    }
+    expect(Object.values(projection).every(v => v === 1)).toBe(true);   // inclusion only
+  }
+});
+
+describe('command line', () => {
+  const io = (connect) => { const out = [], err = []; return { out, err, io: { stdout: { write: s => out.push(s) }, stderr: { write: s => err.push(s) }, connect,
+    env: ENV, loadEssay: fakeEssay(ESSAY) } }; };
+
+  test('usage errors exit 2 before touching the database', async () => {
+    const connect = jest.fn();
+    for (const argv of [[], ['--submission'], ['--submission', 'not-an-id'], [ids.nothing], ['--submission', ids.nothing, '--extra'], ['--sub', ids.nothing]]) {
+      const t = io(connect);
+      expect(await script().main(argv, t.io)).toBe(2);
+      expect(t.err.join('')).toMatch(/--submission/);
+    }
+    expect(connect).not.toHaveBeenCalled();
+  });
+
+  test('prints JSON, closes the connection; unknown submission exits 1', async () => {
+    const close = jest.fn();
+    const t = io(async () => ({ db, close }));
+    expect(await script().main(['--submission', ids.located], t.io)).toBe(0);
+    expect(JSON.parse(t.out.join('')).sources.webStored).toBe(3);
+    expect(close).toHaveBeenCalled();
+    expect(await script().main(['--submission', '0123456789abcdef01234567'], io(async () => ({ db, close })).io)).toBe(1);
+  });
+
+  test('an error prints its name only, never the connection string', async () => {
+    const t = io(async () => { throw Object.assign(new Error('mongodb://user:PASSWORD123@host/db'), { name: 'MongoServerSelectionError' }); });
+    expect(await script().main(['--submission', ids.nothing], t.io)).toBe(1);
+    expect(t.err.join('')).not.toMatch(/PASSWORD123|mongodb:/u);
+    expect(t.err.join('')).toMatch(/MongoServerSelectionError/u);
+  });
+});
