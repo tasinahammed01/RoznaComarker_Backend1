@@ -110,4 +110,6 @@ async function teacherAttempts(req, res) {
   catch (error) { return handleError(res, error); }
 }
 
-module.exports = { NOT_FOUND, requireEnabled, getSession, start, prepareAttempt, maxDurationFor, commitAttempt, getAttempt, retry, teacherProgress, teacherAttempts };
+// sessionPayload is also the speaking "Student preview" coach view (services/audio/speakingStudentPreview.service.js): one builder for both.
+module.exports = { NOT_FOUND, requireEnabled, getSession, start, prepareAttempt, maxDurationFor, commitAttempt, getAttempt, retry, teacherProgress, teacherAttempts,
+  sessionPayload };

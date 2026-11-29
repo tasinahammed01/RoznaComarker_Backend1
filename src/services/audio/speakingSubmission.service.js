@@ -281,6 +281,19 @@ async function studentStatus({ user, assignmentId, env = process.env }) {
     marked: await isMarked(submission), teacherUploaded: await uploadedByTeacher(submission._id) }), limits: limitsOut };
 }
 
+/**
+ * What studentStatus returns to the student, for one known submission (the owning teacher's "Student preview"; the caller has checked access).
+ * null when the speaking assignment or its class is no longer active (the student would not see it either).
+ */
+async function statusForSubmission({ submission, recording, env = process.env }) {
+  const found = await speakingAssignmentFor(submission.assignment);
+  if (!found) return null;
+  const { limits } = readLimits(env);
+  const limitsOut = { maxRecordingSeconds: effectiveMaxRecordingSeconds(found.assignment, limits), minDurationSeconds: limits.minDurationSeconds, maxFileBytes: limits.maxFileBytes };
+  return { submission: studentView({ submission, recording, assignment: found.assignment, marked: await isMarked(submission),
+    teacherUploaded: await uploadedByTeacher(submission._id) }), limits: limitsOut };
+}
+
 /** Requeues a failed transcription (the owning student or teacher). */
 async function retryTranscription({ user, submissionId }) {
   const context = await accessFor(submissionId, user);
@@ -298,6 +311,6 @@ async function retryTranscription({ user, submissionId }) {
 }
 
 module.exports = { SpeakingError, REQUEST_ID, UNAVAILABLE_MESSAGE, prepareStudentUpload, commitStudentUpload, accessFor, studentStatus, retryTranscription,
-  studentView, teacherView, studentNameFor, studentIdentityFor, isMarked, storageMBFor, releaseStorage, loadRecording,
+  studentView, teacherView, studentNameFor, studentIdentityFor, statusForSubmission, isMarked, storageMBFor, releaseStorage, loadRecording,
   // Shared with the teacher upload (stage 9): storage on the uploader, removal of a replaced recording, the teacher's minutes.
   reserveStorage, discardRecording, teacherHasMinutes };

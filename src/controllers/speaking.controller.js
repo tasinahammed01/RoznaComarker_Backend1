@@ -87,4 +87,15 @@ async function retryAssessment(req, res) {
   }
 }
 
-module.exports = { prepare, commit, maxDurationFor, myStatus, retry, teacherView, result, retryAssessment };
+/** "Student preview": what the student (or guest) sees for this submission, for the owning teacher only (404 for anyone else). Read only. */
+async function studentPreview(req, res) {
+  try {
+    const context = await service.accessFor(req.params.submissionId, req.user);
+    if (!context || context.role !== 'teacher') return res.status(404).json({ success: false, code: 'NOT_FOUND', message: 'Not found.' });
+    const data = await require('../services/audio/speakingStudentPreview.service').studentPreview(context);
+    if (!data) return res.status(404).json({ success: false, code: 'NOT_FOUND', message: 'Not found.' });
+    return res.json({ success: true, data });
+  } catch (error) { return respondError(res, error, 'speaking_student_preview_failed'); }
+}
+
+module.exports = { prepare, commit, maxDurationFor, myStatus, retry, teacherView, result, retryAssessment, studentPreview };
