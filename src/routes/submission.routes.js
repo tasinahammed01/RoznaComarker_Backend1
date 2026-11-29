@@ -357,6 +357,8 @@ router.post('/:submissionId/teacher-annotations/score-review', verifyJwtToken, r
 // { available: false }. Teacher (owner of the submission's assignment and class; other teachers 404, students 403): the panel, save/submit,
 // and an AI draft from this student's writing. WRITING_MODEL_RATE_LIMIT_MAX (saves, default 60) and WRITING_MODEL_AI_RATE_LIMIT_MAX (AI
 // drafts, default 10) per 15 minutes per teacher; an AI draft also runs one at a time per teacher.
+// Similarity: the essay's own student sees the overall percentage only, when the teacher shows it ({ shown, percent? }).
+router.get('/:submissionId/similarity', noStore, verifyJwtToken, refuseAudioSubmission, require('../controllers/similarityStudent.controller').forStudent);
 const writingModel = require('../controllers/writingModel.controller');
 const wmLimit = (name, fallback) => Number(process.env[name]) > 0 ? Number(process.env[name]) : fallback;
 router.get('/:submissionId/writing-model', noStore, verifyJwtToken, refuseAudioSubmission, writingModel.forStudent);
