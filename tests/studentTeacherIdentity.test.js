@@ -139,6 +139,8 @@ const NOT_COVERED = {
   '/api/submissions/:submissionId/teacher-annotations/history': 'teacher only: the controller answers 404 to everyone else (annotationApi.test.js)',
   '/api/submissions/:submissionId/teacher-annotations/preview': 'teacher only: the controller answers 404 to everyone else (annotationApi.test.js)',
   '/api/submissions/:submissionId/teacher-evaluation': 'teacher only (Phase B2): the controller answers 404 to everyone else (teacherEvaluation.test.js)',
+  '/api/submissions/:submissionId/guest-email': 'teacher only: the owning teacher\'s email edit state; 404 to everyone else (guestEmailChange.test.js, speakingTeacherPageNoLeak.test.js)',
+  '/api/speaking/submissions/:submissionId/student-preview': 'teacher only: the owning teacher\'s read-only student preview; 404 to everyone else (speakingStudentPreview.test.js)',
   '/api/submissions/:submissionId/writing-model': 'behind IMPROVED_WRITING_MODEL_ENABLED (off here: 404); returns only { available, text } (writingModel.test.js)',
   '/api/guest/submissions/:submissionId/writing-model': 'behind IMPROVED_WRITING_MODEL_ENABLED (off here: 404); returns only { available, text } (writingModel.test.js)',
   '/api/speaking/:assignmentId/my': 'behind AUDIO_STT_ENABLED (off here: 404); returns only the student\'s own speaking status and limits, no teacher id or email (speakingUpload.test.js, studentSchemaNoLeak.test.js)',

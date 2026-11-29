@@ -115,8 +115,11 @@ describe('static: who may use practice data', () => {
     const users = files.filter(file => USES.test(fs.readFileSync(file, 'utf8')))
       .map(file => path.relative(src, file).split(path.sep).join('/')).sort();
     const allowed = users.filter(file => file.startsWith('services/speakingCoach/') || /^models\/SpeakingPractice(Session|Attempt)\.js$/.test(file));
+    // services/audio/speakingStudentPreview.service.js: the owning teacher's read-only "Student preview" shows the student's own coach view
+    // (getSession, which only reads, and the coach controller's sessionPayload); it never writes practice data (speakingStudentPreview.test.js).
     expect(users.filter(file => !allowed.includes(file))).toEqual(['app.js', 'controllers/speakingCoach.controller.js', 'routes/speakingCoach.routes.js',
-      'routes/speakingGuest.routes.js', 'services/audio/processing.js', 'services/audio/usage.js', 'services/submissionRemoval.service.js'].sort());
+      'routes/speakingGuest.routes.js', 'services/audio/processing.js', 'services/audio/speakingStudentPreview.service.js', 'services/audio/usage.js',
+      'services/submissionRemoval.service.js'].sort());
   });
 });
 
