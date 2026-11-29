@@ -52,6 +52,18 @@ const checkMinOf = (report, settings) => report?.settings?.minMatchWords ?? sett
 /** The minimum in use: the teacher's when set, never below the check's (shorter runs were never stored). */
 const viewMinOf = (report, settings) => Math.max(checkMinOf(report, settings), Number.isInteger(report?.viewMinMatchWords) ? report.viewMinMatchWords : 0);
 
+/**
+ * The live figures of a report on the essay's words, exactly as the teacher sees them: the teacher's exclusions and minimum words applied
+ * on read. The teacher view and the student / guest percentage both use it, so they always agree.
+ */
+function liveFigures(report, essay, settings) {
+  // the matched runs shorter than the teacher's minimum drop out of the percentages, the highlights and the passages alike
+  const checkMin = checkMinOf(report, settings);
+  const viewMin = viewMinOf(report, settings);
+  const stored = viewMin > checkMin ? withMinWords(report.sources || [], viewMin) : (report.sources || []);
+  return { checkMin, viewMin, stored, computed: computeView(stored, essay.tokens) };
+}
+
 /** The full report for its owning teacher. */
 async function teacherView({ report, essay, viewerId, checksLeftToday, noticeShown, env = process.env }) {
   const { settings } = readSettings(env);
@@ -59,11 +71,7 @@ async function teacherView({ report, essay, viewerId, checksLeftToday, noticeSho
   if (!report) return emptyView({ essay, checksLeftToday, settings, used, noticeShown, env });
   const base = emptyView({ essay, checksLeftToday, settings, used, noticeShown, env });
   const visibility = await internalVisibility(report.sources || [], viewerId);
-  // the matched runs shorter than the teacher's minimum drop out of the percentages, the highlights and the passages alike
-  const checkMin = checkMinOf(report, settings);
-  const viewMin = viewMinOf(report, settings);
-  const stored = viewMin > checkMin ? withMinWords(report.sources || [], viewMin) : (report.sources || []);
-  const computed = computeView(stored, essay.tokens);
+  const { checkMin, viewMin, stored, computed } = liveFigures(report, essay, settings);
   const sources = computed.sources.map(row => {
     const source = stored.find(s => s.sourceId === row.sourceId);
     // percent and words: the source's OWN match (sources may overlap; the overall above is the union, each word once). Every counted source
@@ -102,9 +110,9 @@ async function teacherView({ report, essay, viewerId, checksLeftToday, noticeSho
     text: essay.text, totalWords: computed.totalWords, matchedWords: computed.matchedWords, overallPercent: computed.overallPercent,
     external: { state: report.external?.state || 'skipped', reason: genericReason(report.external?.reason) },
     settings: { excludeQuotes: report.settings?.excludeQuotes ?? settings.excludeQuotes, minMatchWords: checkMin, viewMinMatchWords: viewMin },
-    sources, highlights: computed.highlights,
+    sources, highlights: computed.highlights, studentVisible: report.studentVisible === true,
     audit: { provider: audit.provider || null, units: audit.units ?? null, costUsd: audit.costUsd ?? null, resultCount: audit.resultCount ?? null },
     ...(report.status === 'failed' ? { failed: { reason: genericReason(report.errorCode) } } : {}) };
 }
 
-module.exports = { teacherView, emptyView, genericReason, checkMinOf, REMOVED, SAME_STUDENT, MAX_VIEW_MIN_MATCH_WORDS };
+module.exports = { teacherView, emptyView, liveFigures, genericReason, checkMinOf, REMOVED, SAME_STUDENT, MAX_VIEW_MIN_MATCH_WORDS };

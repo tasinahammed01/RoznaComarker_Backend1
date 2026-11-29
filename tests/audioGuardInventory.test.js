@@ -138,6 +138,7 @@ const ALLOWED = {
   'POST /api/similarity/submissions/:submissionId/checks/retry': 'essays only: an audio submission answers 404 (no check is queued)',
   'POST /api/similarity/submissions/:submissionId/sources/restore-all': 'essays only: an audio submission answers 404 (no similarity report)',
   'POST /api/similarity/submissions/:submissionId/sources/settings': 'essays only: an audio submission answers 404 (similarityRoutes.test.js "404 for an audio submission")',
+  'POST /api/similarity/submissions/:submissionId/student-visibility': 'essays only: an audio submission answers 404 (similarityRoutes.test.js "404 for an audio submission" of the toggle)',
   'GET /api/guest/speaking/submissions/:submissionId/coach': 'the speaking feature itself: the guest\'s own speaking practice state and notice (Speaking Coach)',
   'POST /api/guest/speaking/submissions/:submissionId/coach/start': 'the speaking feature itself: the guest starts speaking practice after the notice (Speaking Coach)',
   'POST /api/guest/speaking/submissions/:submissionId/coach/sessions/:sessionId/tasks/:taskId/attempts': 'the speaking feature itself: the guest\'s practice recording (Speaking Coach)',

@@ -84,6 +84,11 @@ async function requestCheck({ userId, submissionId, requestId, confirmPermission
       $push: { checks: { at, by: userId, requestId, textSha256: sha256(essay.text), day: usage.dayOf(at), permitted, permission,
         ...(permission === 'teacher_confirmed' ? { permissionConfirmedBy: userId, permissionConfirmedAt: at } : {}) } } },
       { upsert: true, returnDocument: 'after', lean: true });
+    // "Show percentage to the student" turns on with a check requested now, unless the teacher already chose (true or false)
+    if (typeof report.studentVisible !== 'boolean') {
+      await SimilarityReport.updateOne({ _id: report._id, studentVisible: { $nin: [true, false] } }, { $set: { studentVisible: true } });
+      report.studentVisible = true;
+    }
     return { ok: true, report };
   } catch (error) {
     await usage.releaseCheck(userId, usage.dayOf(at));

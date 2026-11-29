@@ -69,6 +69,10 @@ const reportSchema = new Schema({
     minMatchWords: Number,
     internalScope: String
   },
+  // "Show percentage to the student": the student or guest sees the overall percentage only (no source, passage or count) while true.
+  // Set to true when a check is requested and the field is not set yet (a report from before this field stays hidden until its next check);
+  // the teacher's own choice (true or false) is kept by later checks. Unset or false: hidden.
+  studentVisible: { type: Boolean, default: undefined },
   // The teacher's "exclude matches shorter than N words" (raised from the check's minimum, at most 50), applied on every read like the
   // exclusions and kept for the next check. Unset: the check's minimum.
   viewMinMatchWords: { type: Number, min: 1, max: 50 },

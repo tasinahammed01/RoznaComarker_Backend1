@@ -171,6 +171,27 @@ async function setSettings(req, res, next) {
   } catch (error) { return next(error); }
 }
 
+/**
+ * "Show percentage to the student": { show, revision, requestId }. The student or guest then sees the overall percentage only (no source,
+ * passage or count). Saved with the report; the answer is the report. Changes no percentage and no score.
+ */
+async function setStudentVisibility(req, res, next) {
+  try {
+    const input = mutationInput(req, res, { needsExcluded: false });
+    if (!input) return undefined;
+    if (typeof req.body?.show !== 'boolean') return invalid(res, 'show must be true or false.');
+    const essay = await ownedEssay(req);
+    if (!essay) return notFound(res);
+    const replay = await SimilarityReport.findOne({ submissionId: essay.submission._id, lastMutationId: input.requestId }).select('_id').lean();
+    if (replay) return res.json({ success: true, data: await viewFor(req, essay) });
+    const updated = await SimilarityReport.findOneAndUpdate(
+      { submissionId: essay.submission._id, revision: input.revision, status: { $in: VIEWABLE } },
+      { $set: { studentVisible: req.body.show, lastMutationId: input.requestId }, $inc: { revision: 1 } }, { returnDocument: 'after' });
+    if (!updated) return refused(req, res, essay, null);
+    return res.json({ success: true, data: await viewFor(req, essay) });
+  } catch (error) { return next(error); }
+}
+
 /** A display name fit for the PDF: trimmed, at most 120 characters, and never an email address (some accounts use their email as a name). */
 const printableName = value => { const text = String(value ?? '').trim().slice(0, 120); return text && !text.includes('@') ? text : ''; };
 
@@ -234,4 +255,5 @@ const copyleaksExport = kind => async (req, res, next) => {
 };
 
 module.exports = { NOT_FOUND, requireEnabled, hideFromNonTeachers, notice, pdf, getReport, startCheck, retry, setExcluded, restoreAll, setSettings,
+  setStudentVisibility,
   copyleaksStatus, copyleaksExport };

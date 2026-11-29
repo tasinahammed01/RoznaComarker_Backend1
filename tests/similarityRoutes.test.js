@@ -326,6 +326,80 @@ describe("the teacher's setting: exclude matches shorter than N words", () => {
   });
 });
 
+describe('"Show percentage to the student": studentVisible and its toggle', () => {
+  const setShow = (s, body, who = s.teacher) => request(app).post(`/api/similarity/submissions/${s.mine._id}/student-visibility`).set(auth(who.token)).send(body);
+  test('a check requested now turns it on; the view carries it', async () => {
+    const s = await scene();
+    expect((await get(s, s.teacher)).body.data.studentVisible).toBeUndefined();   // no report: nothing to show
+    const data = await checked(s);
+    expect(data.studentVisible).toBe(true);
+    expect((await SimilarityReport.findOne({ submissionId: s.mine._id }).lean()).studentVisible).toBe(true);
+  });
+  test('a report from before the deploy (no field) stays hidden until a new check is requested', async () => {
+    const s = await scene();
+    await checked(s);
+    await SimilarityReport.updateOne({ submissionId: s.mine._id }, { $unset: { studentVisible: 1 } });
+    expect((await get(s, s.teacher)).body.data.studentVisible).toBe(false);
+    expect((await checked(s)).studentVisible).toBe(true);
+  });
+  test("the teacher's choice to hide it is kept by a new check", async () => {
+    const s = await scene();
+    const data = await checked(s);
+    expect((await setShow(s, { show: false, revision: data.revision, requestId: 'hide-1' })).body.data.studentVisible).toBe(false);
+    expect((await checked(s)).studentVisible).toBe(false);
+  });
+  test('the toggle: saved, revision +1, the same request id again changes nothing; percentages and sources unchanged', async () => {
+    const s = await scene();
+    const data = await checked(s);
+    const off = await setShow(s, { show: false, revision: data.revision, requestId: 'v-1' });
+    expect(off.status).toBe(200);
+    expect(off.body.data).toMatchObject({ studentVisible: false, revision: data.revision + 1, overallPercent: data.overallPercent });
+    expect(off.body.data.sources).toEqual(data.sources);
+    const again = await setShow(s, { show: false, revision: data.revision, requestId: 'v-1' });
+    expect(again.status).toBe(200);
+    expect(again.body.data.revision).toBe(data.revision + 1);
+    const on = await setShow(s, { show: true, revision: data.revision + 1, requestId: 'v-2' });
+    expect(on.body.data).toMatchObject({ studentVisible: true, revision: data.revision + 2 });
+  });
+  test('show must be true or false; revision and request id required; a stale revision is 409 with the report', async () => {
+    const s = await scene();
+    const data = await checked(s);
+    for (const show of ['true', 1, null, undefined]) expect((await setShow(s, { show, revision: data.revision, requestId: 'bad' })).status).toBe(400);
+    expect((await setShow(s, { show: false, requestId: 'r' })).status).toBe(400);
+    expect((await setShow(s, { show: false, revision: data.revision })).status).toBe(400);
+    expect((await setShow(s, { show: false, revision: data.revision, requestId: 'ok' })).status).toBe(200);
+    const stale = await setShow(s, { show: true, revision: data.revision, requestId: 'stale' });
+    expect(stale.status).toBe(409);
+    expect(stale.body.code).toBe('SIMILARITY_REVISION_CONFLICT');
+    expect(stale.body.data.studentVisible).toBe(false);
+  });
+  test('404 for another teacher, a student, before any report, and while the feature is off; 409 while a check runs', async () => {
+    const s = await scene();
+    expect((await setShow(s, { show: false, revision: 0, requestId: 'none' })).status).toBe(404);
+    const data = await checked(s);
+    expect((await setShow(s, { show: false, revision: data.revision, requestId: 'o' }, s.other)).status).toBe(404);
+    expect((await setShow(s, { show: false, revision: data.revision, requestId: 'st' }, s.sa)).status).toBe(404);
+    await startCheck(s, s.teacher);
+    const busy = await setShow(s, { show: false, revision: data.revision + 1, requestId: 'busy' });
+    expect(busy.status).toBe(409);
+    expect(busy.body.code).toBe('SIMILARITY_IN_PROGRESS');
+    process.env.SIMILARITY_ENABLED = 'false';
+    expect((await setShow(s, { show: false, revision: data.revision + 1, requestId: 'off' })).status).toBe(404);
+    expect((await SimilarityReport.findOne({ submissionId: s.mine._id }).lean()).studentVisible).toBe(true);
+  });
+  test('404 for an audio submission of the toggle (essays only), even with a report stored for it', async () => {
+    const s = await scene();
+    const data = await checked(s);
+    await Submission.updateOne({ _id: s.mine._id }, { $set: { sourceKind: 'audio' } });
+    expect((await setShow(s, { show: false, revision: data.revision, requestId: 'audio' })).status).toBe(404);
+    expect((await SimilarityReport.findOne({ submissionId: s.mine._id }).lean()).studentVisible).toBe(true);
+  });
+  test('the route has the per-user mutation rate limit (source check)', () => {
+    const routes = require('fs').readFileSync(require('path').join(__dirname, '../src/routes/similarity.routes.js'), 'utf8');
+    expect(routes).toMatch(/router\.post\('\/submissions\/:submissionId\/student-visibility', verifyJwtToken, controller\.hideFromNonTeachers, requireRole\('teacher'\), mutationLimiter, controller\.setStudentVisibility\);/);
+  });
+});
+
 describe('webhooks', () => {
   test('the provider webhook routes take a large JSON body (the export uploads) and answer 404 unless Copyleaks is fully configured', async () => {
     const big = { text: { value: 'x'.repeat(2 * 1024 * 1024) } };
