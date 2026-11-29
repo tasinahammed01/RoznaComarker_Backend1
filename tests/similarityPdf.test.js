@@ -10,6 +10,7 @@ const check = require('../src/services/similarity/check.service');
 const internal = require('../src/services/similarity/internal.service');
 const { renderSimilarityHtml } = require('../src/services/similarity/pdfHtml');
 const { words, classWithEssay, student, essay } = require('./helpers/similarityFixtures');
+const Submission = require('../src/models/Submission');
 
 jest.setTimeout(300000);
 let app;
@@ -216,5 +217,73 @@ describe('the PDF follows the teacher\'s minimum (route)', () => {
     expect(seen[1]).toContain('Matches shorter than 15 words are not counted.');
     expect((seen[0].match(/<mark /g) || []).length).toBe(2);
     expect((seen[1].match(/<mark /g) || []).length).toBe(1);
+  });
+});
+
+describe('the PDF: the Rubrilo logo and the details block (student, class, teacher, assignment)', () => {
+  const LOGO = require('fs').readFileSync(require('path').join(__dirname, '..', 'src', 'pdf', 'assets', 'rubrilo-logo-horizontal-fullcolor@512w.png')).toString('base64');
+  const detailsOf = html => { const at = html.indexOf('<dl class="details">'); return html.slice(at, html.indexOf('</dl>', at)).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(); };
+  const withoutLogo = html => html.replace(/data:image\/png;base64,[A-Za-z0-9+/=]+/u, 'LOGO');
+  test('the same logo file as the feedback PDF, embedded (no network), with alt text', () => {
+    const html = renderSimilarityHtml(VIEW, { generatedAt: new Date(), details: { student: 'S', className: 'C', teacher: 'T', assignment: 'A' } });
+    expect(html).toContain(`<img src="data:image/png;base64,${LOGO}" width="512" height="164" alt="Rubrilo">`);
+    expect(detailsOf(html)).toBe('Student S Class C Teacher T Assignment A');
+  });
+  test('every value is escaped; a missing value reads "Not available"', () => {
+    const html = renderSimilarityHtml(VIEW, { generatedAt: new Date(), details: { student: '<b>Al</b>', className: '', teacher: null, assignment: 'Essay & <1>' } });
+    expect(html).toContain('&lt;b&gt;Al&lt;/b&gt;');
+    expect(detailsOf(html)).toBe('Student &lt;b&gt;Al&lt;/b&gt; Class Not available Teacher Not available Assignment Essay &amp; &lt;1&gt;');
+  });
+
+  async function rendered(submission, teacherToken) {
+    await request(app).post(`/api/similarity/submissions/${submission._id}/checks`).set('Authorization', `Bearer ${teacherToken}`)
+      .set('Idempotency-Key', `k-${Math.random()}`).send({});
+    await check.runQueued({ env: process.env });
+    process.env.ENABLE_TEST_PDF_HTTP = 'true';
+    const generator = require('../src/modules/assignmentReportPdfGenerator');
+    const seen = [];
+    jest.spyOn(generator, 'generateAssignmentReportPdf').mockImplementation(async (html, outputPath) => {
+      seen.push(html); await fs.promises.writeFile(outputPath, Buffer.from('%PDF-1.4 fake')); return { path: outputPath, pageCount: 1 };
+    });
+    expect((await request(app).get(`/api/similarity/submissions/${submission._id}/pdf`).set('Authorization', `Bearer ${teacherToken}`)).status).toBe(200);
+    return seen[0];
+  }
+  const noIdentifiers = html => {
+    const text = withoutLogo(html);
+    expect(text).not.toMatch(/[\w.+-]+@[\w-]+\.[\w.-]+/u);   // no email anywhere (the CSS @page rule is not one)
+    expect(text).not.toContain('example.com');
+    expect(text).not.toMatch(/\b[a-f0-9]{24}\b/u);        // no database id
+    expect(text).not.toMatch(/copyscape|copyleaks/iu);    // no provider name
+  };
+
+  test('a registered student: display names of the student and the teacher, the class and assignment; no email or id', async () => {
+    const a = await classWithEssay({ label: 'd' });
+    const sa = await student(a.klass, 'Dana Student');
+    const mine = await essay({ ...a, studentUser: sa.user, text: words('d', 40) });
+    const html = await rendered(mine, a.teacher.token);
+    expect(detailsOf(html)).toBe('Student Dana Student Class Class d Teacher d-teacher Assignment Essay d');
+    noIdentifiers(html);
+  });
+  test('a guest: the stored guest name, or "Guest" when none; never the guest email', async () => {
+    const a = await classWithEssay({ label: 'g' });
+    const named = await essay({ ...a, guestEmail: 'guest-one@example.com', text: words('g', 40) });
+    await Submission.updateOne({ _id: named._id }, { $set: { 'guest.displayName': 'Gina Guest' } });
+    expect(detailsOf(await rendered(named, a.teacher.token))).toBe('Student Gina Guest Class Class g Teacher g-teacher Assignment Essay g');
+    jest.restoreAllMocks();
+    const unnamed = await essay({ ...a, guestEmail: 'guest-two@example.com', text: words('h', 40) });
+    await Submission.updateOne({ _id: unnamed._id }, { $unset: { 'guest.displayName': 1 } });
+    const html = await rendered(unnamed, a.teacher.token);
+    expect(detailsOf(html)).toBe('Student Guest Class Class g Teacher g-teacher Assignment Essay g');
+    noIdentifiers(html);
+  });
+  test('a display name that is an email address is never printed', async () => {
+    const a = await classWithEssay({ label: 'e' });
+    const se = await student(a.klass, 'e-student');
+    await require('../src/models/user.model').updateOne({ _id: se.user._id }, { $set: { displayName: 'someone@example.com' } });
+    await require('../src/models/user.model').updateOne({ _id: a.teacher.user._id }, { $set: { displayName: 'teacher@example.com' } });
+    const mine = await essay({ ...a, studentUser: se.user, text: words('e', 40) });
+    const html = await rendered(mine, a.teacher.token);
+    expect(detailsOf(html)).toBe('Student Not available Class Class e Teacher Not available Assignment Essay e');
+    noIdentifiers(html);
   });
 });

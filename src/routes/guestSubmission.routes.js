@@ -50,6 +50,8 @@ router.post('/submissions/:submissionId/practice', createSensitiveRateLimiter({ 
 router.post('/submissions/:submissionId/practice/:sessionId/:activityId', createSensitiveRateLimiter({ limit: 20, reason: 'guest_practice_check' }), requireGuestAccess, refuseAudioSubmission, controller.attempt);
 router.get('/submissions/:submissionId/drafts', requireGuestAccess, refuseAudioSubmission, controller.drafts);
 router.get('/submissions/:submissionId/writing-model', requireGuestAccess, refuseAudioSubmission, require('../controllers/writingModel.controller').forGuest);
+// Similarity: the overall percentage only, when the teacher shows it ({ shown, percent? }); the guest link or a recovery-portal session.
+router.get('/submissions/:submissionId/similarity', requireGuestAccess, refuseAudioSubmission, require('../controllers/similarityStudent.controller').forGuest);
 router.get('/submissions/:submissionId/ocr-corrections', requireGuestAccess, refuseAudioSubmission, require('../controllers/submission.controller').getOcrCorrections);
 router.get('/submissions/:submissionId/pdf', createSensitiveRateLimiter({ limit: 5, reason: 'guest_pdf' }), requireGuestAccess, refuseAudioSubmission, require('../controllers/pdf.controller').downloadSubmissionPdf);
 module.exports = router;

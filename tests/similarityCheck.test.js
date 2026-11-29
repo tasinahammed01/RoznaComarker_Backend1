@@ -145,6 +145,8 @@ describe('the job: internal only, and a synchronous provider', () => {
     expect(doc.sources.map(x => [x.sourceId, x.kind, x.compared])).toEqual([['s1', 'web', true], ['s2', 'web', false], ['s3', 'internal', true]]);
     expect(doc.sources[0].spans.map(x => [x.wordStart, x.wordEnd])).toEqual([[0, 12]]);
     expect(doc.providerAudit).toMatchObject({ provider: 'copyscape', costUsd: 0.04, resultCount: 2, queryWords: 240 });
+    // the locate counters (numbers only): 2 results read, 1 with matched text (1 fragment), one 12-word run located exactly
+    expect(doc.providerAudit.locate).toEqual({ returned: 2, withText: 1, fragments: 1, runsLocated: 1, runsBelowMin: 0, wordsLocated: 12, fuzzyWords: 0 });
     expect((await SimilarityUsage.findOne({ scope: 'global' }).lean()).spendUsd).toBeCloseTo(0.04);
     const plain = await SimilarityReport.findOne({ submissionId: s.mine._id }).lean();
     expect(plain.providerAudit).toBeUndefined();
@@ -317,6 +319,7 @@ describe('the job: an asynchronous provider', () => {
     expect(doc.sources.map(x => [x.kind, x.compared])).toEqual([['web', true], ['repository', false], ['repository', false], ['internal', true]]);
     expect(doc.sources[0].spans.map(x => [x.wordStart, x.wordEnd])).toEqual([[0, 12]]);
     expect(doc.providerAudit).toMatchObject({ provider: 'copyleaks', externalRef: scan, units: 1, costUsd: 0.05 });
+    expect(doc.providerAudit.locate).toMatchObject({ returned: 3, withText: 1, runsLocated: 1, wordsLocated: 12 });
     // late events after completion are acknowledged and ignored
     expect(await check.onCopyleaksExport('crawled', scan, null, headers, F.copyleaksCrawled('x'), ctx)).toBe(200);
     expect((await full(s.mine._id)).status).toBe('completed');

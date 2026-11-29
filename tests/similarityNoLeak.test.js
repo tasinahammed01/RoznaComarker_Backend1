@@ -60,6 +60,41 @@ beforeAll(async () => {
   await SimilarityReport.create([report(fixture.IDS.registered, fixture), report(fixture.IDS.guest, fixture)]);
   await Submission.updateMany({ _id: { $in: [fixture.IDS.registered, fixture.IDS.guest] } },
     { $set: { similarityNotice: { version: NOTICE_VERSION, acceptedAt: new Date() } } });
+  // The percentage is ON for both essays (the teacher shows it and the stored text is current), so every surface below is scanned while
+  // the one allowed field is being served.
+  for (const id of [fixture.IDS.registered, fixture.IDS.guest]) {
+    const { text } = await require('../src/services/similarity/internal.service').loadEssay(id);
+    await SimilarityReport.updateOne({ submissionId: id }, { $set: { studentVisible: true,
+      'text.sha256': require('crypto').createHash('sha256').update(text).digest('hex') } });
+  }
+});
+
+// The only similarity routes a student or guest has: the overall percentage, nothing else.
+const percentSurfaces = () => ({
+  'registered: similarity percentage': () => request(app).get(`/api/submissions/${fixture.IDS.registered}/similarity`).set('Authorization', `Bearer ${studentJwt}`),
+  'guest: similarity percentage': () => request(app).get(`/api/guest/submissions/${fixture.IDS.guest}/similarity`).set('X-Guest-Token', fixture.guestToken)
+});
+
+test('the percentage routes: exactly { shown, percent } (a whole number), nothing of the report, no provider', async () => {
+  for (const [name, call] of Object.entries(percentSurfaces())) {
+    const res = await call();
+    expect({ name, status: res.status }).toEqual({ name, status: 200 });
+    expect(Object.keys(res.body.data).sort()).toEqual(['percent', 'shown']);
+    expect(res.body.data.shown).toBe(true);
+    expect(Number.isInteger(res.body.data.percent)).toBe(true);
+    const body = JSON.stringify(res.body);
+    for (const sentinel of SENTINELS) expect({ name, sentinel, found: body.includes(sentinel) }).toEqual({ name, sentinel, found: false });
+    expect({ name, provider: PROVIDERS.test(body) }).toEqual({ name, provider: false });
+    for (const key of ['source', 'span', 'highlight', 'text', 'words', 'label', 'url', 'title', 'origin', 'provider', 'revision', 'studentVisible']) {
+      expect({ name, key, found: body.includes(`"${key}`) }).toEqual({ name, key, found: false });
+    }
+  }
+});
+test('hidden by the teacher: exactly { shown: false }', async () => {
+  await SimilarityReport.updateMany({}, { $set: { studentVisible: false } });
+  try {
+    for (const [name, call] of Object.entries(percentSurfaces())) expect({ name, data: (await call()).body.data }).toEqual({ name, data: { shown: false } });
+  } finally { await SimilarityReport.updateMany({}, { $set: { studentVisible: true } }); }
 });
 afterAll(async () => {
   delete process.env.SIMILARITY_ENABLED; delete process.env.SIMILARITY_PROVIDER;
