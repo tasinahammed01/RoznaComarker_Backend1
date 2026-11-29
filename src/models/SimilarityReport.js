@@ -105,7 +105,13 @@ const reportSchema = new Schema({
       resultCount: Number,
       queryWords: Number,
       errorId: { type: String, maxlength: 64 },
-      at: Date
+      at: Date,
+      // How the provider's matches were placed on the essay (provider.js resolveSources): counts only, for scripts/similarityReportDiagnose.js.
+      locate: {
+        type: new Schema({ returned: Number, withText: Number, fragments: Number, runsLocated: Number, runsBelowMin: Number, wordsLocated: Number,
+          fuzzyWords: Number }, { _id: false }),
+        default: undefined
+      }
     }, { _id: false }),
     select: false,
     default: undefined

@@ -151,8 +151,8 @@ async function finish(filter, { sources, external, essay, settings, audit }, ctx
   return SimilarityReport.updateOne(filter, { $set: set, $unset: { inQueue: 1, nextAttemptAt: 1, providerPending: 1, 'job.leaseUntil': 1 }, $inc: { revision: 1 } });
 }
 
-const auditOf = (provider, result, ref, ctx) => ({ provider: provider.name, externalRef: ref || undefined, units: result?.units, costUsd: result?.costUsd,
-  resultCount: result?.resultCount, queryWords: result?.queryWords, at: now(ctx) });
+const auditOf = (provider, result, ref, ctx, locate) => ({ provider: provider.name, externalRef: ref || undefined, units: result?.units, costUsd: result?.costUsd,
+  resultCount: result?.resultCount, queryWords: result?.queryWords, at: now(ctx), ...(locate ? { locate } : {}) });
 
 async function releaseSpendOf(report) {
   if (report.job?.spendUsd > 0 && report.job?.spendDay) await usage.adjustSpend(-report.job.spendUsd, report.job.spendDay);
@@ -215,8 +215,9 @@ async function runClaimed(report, ctx) {
   }
   const result = out.result;
   if (Number.isFinite(result.costUsd) && result.costUsd !== spendUsd) await usage.adjustSpend(result.costUsd - spendUsd, spendDay);
-  const externalSources = resolveSources(result, { text: essay.text, tokens: essay.tokens, blocked, settings });
-  return done(externalSources, { state: 'completed' }, auditOf(provider, result, null, ctx));
+  const locate = {};
+  const externalSources = resolveSources(result, { text: essay.text, tokens: essay.tokens, blocked, settings, stats: locate });
+  return done(externalSources, { state: 'completed' }, auditOf(provider, result, null, ctx, locate));
 }
 
 /** Claims and runs up to BATCH queued (or abandoned) checks. Returns how many ran. */
@@ -263,10 +264,11 @@ async function applyOutcome(report, outcome, ctx) {
   if (Number.isFinite(result.costUsd) && report.job.spendDay && result.costUsd !== report.job.spendUsd) {
     await usage.adjustSpend(result.costUsd - (report.job.spendUsd || 0), report.job.spendDay);
   }
-  const externalSources = resolveSources(result, { text: essay.text, tokens: essay.tokens, blocked, settings });
+  const locate = {};
+  const externalSources = resolveSources(result, { text: essay.text, tokens: essay.tokens, blocked, settings, stats: locate });
   const provider = providerByName(audit.provider) || { name: audit.provider };
   await finish(filter, { sources: numberSources(report.sources, externalSources, internalSources), external: { state: 'completed' },
-    audit: auditOf(provider, result, report.job.externalRef, ctx) }, ctx);
+    audit: auditOf(provider, result, report.job.externalRef, ctx, locate) }, ctx);
 }
 
 const copyleaksReady = env => similarityEnabled(env) && providerName(env) === 'copyleaks' && Boolean(webhookConfig(env));
