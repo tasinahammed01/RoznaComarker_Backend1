@@ -294,12 +294,14 @@ describe('a guest uploads a recording', () => {
     await expectNothingKept();
   });
 
-  test('the owning teacher sees it in their speaking view, with the guest\'s display name only', async () => {
+  // Changed on purpose (speaking teacher page, 2026-11): the OWNING teacher's view now carries the guest's address, as the essay "Student
+  // Submissions" page shows it. Students, guests and other teachers never get it (speakingTeacherPageNoLeak.test.js).
+  test('the owning teacher sees it in their speaking view, with the guest\'s display name and address', async () => {
     const { id } = await guestUpload();
     const view = await request(app).get(`/api/speaking/submissions/${id}`).set(auth(f.teacher.token));
     expect(view.status).toBe(200);
-    expect(view.body.data).toEqual(expect.objectContaining({ studentName: 'Dee Guest', studentId: null }));
-    expect(JSON.stringify(view.body)).not.toContain('dee.guest@example.com');
+    expect(view.body.data).toEqual(expect.objectContaining({ studentName: 'Dee Guest', studentId: null, studentEmail: 'dee.guest@example.com', submissionMode: 'guest' }));
+    expect((await request(app).get(`/api/speaking/submissions/${id}`).set(auth(f.otherTeacher.token))).status).toBe(404);
   });
 
   test('logs carry ids and codes only: never the name, the email, the token or a file name', async () => {
