@@ -171,6 +171,27 @@ async function setSettings(req, res, next) {
   } catch (error) { return next(error); }
 }
 
+/** A display name fit for the PDF: trimmed, at most 120 characters, and never an email address (some accounts use their email as a name). */
+const printableName = value => { const text = String(value ?? '').trim().slice(0, 120); return text && !text.includes('@') ? text : ''; };
+
+/**
+ * The PDF's details block: the student's display name (a guest: the stored guest name, else "Guest"), the class name, the teacher's display
+ * name and the assignment title. Never an email or an id. An empty value prints "Not available".
+ */
+async function pdfDetails(essay) {
+  const User = require('../models/user.model');
+  const Class = require('../models/class.model');
+  const [submission, klass, teacher] = await Promise.all([
+    Submission.findById(essay.submission._id).select('student submissionMode guest.displayName').lean(),
+    Class.findById(essay.submission.class).select('name').lean(),
+    User.findById(essay.klass.teacher).select('displayName').lean()]);
+  let student = '';
+  if (submission?.submissionMode === 'guest') student = printableName(submission.guest?.displayName) || 'Guest';
+  else if (submission?.student) student = printableName((await User.findById(submission.student).select('displayName').lean())?.displayName);
+  return { student, className: String(klass?.name || '').trim().slice(0, 120), teacher: printableName(teacher?.displayName),
+    assignment: String(essay.assignment?.title || '').trim().slice(0, 200) };
+}
+
 /** The teacher-only similarity PDF of a completed (or expired) report, with the saved exclusions. 409 before there is one. */
 async function pdf(req, res, next) {
   let outputPath = null;
@@ -181,7 +202,8 @@ async function pdf(req, res, next) {
     if (!VIEWABLE.includes(view.state)) return res.status(409).json({ success: false, code: 'SIMILARITY_NO_REPORT', message: 'There is no similarity report for this essay yet.' });
     if (process.env.NODE_ENV === 'test' && process.env.ENABLE_TEST_PDF_HTTP !== 'true') return res.status(503).json({ success: false, code: 'PDF_UNAVAILABLE', message: 'PDF is unavailable.' });
     const generatedAt = new Date();
-    const html = require('../services/similarity/pdfHtml').renderSimilarityHtml(view, { generatedAt, title: essay.assignment.title });
+    const html = require('../services/similarity/pdfHtml').renderSimilarityHtml(view, { generatedAt, title: essay.assignment.title,
+      details: await pdfDetails(essay) });
     const dir = path.join(os.tmpdir(), 'rubrilo-similarity-pdf');
     await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
     outputPath = path.join(dir, `similarity-${crypto.randomUUID()}.pdf`);
