@@ -98,4 +98,22 @@ async function studentPreview(req, res) {
   } catch (error) { return respondError(res, error, 'speaking_student_preview_failed'); }
 }
 
-module.exports = { prepare, commit, maxDurationFor, myStatus, retry, teacherView, result, retryAssessment, studentPreview };
+/**
+ * "Re-evaluate" (owning teacher; 404 for anyone else): the assessment again from the stored transcript, 1 credit charged on the new result.
+ * Header Idempotency-Key (required): the same key again is the same re-evaluation. 202 with the teacher's result view.
+ */
+async function reevaluate(req, res) {
+  try {
+    const key = String(req.get('Idempotency-Key') || '');
+    if (!/^[A-Za-z0-9._:-]{1,64}$/.test(key)) return res.status(400).json({ success: false, code: 'VALIDATION_ERROR', message: 'An Idempotency-Key header is required.' });
+    const context = await service.accessFor(req.params.submissionId, req.user);
+    if (!context || context.role !== 'teacher') return res.status(404).json({ success: false, code: 'NOT_FOUND', message: 'Not found.' });
+    await require('../services/audio/speakingReevaluation.service').requestReevaluation({ context, requestId: key, teacherId: req.user._id });
+    return res.status(202).json({ success: true, data: await require('../services/audio/speakingResult.service').readResult(context) });
+  } catch (error) {
+    if (error?.statusCode && error.code) return res.status(error.statusCode).json({ success: false, code: error.code, message: error.message });
+    return respondError(res, error, 'speaking_reevaluate_failed');
+  }
+}
+
+module.exports = { prepare, commit, maxDurationFor, myStatus, retry, teacherView, result, retryAssessment, studentPreview, reevaluate };

@@ -344,6 +344,28 @@ const submissionSchema = new Schema(
     evaluationDiagnostics: { type: Schema.Types.Mixed, default: undefined },
     evaluationError: { type: String, trim: true },
     evaluationUpdatedAt: { type: Date },
+    // A speaking result marked again at the owning teacher's request ("Re-evaluate", services/audio/speakingReevaluation.service.js).
+    // active while the run is queued or running; previousStatus / previousJobId put the previous result back when the run does not finish
+    // with a new one; outcome is the code of a run that did not (the teacher's page says why). requestId: a repeated click is the same one.
+    // Server and teacher only: hidden from default queries and stripped from toJSON.
+    speakingReevaluation: {
+      type: new Schema({
+        requestId: { type: String, maxlength: 64 },
+        active: { type: Boolean, default: false },
+        requestedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+        requestedAt: Date,
+        recordingId: { type: Schema.Types.ObjectId },
+        previousStatus: { type: String, maxlength: 32 },
+        previousJobId: { type: String, maxlength: 64 },
+        previousFeedbackStatus: { type: String, maxlength: 32 },
+        previousAssessmentStatus: { type: String, maxlength: 32 },
+        previousAssessmentCompletedAt: Date,
+        outcome: { type: String, maxlength: 64 },
+        finishedAt: Date
+      }, { _id: false }),
+      select: false,
+      default: undefined
+    },
     feedback: {
       type: Schema.Types.ObjectId,
       ref: 'Feedback'
@@ -383,6 +405,7 @@ submissionSchema.set('toJSON',{transform(_doc,ret){
   delete ret.similarityNotice; // server-only, even when a query selected it
   delete ret.teacherAnnotations; // teacher-only, even when a query selected it
   delete ret.teacherUpload; // teacher/server-only, even when a query selected it; teacher endpoints build their own DTO
+  delete ret.speakingReevaluation; // teacher/server-only, even when a query selected it
   for(const page of ret.ocrPages||[])delete page.studentSourceEvidence;
   const source=require('../utils/sourceFidelity').payload(ret);if(source)ret.sourceFidelity=source;return ret;
 }});

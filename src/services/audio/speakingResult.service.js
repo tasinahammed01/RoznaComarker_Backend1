@@ -73,7 +73,9 @@ function fluencyBlock(fluency) {
 async function readResult(context) {
   const audience = context.role === 'teacher' ? 'teacher' : 'student';
   const submission = await Submission.findById(context.submission._id)
-    .select('_id assignment evaluationStatus evaluationErrorCode assessmentStatus writingCorrections correctionStatistics').lean();
+    .select('_id assignment evaluationStatus evaluationErrorCode assessmentStatus writingCorrections correctionStatistics +speakingReevaluation').lean();
+  // A teacher's "Re-evaluate" (speakingReevaluation.service): while it runs the student and the guest read the "being re-marked" message.
+  const reevaluation = submission.speakingReevaluation || null;
   const recording = context.recording ? await AudioRecording.findById(context.recording._id).select('_id status lastErrorCode +derived').lean() : null;
   const stored = await SubmissionFeedback.findOne({ submissionId: submission._id }).lean();
   const feedback = stored ? finalFeedback(stored, submission) : null;
@@ -86,7 +88,8 @@ async function readResult(context) {
   const out = {
     submissionId: String(submission._id), state,
     message: state === 'not_enough_speech' || state === 'not_assessable' ? TERMINAL_MESSAGES[submission.evaluationErrorCode] || null
-      : sttUnavailable ? STT_UNAVAILABLE_MESSAGE : null,
+      : sttUnavailable ? STT_UNAVAILABLE_MESSAGE
+        : state === 'assessing' && reevaluation?.active ? require('./speakingReevaluation.service').REMARKING_MESSAGE : null,
     reason: state === 'not_assessable' ? NOT_ASSESSABLE_REASON[submission.evaluationErrorCode] || null : sttUnavailable ? 'stt_unavailable' : null,
     marksVisible,
     assessedText: recording?.status === 'ready' ? String(recording.derived?.assessorText || '') : null,
@@ -100,7 +103,10 @@ async function readResult(context) {
     runStatus: submission.assessmentStatus || null, relevance: stored?.scoringAudit?.relevance || null,
     droppedCorrections: ready_ ? Number(stored?.scoringAudit?.droppedCorrections || 0) : null, rubricSource: stored?.scoringAudit?.rubricSource || null,
     offTopicCap: ready_ && stored?.scoringAudit?.offTopicCap?.applied ? { cap: stored.scoringAudit.offTopicCap.cap, uncappedScore: stored.scoringAudit.offTopicCap.uncappedScore } : null,
-    canRetryAssessment: ['failed', 'blocked'].includes(state) };
+    canRetryAssessment: ['failed', 'blocked'].includes(state),
+    // "Re-evaluate": a ready result the teacher did not override, not while one runs; and why the last one put the previous result back
+    canReevaluate: state === 'ready' && !reevaluation?.active && stored?.overriddenByTeacher !== true && recording?.status === 'ready',
+    reevaluationOutcome: reevaluation && !reevaluation.active ? reevaluation.outcome || null : null };
 }
 
 module.exports = { readResult, stateOf, OFF_TOPIC_NOTE };

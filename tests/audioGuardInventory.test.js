@@ -113,6 +113,7 @@ const ALLOWED = {
   'GET /api/speaking/submissions/:submissionId': 'the speaking feature itself (teacher view)',
   'GET /api/speaking/submissions/:submissionId/result': 'the speaking feature itself: the assessment result for the owning student or teacher (speakingResult.test.js)',
   'POST /api/speaking/submissions/:submissionId/retry-assessment': 'the speaking feature itself: the owning teacher re-queues a failed or blocked assessment',
+  'POST /api/speaking/submissions/:submissionId/reevaluate': 'the speaking feature itself: the owning teacher marks a marked recording again; an essay submission answers 404 (speakingReevaluate.test.js)',
   'GET /api/speaking/submissions/:submissionId/student-preview': 'the speaking feature itself: the owning teacher\'s read-only student preview; an essay submission answers 404 (speakingStudentPreview.test.js)',
   'GET /api/audio/submissions/:submissionId/media': 'the speaking feature itself (playback)',
   'GET /api/audio/submissions/:submissionId/download': 'the speaking feature itself (teacher download)',
