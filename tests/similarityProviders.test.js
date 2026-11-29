@@ -80,6 +80,31 @@ describe('Copyscape adapter', () => {
       { kind: 'web', title: 'Example page two', url: 'https://example.test/page-two', viewUrl: 'https://view.example.test/c/def',
         compared: false, matchedWords: 9, fragments: null, passages: null }] });
   });
+  test('one result sent as a single object (not an array) is still read; counts given as strings are numbers', async () => {
+    const one = { ...F.copyscapeSearch('matched words here'), count: '1', querywords: '107' };
+    one.result = one.result[0];
+    const fetch = F.fakeFetch([{ match: () => true, reply: { body: one } }]);
+    const out = await copyscape.submit({ text: words('a', 107), words: 107 }, { env: CS_ENV, settings: settings(), fetch });
+    expect(out.result).toMatchObject({ queryWords: 107, resultCount: 1 });
+    expect(out.result.sources).toHaveLength(1);
+    expect(out.result.sources[0]).toMatchObject({ compared: true, fragments: ['matched words here'], matchedWords: 14 });
+  });
+  test('no result field (nothing found) is an empty list; results counted but not readable are logged as counts only', async () => {
+    const logger = require('../src/utils/logger');
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      const none = F.fakeFetch([{ match: () => true, reply: { body: { querywords: 107, cost: 0.03, count: 0 } } }]);
+      const empty = await copyscape.submit({ text: words('a', 107), words: 107 }, { env: CS_ENV, settings: settings(), fetch: none });
+      expect(empty.result).toMatchObject({ resultCount: 0, sources: [] });
+      expect(warn).not.toHaveBeenCalled();
+      const odd = F.fakeFetch([{ match: () => true, reply: { body: { querywords: 107, cost: 0.03, count: 3, result: 'unexpected secret text' } } }]);
+      const lost = await copyscape.submit({ text: words('a', 107), words: 107 }, { env: CS_ENV, settings: settings(), fetch: odd });
+      expect(lost.result).toMatchObject({ resultCount: 3, sources: [] });
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0][0]).toEqual({ event: 'similarity.copyscape.results_unread', count: 3, read: 0 });
+      expect(JSON.stringify(warn.mock.calls)).not.toMatch(/secret|qa\d/u);
+    } finally { warn.mockRestore(); }
+  });
   test('an error answer becomes a coded ProviderError; the key and the text never appear in it', async () => {
     const text = words('secretessay', 30);
     for (const [message, code, charged] of [['No credits remaining', 'insufficient_funds', false], ['Username or API key not valid', 'auth', false],

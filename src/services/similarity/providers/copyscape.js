@@ -5,6 +5,7 @@
 // The key is sent only in the POST body; it is never logged or put in an error.
 const { ProviderError } = require('../provider');
 const { fetchCompat } = require('../../httpClient.service');
+const logger = require('../../../utils/logger');
 
 const ENDPOINT = 'https://www.copyscape.com/api/';
 const name = 'copyscape';
@@ -42,7 +43,12 @@ async function submit({ text, words }, { env, settings, fetch = fetchCompat }) {
   let body;
   try { body = JSON.parse(await response.text()); } catch { throw new ProviderError('bad_response', { retryable: true, charged: true }); }
   if (body && typeof body.error === 'string') throw new ProviderError(codeFor(body.error));
-  const results = Array.isArray(body?.result) ? body.result : [];
+  // The guide documents "a result array of zero or more objects"; never verified against a live reply, so one result sent as a single object
+  // is read too. Results Copyscape counted but we could not read are logged as counts only (never the reply).
+  const raw = body?.result;
+  const results = (Array.isArray(raw) ? raw : (raw && typeof raw === 'object' ? [raw] : [])).filter(r => r && typeof r === 'object');
+  const counted = count(body?.count ?? results.length);
+  if (counted > results.length) logger.warn?.({ event: 'similarity.copyscape.results_unread', count: counted, read: results.length });
   return { state: 'completed', result: {
     units: count(body.querywords), costUsd: Number(body.cost) || 0, queryWords: count(body.querywords), resultCount: count(body.count ?? results.length),
     sources: results.map(r => {
