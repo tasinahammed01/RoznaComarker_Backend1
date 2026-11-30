@@ -33,7 +33,9 @@ async function requestReevaluation({ context, requestId, teacherId, now = () => 
   if (!recording || recording.status !== 'ready' || String(current?.audioRecording) !== String(recording._id)) {
     throw fail(409, 'SPEAKING_REEVALUATION_NOT_READY', 'The recording is not ready to be marked again.');
   }
-  if (BUSY.includes(current.evaluationStatus) || current.speakingReevaluation?.active) {
+  // One left active by a replaced recording (deleted with its queued run) does not count: only one of the current recording does.
+  const activeHere = current.speakingReevaluation?.active && String(current.speakingReevaluation.recordingId) === String(recording._id);
+  if (BUSY.includes(current.evaluationStatus) || activeHere) {
     throw fail(409, 'SPEAKING_REEVALUATION_IN_PROGRESS', 'This recording is already being marked.');
   }
   if (!ALLOWED.includes(current.evaluationStatus)) {
@@ -47,7 +49,8 @@ async function requestReevaluation({ context, requestId, teacherId, now = () => 
   const feedback = await SubmissionFeedback.findOne({ submissionId: submission._id }).select('evaluationStatus').lean();
   const at = now();
   const claimed = await Submission.updateOne(
-    { _id: submission._id, audioRecording: recording._id, evaluationStatus: { $in: ALLOWED }, 'speakingReevaluation.active': { $ne: true } },
+    { _id: submission._id, audioRecording: recording._id, evaluationStatus: { $in: ALLOWED },
+      $or: [{ 'speakingReevaluation.active': { $ne: true } }, { 'speakingReevaluation.recordingId': { $ne: recording._id } }] },
     { $set: { evaluationStatus: 'pending', evaluationErrorCode: null, evaluationError: null,
       speakingReevaluation: { requestId, active: true, requestedBy: teacherId, requestedAt: at, recordingId: recording._id,
         previousStatus: current.evaluationStatus, previousJobId: current.evaluationJobId || null, previousFeedbackStatus: feedback?.evaluationStatus || null,

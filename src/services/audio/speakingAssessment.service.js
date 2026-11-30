@@ -137,6 +137,7 @@ async function failExhausted(recordingId, at) {
   if (!done.modifiedCount) return;
   const submission = await Submission.findOne({ audioRecording: recordingId, sourceKind: 'audio' }).select('_id evaluationJobId').lean();
   if (submission) await markFailed(submission._id, recordingId, submission.evaluationJobId, 'SPEAKING_ASSESSMENT_ATTEMPTS_EXHAUSTED', at);
+  await settle(recordingId, { status: 'failed', code: 'SPEAKING_ASSESSMENT_ATTEMPTS_EXHAUSTED' }, () => at);
 }
 
 async function markFailed(submissionId, recordingId, runId, code, at = new Date()) {
@@ -158,9 +159,13 @@ async function markFailed(submissionId, recordingId, runId, code, at = new Date(
  */
 async function runSpeakingAssessment(recordingId, options = {}) {
   const outcome = await runOnce(recordingId, options);
-  try { await require('./speakingReevaluation.service').settleReevaluation(recordingId, outcome, { now: options.now }); }
-  catch (error) { log({ event: 'speaking_reevaluation_settle_failed', recordingId: String(recordingId), code: safeCode(error) }); }
+  await settle(recordingId, outcome, options.now);
   return outcome;
+}
+
+async function settle(recordingId, outcome, now) {
+  try { await require('./speakingReevaluation.service').settleReevaluation(recordingId, outcome, { now }); }
+  catch (error) { log({ event: 'speaking_reevaluation_settle_failed', recordingId: String(recordingId), code: safeCode(error) }); }
 }
 
 async function runOnce(recordingId, { now = () => new Date(), env = process.env, fetchImpl = globalThis.fetch } = {}) {

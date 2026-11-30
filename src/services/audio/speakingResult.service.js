@@ -75,7 +75,9 @@ async function readResult(context) {
   const submission = await Submission.findById(context.submission._id)
     .select('_id assignment evaluationStatus evaluationErrorCode assessmentStatus writingCorrections correctionStatistics +speakingReevaluation').lean();
   // A teacher's "Re-evaluate" (speakingReevaluation.service): while it runs the student and the guest read the "being re-marked" message.
-  const reevaluation = submission.speakingReevaluation || null;
+  // Only one of the CURRENT recording counts: one left behind by a replaced recording says nothing about the new one.
+  const reevaluation = submission.speakingReevaluation && String(submission.speakingReevaluation.recordingId) === String(context.recording?._id)
+    ? submission.speakingReevaluation : null;
   const recording = context.recording ? await AudioRecording.findById(context.recording._id).select('_id status lastErrorCode +derived').lean() : null;
   const stored = await SubmissionFeedback.findOne({ submissionId: submission._id }).lean();
   const feedback = stored ? finalFeedback(stored, submission) : null;

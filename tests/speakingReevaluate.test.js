@@ -173,6 +173,61 @@ describe('a run that does not finish restores the previous result, uncharged', (
   });
 });
 
+describe('a re-evaluation that its own run never ends', () => {
+  // The teacher upload's replace: the submission points at a new recording, and the old one (with its queued run) is deleted.
+  async function replaced(submission, recording) {
+    const next = await AudioRecording.create({ owner: f.student.user._id, requestId: 'replacement', audioFileId: recording.audioFileId, contentType: 'audio/wav',
+      sizeBytes: 10, durationSeconds: 8, storageChargedTo: f.student.user._id, storageChargedMB: 0, minutesChargedTo: f.teacher.user._id, status: 'ready',
+      submissionId: submission._id, derived: (await AudioRecording.findById(recording._id).select('+derived').lean()).derived });
+    await Submission.updateOne({ _id: submission._id }, { $set: { audioRecording: next._id, evaluationStatus: 'pending' }, $unset: { evaluationJobId: 1 } });
+    await AudioRecording.deleteOne({ _id: recording._id });
+    return next;
+  }
+  test('replaced while queued: the first marking of the new recording is not shown as a re-marking, and it can be re-evaluated once marked', async () => {
+    const { submission, recording } = await assessed();
+    await reevaluate(submission._id, 'old');
+    const next = await replaced(submission, recording);
+    expect((await studentResult(submission._id)).body.data).toMatchObject({ state: 'assessing', message: null });
+    await assessment.enqueueAssessment(next._id);
+    expect((await run(next._id, h.output({ level: 'Good' }))).status).toBe('completed');
+    expect((await teacherResult(submission._id)).body.data).toMatchObject({ state: 'ready', canReevaluate: true, reevaluationOutcome: null });
+    expect((await reevaluate(submission._id, 'new')).status).toBe(202);
+    const after = await state(submission._id);
+    expect(after.speakingReevaluation).toMatchObject({ requestId: 'new', active: true });
+    expect(String(after.speakingReevaluation.recordingId)).toBe(String(next._id));
+  });
+  test('an outcome of the replaced recording is not shown on the new one', async () => {
+    const { submission, recording } = await assessed();
+    await reevaluate(submission._id, 'old');
+    expect((await run(recording._id, '{"broken":true}')).status).toBe('failed');
+    expect((await teacherResult(submission._id)).body.data.reevaluationOutcome).toBe('AI_OUTPUT_VALIDATION_FAILED');
+    await replaced(submission, recording);
+    expect((await teacherResult(submission._id)).body.data.reevaluationOutcome).toBeNull();
+  });
+  test('attempts used up by interrupted runs (the sweep ends it): the previous result is back, uncharged, and can be marked again', async () => {
+    const { submission, recording } = await assessed();
+    const before = (await teacherResult(submission._id)).body.data.result.overallScore;
+    const previousJob = (await state(submission._id)).evaluationJobId;
+    const creditsBefore = await credits();
+    await reevaluate(submission._id, 'crash');
+    await Submission.updateOne({ _id: submission._id }, { $set: { evaluationStatus: 'processing', evaluationJobId: 'crashed-run' } });
+    await SubmissionFeedback.updateOne({ submissionId: submission._id }, { $set: { evaluationJobId: 'crashed-run' } });
+    await AudioRecording.updateOne({ _id: recording._id }, { $set: { assessmentAttempts: 2, assessmentLeaseUntil: new Date(0) } });
+    expect((await assessment.sweepAssessments({ env: h.TEST_ENV, fetchImpl: () => { throw new Error('no model call expected'); } })).exhausted).toBe(1);
+    const teacher = (await teacherResult(submission._id)).body.data;
+    expect(teacher).toMatchObject({ state: 'ready', canReevaluate: true, reevaluationOutcome: 'SPEAKING_ASSESSMENT_ATTEMPTS_EXHAUSTED' });
+    expect(teacher.result.overallScore).toBe(before);
+    expect((await state(submission._id)).evaluationJobId).toBe(previousJob);
+    expect(await credits()).toBe(creditsBefore);
+  });
+  test('a student cannot replace a recording while it is being re-marked', async () => {
+    const { submission } = await assessed();
+    await reevaluate(submission._id);
+    const { isMarked } = require('../src/services/audio/speakingSubmission.service');
+    expect(await isMarked(await Submission.findById(submission._id).lean())).toBe(true);
+  });
+});
+
 describe('who pays', () => {
   test('a guest\'s recording: the owning teacher\'s wallet', async () => {
     const { submission, recording } = await assessed();
