@@ -53,6 +53,10 @@ async function owned(teacherId, submissionId) {
 
 const stateOf = submission => ({ email: submission.guest?.normalizedEmail || null, revision: Number(submission.guest?.emailRevision || 0) });
 
+/** Whether a guest submission of another assignment in this class has the address (a note for the teacher, never a refusal). */
+const usedElsewhereInClass = async (submission, email) => Boolean(await Submission.exists({ _id: { $ne: submission._id }, class: submission.class,
+  assignment: { $ne: submission.assignment }, submissionMode: 'guest', 'guest.normalizedEmail': email }));
+
 /** The answer for a request id that already changed this address (a repeated click). */
 async function replay(teacherId, submission, requestId) {
   const record = await SubmissionEmailChange.findOne({ teacherId, requestId, submissionId: submission._id }).lean();
@@ -60,7 +64,8 @@ async function replay(teacherId, submission, requestId) {
   return { changed: true, email, emailMasked: maskEmail(email), revision,
     revoked: record ? { submitLink: Boolean(record.revoked?.submitLink), resultLink: Boolean(record.revoked?.resultLink), recoveryLinks: record.revoked?.recoveryLinks || 0 }
       : { submitLink: false, resultLink: false, recoveryLinks: 0 },
-    newLink: record?.newLink || 'skipped', ...(record?.newLinkCode ? { newLinkCode: record.newLinkCode } : {}) };
+    newLink: record?.newLink || 'skipped', ...(record?.newLinkCode ? { newLinkCode: record.newLinkCode } : {}),
+    usedElsewhereInClass: await usedElsewhereInClass(submission, email) };
 }
 
 async function changeGuestEmail({ teacherId, submissionId, email, revision, requestId, sendLink = true, now = () => new Date() }) {
@@ -121,18 +126,19 @@ async function changeGuestEmail({ teacherId, submissionId, email, revision, requ
       requestId, at, sourceKind: submission.sourceKind === 'audio' ? 'audio' : 'essay', revoked, newLink, ...(newLinkCode ? { newLinkCode } : {}) });
   } catch { logger.warn({ event: 'guest_email_audit_failed', submissionId: String(submission._id) }); }
 
-  return { changed: true, email: next, emailMasked: maskEmail(next), revision: revision + 1, revoked, newLink, ...(newLinkCode ? { newLinkCode } : {}) };
+  return { changed: true, email: next, emailMasked: maskEmail(next), revision: revision + 1, revoked, newLink, ...(newLinkCode ? { newLinkCode } : {}),
+    usedElsewhereInClass: await usedElsewhereInClass(submission, next) };
 }
 
 /**
- * What the edit control shows: { editable, reason: null | 'registered' | 'revoked', email (a guest's address only), revision }. A registered
+ * What the edit control shows: { editable, reason: null | 'registered' | 'revoked', email and emailMasked (a guest's address only), revision }. A registered
  * student's account email is never returned here (the page already shows it, read only).
  */
 async function status({ teacherId, submissionId }) {
   const submission = await owned(teacherId, submissionId);
-  if (submission.submissionMode !== 'guest') return { editable: false, reason: 'registered', email: null, revision: 0 };
+  if (submission.submissionMode !== 'guest') return { editable: false, reason: 'registered', email: null, emailMasked: null, revision: 0 };
   const { email, revision } = stateOf(submission);
-  return { editable: !submission.guest?.revokedAt, reason: submission.guest?.revokedAt ? 'revoked' : null, email, revision };
+  return { editable: !submission.guest?.revokedAt, reason: submission.guest?.revokedAt ? 'revoked' : null, email, emailMasked: maskEmail(email), revision };
 }
 
 module.exports = { changeGuestEmail, status };

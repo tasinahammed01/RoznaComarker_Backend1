@@ -112,7 +112,7 @@ describe('the change', () => {
     const res = await change(id, { email: `  ${NEW.toUpperCase()} `, revision: 0, requestId: 'c-1' });
     expect(res.status).toBe(200);
     expect(res.body.data).toEqual({ changed: true, email: NEW, emailMasked: 'j***@example.com', revision: 1,
-      revoked: { submitLink: true, resultLink: true, recoveryLinks: 2 }, newLink: 'sent' });
+      revoked: { submitLink: true, resultLink: true, recoveryLinks: 2 }, newLink: 'sent', usedElsewhereInClass: false });
     const doc = await stored(id);
     expect(doc.guest).toMatchObject({ normalizedEmail: NEW, emailRevision: 1 });
     expect(doc.guest.accessHash).toBeUndefined();
@@ -260,6 +260,21 @@ describe('refused, with a clear code', () => {
     await guestEssay(second, 'in.other.assignment@example.com');
     expect((await change(id, { email: 'in.other.assignment@example.com', revision: 0, requestId: 'dup-2', sendLink: false })).status).toBe(200);
   });
+  test('the address is also used by a guest in another assignment of this class: allowed, and the answer says so (a repeat too)', async () => {
+    const { id } = await guestEssay();
+    await guestEssay(second, NEW);
+    const body = { email: NEW, revision: 0, requestId: 'c-class' };
+    expect((await change(id, body)).body.data).toMatchObject({ changed: true, usedElsewhereInClass: true });
+    expect((await change(id, body)).body.data).toMatchObject({ changed: true, usedElsewhereInClass: true });
+  });
+  test('a guest with the address in another class is never mentioned', async () => {
+    const elsewhere = await Class.create({ name: 'Other class', teacher: other._id, joinCode: 'GE-' + crypto.randomUUID().slice(0, 6) });
+    const theirs = await Assignment.create({ title: 'Theirs', class: elsewhere._id, teacher: other._id, instructions: 'Write.',
+      qrToken: `qr-${crypto.randomUUID()}`, allowGuestSubmission: true });
+    const { id } = await guestEssay();
+    await guestEssay(theirs, NEW);
+    expect((await change(id, { email: NEW, revision: 0, requestId: 'c-other' })).body.data.usedElsewhereInClass).toBe(false);
+  });
   test('a registered student\'s submission: 409 REGISTERED_ACCOUNT (the account email never changes here)', async () => {
     const sub = await Submission.create({ student: studentUser._id, assignment: assignment._id, class: klass._id, status: 'submitted', submittedAt: new Date(), files: [] });
     const res = await change(sub._id, { email: NEW, revision: 0, requestId: 'reg' });
@@ -326,15 +341,15 @@ describe('GET the current state (for the edit control on both pages)', () => {
   const state = (id, token = tokenTeacher) => request(app).get(`/api/submissions/${id}/guest-email`).set('Authorization', `Bearer ${token}`);
   test('a guest: editable, its address and revision; after a change, the new ones', async () => {
     const { id } = await guestEssay();
-    expect((await state(id)).body.data).toEqual({ editable: true, reason: null, email: OLD, revision: 0 });
+    expect((await state(id)).body.data).toEqual({ editable: true, reason: null, email: OLD, emailMasked: 'j***@example.com', revision: 0 });
     await change(id, { email: NEW, revision: 0, requestId: 'st', sendLink: false });
     const res = await state(id);
     expect(res.headers['cache-control']).toBe('private, no-store');
-    expect(res.body.data).toEqual({ editable: true, reason: null, email: NEW, revision: 1 });
+    expect(res.body.data).toEqual({ editable: true, reason: null, email: NEW, emailMasked: 'j***@example.com', revision: 1 });
   });
   test('a registered student: not editable (account email), no address in the answer; revoked guest access: not editable', async () => {
     const sub = await Submission.create({ student: studentUser._id, assignment: assignment._id, class: klass._id, status: 'submitted', submittedAt: new Date(), files: [] });
-    expect((await state(sub._id)).body.data).toEqual({ editable: false, reason: 'registered', email: null, revision: 0 });
+    expect((await state(sub._id)).body.data).toEqual({ editable: false, reason: 'registered', email: null, emailMasked: null, revision: 0 });
     const { id } = await guestEssay();
     await Submission.updateOne({ _id: id }, { $set: { 'guest.revokedAt': new Date() } });
     expect((await state(id)).body.data).toMatchObject({ editable: false, reason: 'revoked' });
