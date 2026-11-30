@@ -213,7 +213,8 @@ describe('canonical teacher comments', () => {
     }
     expect((await request(app).patch(`/api/feedback/${submission._id}/teacher-comments`).send({ teacherComments: 'x' })).status).toBe(401);
     expect((await patch(studentToken, { teacherComments: 'x' })).status).toBe(403);
-    expect((await patch(otherTeacherToken, { teacherComments: 'x' })).status).toBe(403);
+    // Changed on purpose: another teacher gets 404, as for a submission that does not exist (it was 403, which confirmed that it does).
+    expect((await patch(otherTeacherToken, { teacherComments: 'x' })).status).toBe(404);
     expect((await patch(teacherToken, { teacherComments: 'x' }, 'invalid')).status).toBe(400);
     expect((await patch(teacherToken, { teacherComments: 'x' }, new mongoose.Types.ObjectId())).status).toBe(404);
   });

@@ -183,6 +183,9 @@ const submissionFeedbackSchema = new Schema(
     // older records (no value is invented). Hidden from default queries, so no student, guest or PDF response can carry them.
     teacherCommentsRevision: { type: Number, min: 0, select: false },
     teacherCommentsDraftNumber: { type: Number, min: 1, select: false },
+    // The last 20 saves { requestId, requestHash } (services/teacherCommentSave.service.js): a repeated request is the same save.
+    teacherCommentsRequests: { type: [{ _id: false, requestId: { type: String, maxlength: 64 }, requestHash: { type: String, maxlength: 64 } }],
+      default: undefined, select: false },
     teacherReviewedAt: { type: Date, default: undefined },
     teacherReviewedBy: { type: Schema.Types.ObjectId, ref: 'User', default: undefined },
 

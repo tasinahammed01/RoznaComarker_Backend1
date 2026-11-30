@@ -23,6 +23,7 @@ const { createUserConcurrencyGuard } = require('../middlewares/concurrency.middl
 const multer = require('multer');
 
 const router = express.Router();
+const teacherCommentsUserLimiter = createUserRateLimiter({ windowMs: 15 * 60 * 1000, limit: 60, event: 'RATE_LIMITED', reason: 'teacher_comments' });
 const aiUserLimiter = createUserRateLimiter({ event: 'AI_GENERATION_RATE_LIMITED', reason: 'feedback_ai_user' });
 const aiConcurrency = createUserConcurrencyGuard({ operation: 'feedback_ai_generation', maxConcurrent: 2 });
 const noStore = (_req, res, next) => {
@@ -251,6 +252,7 @@ router.patch(
   createSensitiveRateLimiter(),
   verifyJwtToken,
   requireRole('teacher'),
+  teacherCommentsUserLimiter,
   param('submissionId').isMongoId().withMessage('Invalid submission id'),
   handleValidationResult,
   refuseAudioSubmission,

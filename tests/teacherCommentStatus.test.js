@@ -150,12 +150,13 @@ describe('teacher only', () => {
   test('every student and guest response is identical with and without the new stored fields; the raw date they already got stays', async () => {
     for (const submission of [id, fixture.IDS.guest]) await store({ teacherComments: 'Shared comment.', teacherCommentsUpdatedAt: AT }, {}, submission);
     const before = await everySurface();
-    for (const submission of [id, fixture.IDS.guest]) await store({ teacherCommentsRevision: 7, teacherCommentsDraftNumber: 1 }, {}, submission);
+    for (const submission of [id, fixture.IDS.guest]) await store({ teacherCommentsRevision: 7, teacherCommentsDraftNumber: 1,
+      teacherCommentsRequests: [{ requestId: 'NOLEAK_REQUEST', requestHash: 'NOLEAK_HASH' }] }, {}, submission);
     const after = await everySurface();
     expect(after).toEqual(before);
     expect(after['registered: feedback'].body.data).toMatchObject({ teacherComments: 'Shared comment.', teacherCommentsUpdatedAt: AT.toISOString() });
     expect(after['guest: feedback'].body.data).toMatchObject({ teacherComments: 'Shared comment.', teacherCommentsUpdatedAt: AT.toISOString() });
-    expect(JSON.stringify(after)).not.toMatch(/teacherCommentStatus|teacherCommentsRevision|teacherCommentsDraftNumber|onStudentPage/);
+    expect(JSON.stringify(after)).not.toMatch(/teacherCommentStatus|teacherCommentsRevision|teacherCommentsDraftNumber|teacherCommentsRequests|onStudentPage|NOLEAK/);
     expect((await status()).revision).toBe(7);                // positive control
   });
   test('the same while marking runs (the shorter response)', async () => {
