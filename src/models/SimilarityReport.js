@@ -69,6 +69,10 @@ const reportSchema = new Schema({
     minMatchWords: Number,
     internalScope: String
   },
+  // "Show percentage to the student": the student or guest sees the overall percentage only (no source, passage or count) while true.
+  // Set to true when a check is requested and the field is not set yet (a report from before this field stays hidden until its next check);
+  // the teacher's own choice (true or false) is kept by later checks. Unset or false: hidden.
+  studentVisible: { type: Boolean, default: undefined },
   // The teacher's "exclude matches shorter than N words" (raised from the check's minimum, at most 50), applied on every read like the
   // exclusions and kept for the next check. Unset: the check's minimum.
   viewMinMatchWords: { type: Number, min: 1, max: 50 },
@@ -105,7 +109,13 @@ const reportSchema = new Schema({
       resultCount: Number,
       queryWords: Number,
       errorId: { type: String, maxlength: 64 },
-      at: Date
+      at: Date,
+      // How the provider's matches were placed on the essay (provider.js resolveSources): counts only, for scripts/similarityReportDiagnose.js.
+      locate: {
+        type: new Schema({ returned: Number, withText: Number, fragments: Number, runsLocated: Number, runsBelowMin: Number, wordsLocated: Number,
+          fuzzyWords: Number }, { _id: false }),
+        default: undefined
+      }
     }, { _id: false }),
     select: false,
     default: undefined

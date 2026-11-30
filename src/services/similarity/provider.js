@@ -51,14 +51,21 @@ const safeUrl = value => {
 
 /**
  * The normalised result's sources as report sources (no sourceId yet): spans on the canonical text from the provider's positions or by
- * locating its matched text. A compared source that cannot be placed on the essay is kept as "not compared" (no highlight, no percentage).
+ * locating its matched text (fuzzy: a transcribed essay's reading errors must not hide a copied passage; locate.js). A compared source that
+ * cannot be placed on the essay is kept as "not compared" (no highlight, no percentage). stats (optional, filled in): numbers only, for the
+ * teacher-only audit: returned, withText, fragments, runsLocated, runsBelowMin, wordsLocated, fuzzyWords.
  */
-function resolveSources(result, { text, tokens, blocked, settings }) {
-  const opts = { minWords: settings.minMatchWords, blocked };
-  return (Array.isArray(result?.sources) ? result.sources : []).map(source => {
+function resolveSources(result, { text, tokens, blocked, settings, stats = null }) {
+  const list = Array.isArray(result?.sources) ? result.sources : [];
+  if (stats) Object.assign(stats, { returned: list.length, withText: 0, fragments: 0, runsLocated: 0, runsBelowMin: 0, wordsLocated: 0, fuzzyWords: 0 });
+  const opts = { minWords: settings.minMatchWords, blocked, fuzzy: true, stats };
+  return list.map(source => {
     let spans = [];
-    if (source.compared && Array.isArray(source.passages)) spans = mapForeignSpans(result.foreignText, source.passages, text, tokens, opts);
-    else if (source.compared && Array.isArray(source.fragments)) spans = locateFragments(source.fragments, text, tokens, opts);
+    const passages = source.compared && Array.isArray(source.passages) ? source.passages : null;
+    const fragments = !passages && source.compared && Array.isArray(source.fragments) ? source.fragments : null;
+    if (stats && (passages || fragments)) { stats.withText++; stats.fragments += (passages || fragments).length; }
+    if (passages) spans = mapForeignSpans(result.foreignText, passages, text, tokens, opts);
+    else if (fragments) spans = locateFragments(fragments, text, tokens, opts);
     const kind = source.kind === 'repository' ? 'repository' : 'web';
     const out = { kind, label: SOURCE_LABELS[kind], title: String(source.title || '').slice(0, 300) || undefined, url: safeUrl(source.url),
       viewUrl: source.viewUrl ? safeUrl(source.viewUrl) : undefined, compared: spans.length > 0, spans };

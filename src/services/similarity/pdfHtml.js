@@ -2,8 +2,14 @@
 // The teacher-only similarity PDF as HTML, built from the same view the page shows (views.js), so the saved exclusions and the server's
 // percentages apply. Every text is escaped. Each highlight starts with its source number as text (colour is never the only signal); each
 // source shows its type (origin) and the settings in use (quotes, the shortest match counted) are stated. No provider
-// name appears (the PDF may be shared). The renderer waits for window.__REPORT_READY__.
+// name appears (the PDF may be shared). The renderer waits for window.__REPORT_READY__. It opens with the Rubrilo logo (the same file the
+// feedback PDF embeds, read once, so rendering never needs the network) and a details block: student, class, teacher and assignment
+// (display names only; never an email or an id; the controller decides the values).
+const fs = require('fs');
+const path = require('path');
 
+const LOGO_DATA_URI = `data:image/png;base64,${fs.readFileSync(path.join(__dirname, '..', '..', 'pdf', 'assets', 'rubrilo-logo-horizontal-fullcolor@512w.png')).toString('base64')}`;
+const NOT_AVAILABLE = 'Not available';
 const COLORS = Object.freeze(['#f8c9c9', '#c9dff8', '#cdeccf', '#f8e2c0', '#e3d1f5', '#c8eeee', '#f5d0e6', '#e6e6b8']);
 const escapeHtml = value => String(value ?? '').replace(/&/gu, '&amp;').replace(/</gu, '&lt;').replace(/>/gu, '&gt;')
   .replace(/"/gu, '&quot;').replace(/'/gu, '&#39;');
@@ -53,8 +59,18 @@ const sourceLine = s => `<li data-number="${s.number ?? ''}"><span class="badge"
   + ` <b>${escapeHtml(s.label)}</b>${s.title ? ` &middot; ${escapeHtml(s.title)}` : ''}${typeOf(s) ? ` <span class="type">${escapeHtml(typeOf(s))}</span>` : ''}${Number.isInteger(s.sameAs) ? ` <span class="same">same text as source ${s.sameAs}</span>` : ''}${s.url ? `<br><span class="url">${escapeHtml(s.url)}</span>` : ''}`
   + `<span class="pct">${s.percent === null || s.percent === undefined ? '' : pct(s.percent)}</span></li>`;
 
-/** view: the teacher view of a completed (or expired) report. { generatedAt, title } -> a whole HTML document. */
-function renderSimilarityHtml(view, { generatedAt = new Date(), title = '' } = {}) {
+const detail = value => { const text = String(value ?? '').trim(); return text || NOT_AVAILABLE; };
+function detailsHtml(details) {
+  if (!details) return '';
+  const rows = [['Student', details.student], ['Class', details.className], ['Teacher', details.teacher], ['Assignment', details.assignment]];
+  return `<dl class="details">${rows.map(([label, value]) => `<div><dt>${label}</dt><dd>${escapeHtml(detail(value))}</dd></div>`).join('')}</dl>`;
+}
+
+/**
+ * view: the teacher view of a completed (or expired) report. { generatedAt, title, details: { student, className, teacher, assignment } }
+ * -> a whole HTML document. With details, the assignment is in the details block and not repeated in the date line.
+ */
+function renderSimilarityHtml(view, { generatedAt = new Date(), title = '', details = null } = {}) {
   const sources = view.sources || [];
   const counted = sources.filter(s => s.number);
   const numberOf = new Map(counted.map(s => [s.sourceId, s.number]));
@@ -79,9 +95,14 @@ ul.sources { list-style: none; padding: 0; margin: 0; } ul.sources li { padding:
 .same { color: #5a6b77; font-size: 8pt; } .pct { position: absolute; right: 0; top: 1.5mm; font-weight: bold; } .url { color: #5a6b77; font-size: 8pt; word-break: break-all; }
 .essay { border: 1px solid #dfe6ea; padding: 4mm; white-space: normal; } mark { border-bottom: 1px solid #6b7b86; } sup { font-size: 6.5pt; font-weight: bold; margin-right: 0.6mm; }
 .type { display: block; color: #5a6b77; font-size: 8pt; }
+.brand { margin: 0 0 4mm; } .brand img { display: block; height: 11mm; width: auto; }
+dl.details { display: grid; grid-template-columns: repeat(2, 1fr); gap: 1.5mm 6mm; margin: 2mm 0 3mm; } dl.details div { min-width: 0; }
+dl.details dt { color: #5a6b77; font-size: 8pt; text-transform: uppercase; letter-spacing: 0.04em; } dl.details dd { margin: 0; font-weight: bold; overflow-wrap: anywhere; }
 </style></head><body>
+<header class="brand"><img src="${LOGO_DATA_URI}" width="512" height="164" alt="Rubrilo"></header>
 <h1>Similarity Report</h1>
-<div class="meta">${title ? `${escapeHtml(title)} &middot; ` : ''}Checked ${escapeHtml(dateOf(view.checkedAt))} &middot; Generated ${escapeHtml(dateOf(generatedAt))}</div>
+${detailsHtml(details)}
+<div class="meta">${title && !details ? `${escapeHtml(title)} &middot; ` : ''}Checked ${escapeHtml(dateOf(view.checkedAt))} &middot; Generated ${escapeHtml(dateOf(generatedAt))}</div>
 <p><span class="overall">${pct(view.overallPercent)}</span> of the essay matches other text (${escapeHtml(view.matchedWords)} of ${escapeHtml(view.totalWords)} words; each word counted once).</p>
 <p class="meta">Overall counts each word once; sources can overlap. Each source's percentage is its own match.</p>
 ${settingsLine}

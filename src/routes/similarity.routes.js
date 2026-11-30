@@ -7,6 +7,7 @@
 //   PATCH  /submissions/:submissionId/sources/:sourceId      { excluded, revision, requestId }: exclude or restore one source
 //   POST   /submissions/:submissionId/sources/restore-all    { revision, requestId }
 //   POST   /submissions/:submissionId/sources/settings       { minMatchWords, revision, requestId }: exclude matches shorter than N words
+//   POST   /submissions/:submissionId/student-visibility     { show, revision, requestId }: show the overall percentage to the student or not
 //   GET    /submissions/:submissionId/pdf                    the teacher-only similarity PDF
 //   GET    /notice                                           the notice line for the essay upload page (public: a fixed text, no data)
 // Anyone but the owning teacher gets 404. Students and guests have no similarity route at all.
@@ -31,6 +32,7 @@ router.post('/submissions/:submissionId/checks/retry', verifyJwtToken, controlle
 router.post('/submissions/:submissionId/checks', verifyJwtToken, controller.hideFromNonTeachers, requireRole('teacher'), checkLimiter, controller.startCheck);
 router.post('/submissions/:submissionId/sources/restore-all', verifyJwtToken, controller.hideFromNonTeachers, requireRole('teacher'), mutationLimiter, controller.restoreAll);
 router.post('/submissions/:submissionId/sources/settings', verifyJwtToken, controller.hideFromNonTeachers, requireRole('teacher'), mutationLimiter, controller.setSettings);
+router.post('/submissions/:submissionId/student-visibility', verifyJwtToken, controller.hideFromNonTeachers, requireRole('teacher'), mutationLimiter, controller.setStudentVisibility);
 router.patch('/submissions/:submissionId/sources/:sourceId', verifyJwtToken, controller.hideFromNonTeachers, requireRole('teacher'), mutationLimiter, controller.setExcluded);
 router.use((_req, res) => res.status(404).json(controller.NOT_FOUND));
 
