@@ -45,6 +45,7 @@ const CreditService = require('../services/credit.service');
 const AssessmentCreditRouter = require('../services/assessmentCreditRouter.service');
 const { captureCurrentRevision } = require('../services/submissionRevision.service');
 const { scheduleSubmissionAnalysis } = require('../services/assessmentRecovery.service');
+const { withTeacherStudentNames } = require('../services/teacherStudentName.service');
 const draftComparison = require('../services/draftComparison.service');
 const studentCorrectionView = require('../services/studentCorrectionView.service');
 const User = require('../models/user.model');
@@ -1042,7 +1043,8 @@ async function getSubmissionsByAssignment(req, res) {
       s.correctionStatistics = correctionStatistics;
     }
 
-    return sendSuccess(res, visible);
+    // The owning teacher's page only (this route): the name shown between Previous and Next.
+    return sendSuccess(res, await withTeacherStudentNames(visible));
   } catch (err) {
     return sendError(res, 500, 'Failed to fetch submissions');
   }
