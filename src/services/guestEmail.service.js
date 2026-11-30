@@ -4,7 +4,9 @@
 //   who         the teacher who owns the submission's active class; anyone else gets the same 404 (no existence oracle)
 //   input       email (trimmed, lowercased, the guest form's format rules, at most 254), revision (guest.emailRevision, missing = 0),
 //               requestId (the same id again is the same change: same answer, no second email), sendLink (default true)
-//   refused     the address of a Rubrilo account (ACCOUNT_EMAIL: work is never moved between accounts); another guest submission of the same
+//   refused     work is never moved into an account. Work a teacher uploaded: the address of an active member of the class (CLASS_MEMBER_EMAIL);
+//               an account outside the class is accepted, as in an upload. A guest who submitted the work: the address of any Rubrilo account
+//               (ACCOUNT_EMAIL). Both: another guest submission of the same
 //               assignment already has it (EMAIL_IN_USE); a registered submission (REGISTERED_ACCOUNT); revoked guest access; an email to the
 //               current address being sent right now (EMAIL_SENDING: it would reach the old address); a stale revision (REVISION_CONFLICT)
 //   no-op       the same address: nothing changes, nothing is sent
@@ -71,6 +73,25 @@ async function replay(teacherId, submission, requestId) {
     usedElsewhereInClass: await usedElsewhereInClass(submission, email) };
 }
 
+/**
+ * Whose address it may become. Work a teacher uploaded: the upload's own rule (teacherUpload matchStudent), so it ends up as if it had been
+ * uploaded to that address: any address the upload keeps as a guest submission, an account outside the class included (the account is not
+ * linked, changed or revealed); an active member of the class is refused, because the upload would have made a registered submission.
+ * A guest who submitted the work themselves: no account's address.
+ */
+async function refuseAccounts(submission, next) {
+  if (submission.teacherUpload?.uploadedBy) {
+    const match = await require('./teacherUpload.service').matchStudent({ classDoc: { _id: submission.class } }, next);
+    if (match.kind === 'member') {
+      throw fail(409, 'CLASS_MEMBER_EMAIL', 'This address belongs to a student in this class. This work is saved as a guest submission, so it cannot be changed to their address.');
+    }
+    return;
+  }
+  if (await User.exists({ email: next })) {
+    throw fail(409, 'ACCOUNT_EMAIL', 'This address belongs to a Rubrilo account, so this guest submission cannot be changed to it.');
+  }
+}
+
 const isSending = (submission, at) => Boolean((submission.guest?.resultEmailLeaseUntil && new Date(submission.guest.resultEmailLeaseUntil) > at)
   || submission.teacherUpload?.email?.status === 'sending');
 const sendingNow = () => fail(409, 'EMAIL_SENDING', 'An email to the current address is being sent right now. Please try again in a minute.');
@@ -89,9 +110,7 @@ async function apply({ teacherId, submissionId, email, revision, requestId, at }
     throw fail(409, 'REVISION_CONFLICT', 'This email address was changed meanwhile. It has been reloaded.', { data: current });
   }
   if (next === current.email) return { answer: { changed: false, email: current.email, emailMasked: maskEmail(current.email), revision: current.revision } };
-  if (await User.exists({ email: next })) {
-    throw fail(409, 'ACCOUNT_EMAIL', 'This address belongs to a Rubrilo account. Ask the student to sign in to that account to see their work.');
-  }
+  await refuseAccounts(submission, next);
   if (await Submission.exists({ _id: { $ne: submission._id }, assignment: submission.assignment, submissionMode: 'guest', 'guest.normalizedEmail': next })) {
     throw fail(409, 'EMAIL_IN_USE', 'Another guest submission for this assignment already uses this address.');
   }
