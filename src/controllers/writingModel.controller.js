@@ -36,7 +36,8 @@ async function owned(req, { write = false } = {}) {
   const submission = await Submission.findById(req.params.submissionId).lean();
   if (!submission) throw fail(404, 'WRITING_MODEL_NOT_FOUND');
   const assignment = await Assignment.findOne({ _id: submission.assignment, teacher: req.user._id, isActive: true })
-    .select('+writingModel title instructions writingType rubric rubrics resourceType class teacher').lean();
+    .select('+writingModel title instructions writingType rubric rubrics resourceType class teacher allowResubmission allowLateResubmission '
+      + 'allowGuestSubmission deadline').lean();
   if (!assignment || (assignment.resourceType && assignment.resourceType !== 'essay')) throw fail(404, 'WRITING_MODEL_NOT_FOUND');
   const classDoc = await Class.findOne({ _id: assignment.class, teacher: req.user._id, isActive: true }).select('status institutionId').lean();
   if (!classDoc) throw fail(404, 'WRITING_MODEL_NOT_FOUND');
@@ -47,7 +48,8 @@ async function owned(req, { write = false } = {}) {
 }
 
 const snapshotFor = (context, model) => policy.teacherSnapshot(model, { submission: context.submission, transcriptHash: context.transcript.hash,
-  readOnly: context.readOnly, aiAvailable: context.aiAvailable, legacy: context.assignment.writingModel });
+  readOnly: context.readOnly, aiAvailable: context.aiAvailable, legacy: context.assignment.writingModel,
+  assignment: context.assignment });
 
 /** Writes the model only if nobody saved in between (optimistic on the stored revision); the first write creates it. */
 async function persist({ submission, assignment, stored }, model) {
@@ -75,8 +77,8 @@ const get = endpoint(async (req, res) => {
 
 const save = endpoint(async (req, res) => {
   const context = await owned(req, { write: true });
-  const { model, replay } = policy.prepareSave(context.stored, req.body, req.user._id, { transcriptHash: context.transcript.hash });
-  if (!replay) await persist(context, model);
+  const { model, replay, unchanged } = policy.prepareSave(context.stored, req.body, req.user._id, { transcriptHash: context.transcript.hash });
+  if (!replay && !unchanged) await persist(context, model);
   logger.info({ event: 'writing_model_saved', action: req.body?.action, replay, submissionId: String(context.submission._id) });
   res.json({ success: true, data: { ...(replay ? { replay: true } : {}), snapshot: snapshotFor(context, model) } });
 });
