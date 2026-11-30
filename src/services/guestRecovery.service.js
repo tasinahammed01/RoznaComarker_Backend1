@@ -42,7 +42,7 @@ async function resendGuestLink({ emailNormalized, submissionId = null, qrToken =
   const slot = await quota.claim(emailNormalized, { now, env });
   if (!slot.granted) return { sent: false, reason: slot.reason };
   // A dedicated recovery email (not the submission receipt): what the link opens and how long it works; no title, name or score.
-  const result = await deliverRecoveryLink({ submissionId: candidate._id, now, release: slot.release,
+  const result = await deliverRecoveryLink({ submissionId: candidate._id, address: emailNormalized, now, release: slot.release,
     send: (link, expiresInDays) => require('./email.service').sendGuestRecoveryEmail({ to: emailNormalized, link, expiresInDays }) });
   if (result.sent) logger.info({ event: 'guest_recovery_link_sent' });
   return result;
@@ -52,8 +52,10 @@ async function resendGuestLink({ emailNormalized, submissionId = null, qrToken =
  * Adds one new link to a guest submission and emails it with `send(link, expiresInDays)`. Shared by the student resend and the
  * teacher-sent link. Existing links are never invalidated. If the submission is gone/revoked or the email cannot be sent, the
  * unsent link is removed and `release()` gives the limits back, so nobody is locked out. Returns { sent, reason, code }.
+ * `address` is who `send` emails: the link is added only while it is still the stored address (reason 'address_changed' when a teacher
+ * corrected it meanwhile). A correction after the link was added removes that link with all the others.
  */
-async function deliverRecoveryLink({ submissionId, now = new Date(), release, send }) {
+async function deliverRecoveryLink({ submissionId, address, now = new Date(), release, send }) {
   const issued = access.issueToken();
   let link;
   try {
@@ -61,10 +63,14 @@ async function deliverRecoveryLink({ submissionId, now = new Date(), release, se
     const target = await Submission.findById(submissionId).select('_id sourceKind').lean();
     link = access.returnUrlFor(target || { _id: submissionId }, issued.token);    // frontend URL validated before anything is stored
   } catch (error) { await release(); throw error; }
-  const added = await Submission.updateOne({ _id: submissionId, submissionMode: 'guest', 'guest.revokedAt': null }, {
+  const added = await Submission.updateOne({ _id: submissionId, submissionMode: 'guest', 'guest.revokedAt': null, 'guest.normalizedEmail': address }, {
     $push: { 'guest.recoveryAccess': { $each: [{ hash: issued.accessHash, expiresAt: issued.expiresAt, createdAt: now }], $slice: -MAX_RECOVERY_LINKS } },
     $set: { 'guest.recoveredAt': now } });
-  if (!added.modifiedCount) { await release(); return { sent: false, reason: 'no_submission' }; }
+  if (!added.modifiedCount) {
+    await release();
+    const open = await Submission.exists({ _id: submissionId, submissionMode: 'guest', 'guest.revokedAt': null });
+    return { sent: false, reason: open ? 'address_changed' : 'no_submission' };
+  }
   let delivery;
   try { delivery = await send(link, Math.max(1, Math.round((issued.expiresAt.getTime() - now.getTime()) / 86400000))); }
   catch { delivery = { success: false, code: 'UNKNOWN' }; }

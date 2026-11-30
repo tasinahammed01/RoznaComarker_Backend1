@@ -8,6 +8,9 @@
 //               assignment already has it (EMAIL_IN_USE); a registered submission (REGISTERED_ACCOUNT); revoked guest access; an email to the
 //               current address being sent right now (EMAIL_SENDING: it would reach the old address); a stale revision (REVISION_CONFLICT)
 //   no-op       the same address: nothing changes, nothing is sent
+//   at once     the checks and the save run under the teacher's upload lock (uploads and corrections of one teacher, one at a time: never two
+//               submissions of an assignment with the corrected address; busy: TEACHER_UPLOAD_BUSY), and the save itself requires that no
+//               email is being sent. A link is only ever added for the address still stored (guestRecovery.deliverRecoveryLink)
 //   effect      one atomic update: the new address, revision + 1, and every link of THIS submission revoked (the submit link, the result
 //               link, the recovery links: all were sent to the old address, which may be a stranger's). guest.revokedAt is NOT set, so new
 //               links work. A recovery-portal session of the old address stops opening it by itself (the portal matches the address); the
@@ -68,10 +71,14 @@ async function replay(teacherId, submission, requestId) {
     usedElsewhereInClass: await usedElsewhereInClass(submission, email) };
 }
 
-async function changeGuestEmail({ teacherId, submissionId, email, revision, requestId, sendLink = true, now = () => new Date() }) {
-  validInput({ revision, requestId, sendLink });
+const isSending = (submission, at) => Boolean((submission.guest?.resultEmailLeaseUntil && new Date(submission.guest.resultEmailLeaseUntil) > at)
+  || submission.teacherUpload?.email?.status === 'sending');
+const sendingNow = () => fail(409, 'EMAIL_SENDING', 'An email to the current address is being sent right now. Please try again in a minute.');
+
+/** The checks and the save (under the teacher's lock): { answer } when there is nothing more to do, else what was saved. */
+async function apply({ teacherId, submissionId, email, revision, requestId, at }) {
   const submission = await owned(teacherId, submissionId);
-  if (submission.guest?.emailChangeRequestId === requestId) return replay(teacherId, submission, requestId);
+  if (submission.guest?.emailChangeRequestId === requestId) return { answer: await replay(teacherId, submission, requestId) };
   if (submission.submissionMode !== 'guest') {
     throw fail(409, 'REGISTERED_ACCOUNT', 'This student signs in with a Rubrilo account. Their account email cannot be changed here.');
   }
@@ -81,30 +88,41 @@ async function changeGuestEmail({ teacherId, submissionId, email, revision, requ
   if (current.revision !== revision) {
     throw fail(409, 'REVISION_CONFLICT', 'This email address was changed meanwhile. It has been reloaded.', { data: current });
   }
-  if (next === current.email) return { changed: false, email: current.email, emailMasked: maskEmail(current.email), revision: current.revision };
+  if (next === current.email) return { answer: { changed: false, email: current.email, emailMasked: maskEmail(current.email), revision: current.revision } };
   if (await User.exists({ email: next })) {
     throw fail(409, 'ACCOUNT_EMAIL', 'This address belongs to a Rubrilo account. Ask the student to sign in to that account to see their work.');
   }
   if (await Submission.exists({ _id: { $ne: submission._id }, assignment: submission.assignment, submissionMode: 'guest', 'guest.normalizedEmail': next })) {
     throw fail(409, 'EMAIL_IN_USE', 'Another guest submission for this assignment already uses this address.');
   }
-  const at = now();
-  const sending = (submission.guest?.resultEmailLeaseUntil && new Date(submission.guest.resultEmailLeaseUntil) > at)
-    || submission.teacherUpload?.email?.status === 'sending';
-  if (sending) throw fail(409, 'EMAIL_SENDING', 'An email to the current address is being sent right now. Please try again in a minute.');
+  if (isSending(submission, at)) throw sendingNow();
 
   const revoked = { submitLink: Boolean(submission.guest?.accessHash), resultLink: Boolean(submission.guest?.resultAccessHash),
     recoveryLinks: Array.isArray(submission.guest?.recoveryAccess) ? submission.guest.recoveryAccess.length : 0 };
   const revisionFilter = revision === 0 ? { $or: [{ 'guest.emailRevision': 0 }, { 'guest.emailRevision': { $exists: false } }] } : { 'guest.emailRevision': revision };
   const updated = await Submission.updateOne(
-    { _id: submission._id, submissionMode: 'guest', 'guest.normalizedEmail': current.email, 'guest.revokedAt': null, ...revisionFilter },
+    { _id: submission._id, submissionMode: 'guest', 'guest.normalizedEmail': current.email, 'guest.revokedAt': null, ...revisionFilter,
+      // again, in the save itself: a send that started after the check above would email the old address a link added after this save
+      'teacherUpload.email.status': { $ne: 'sending' },
+      $and: [{ $or: [{ 'guest.resultEmailLeaseUntil': null }, { 'guest.resultEmailLeaseUntil': { $lte: at } }] }] },
     { $set: { 'guest.normalizedEmail': next, 'guest.emailRevision': revision + 1, 'guest.emailChangeRequestId': requestId },
       $unset: { 'guest.accessHash': 1, 'guest.resultAccessHash': 1, 'guest.resultExpiresAt': 1, 'guest.recoveryAccess': 1 } });
   if (!updated.modifiedCount) {
     const fresh = await Submission.findById(submission._id).select(FIELDS).lean();
-    if (fresh?.guest?.emailChangeRequestId === requestId) return replay(teacherId, fresh, requestId);
+    if (fresh?.guest?.emailChangeRequestId === requestId) return { answer: await replay(teacherId, fresh, requestId) };
+    if (fresh && isSending(fresh, at) && stateOf(fresh).revision === revision) throw sendingNow();
     throw fail(409, 'REVISION_CONFLICT', 'This email address was changed meanwhile. It has been reloaded.', { data: stateOf(fresh || submission) });
   }
+  return { submission, next, revoked };
+}
+
+async function changeGuestEmail({ teacherId, submissionId, email, revision, requestId, sendLink = true, now = () => new Date() }) {
+  validInput({ revision, requestId, sendLink });
+  await owned(teacherId, submissionId);   // nobody else waits for, or takes, a lock
+  const at = now();
+  const { answer, submission, next, revoked } = await require('./teacherUpload.service')
+    .withTeacherLease(teacherId, () => apply({ teacherId, submissionId, email, revision, requestId, at }));
+  if (answer) return answer;
   logger.info({ event: 'guest_email_changed', submissionId: String(submission._id) });
 
   if (submission.sourceKind !== 'audio') {

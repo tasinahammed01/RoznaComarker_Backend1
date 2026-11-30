@@ -81,11 +81,12 @@ async function sendLink(teacherId, submissionId, { now = new Date(), env = proce
         : 'This address has received the maximum number of links for now. Please try again later.',
       { retryAfterSeconds: addressSlot.retryAfterSeconds, emailMasked });
   }
-  const result = await deliverRecoveryLink({ submissionId: submission._id, now,
+  const result = await deliverRecoveryLink({ submissionId: submission._id, address: email, now,
     release: async () => { await Promise.all([teacherSlot.release(), addressSlot.release()]); },
     send: (link, expiresInDays) => require('./email.service').sendTeacherRecoveryEmail({ to: email, link, expiresInDays }) });
   if (!result.sent) {
     await audit({ ...base, emailMasked, result: 'failed', reason: result.reason });
+    if (result.reason === 'address_changed') throw fail(503, 'ADDRESS_CHANGED', 'The email address was changed at the same moment, so no link was sent. Please try again.');
     throw result.reason === 'no_submission'
       ? fail(409, 'GUEST_ACCESS_REVOKED', 'Guest access to this submission was revoked, so a new link would not open it.')
       : fail(502, 'EMAIL_FAILED', 'The email could not be sent. Nothing was changed; please try again.', { emailMasked });
