@@ -1001,7 +1001,9 @@ async function getSubmissionsByAssignment(req, res) {
     const submissionQuery = Submission.find({
       assignment: assignment._id,
       class: classDoc._id
-    }).sort({ submittedAt: -1 }).select('+guest.normalizedEmail');
+    // Newest first; submissions handed in at the same moment in a fixed order (newest id first): the essay and speaking pages step through
+    // this list with Previous / Next, so equal times must not come back in a different order on the next request.
+    }).sort({ submittedAt: -1, _id: -1 }).select('+guest.normalizedEmail');
 
     // Teacher class activity needs only identity and timestamps. Keep the
     // existing detailed response as the default for review/report screens.

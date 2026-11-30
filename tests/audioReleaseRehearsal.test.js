@@ -120,7 +120,10 @@ describe('A. deployed with AUDIO_STT_ENABLED unset', () => {
     const routes = featureRoutes();
     // Every route of /api/audio, /api/speaking (and its teacher uploads), /api/guest/speaking, and the Speaking Coach (/api/speaking-coach: 7;
     // its 5 guest routes are in /api/guest/speaking), which is hidden while either AUDIO_STT_ENABLED or SPEAKING_COACH_ENABLED is off.
-    expect(routes.length).toBe(31);
+    // 33 since the speaking teacher page: GET /api/speaking/submissions/:id/student-preview and POST .../reevaluate (also hidden while off).
+    expect(routes.length).toBe(33);
+    expect(routes.map(([, route]) => route)).toEqual(expect.arrayContaining(['/api/speaking/submissions/:submissionId/student-preview',
+      '/api/speaking/submissions/:submissionId/reevaluate']));
     expect(routes.map(([, route]) => route)).toEqual(expect.arrayContaining(['/api/audio/config', '/api/speaking/:assignmentId', '/api/guest/speaking/assignments/:qrToken/submit',
       '/api/speaking/assignments/:assignmentId/teacher-uploads', '/api/speaking-coach/submissions/:submissionId/start',
       '/api/speaking-coach/sessions/:sessionId/tasks/:taskId/attempts', '/api/guest/speaking/submissions/:submissionId/coach/start']));

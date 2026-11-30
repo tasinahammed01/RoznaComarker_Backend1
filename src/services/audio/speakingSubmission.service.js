@@ -56,10 +56,15 @@ function studentView({ submission, recording, assignment, marked = false, teache
   };
 }
 
-/** What the owning teacher sees: the job state too (codes and counts, never provider fields). studentName: the display name only (stage 7e). */
-function teacherView({ submission, recording, studentName = null }) {
+/**
+ * What the owning teacher sees: the job state too (codes and counts, never provider fields), and who it is the way the essay "Student
+ * Submissions" page shows it: studentName (display name, or "Student" / "Guest"), studentDisplayName (null when the account has none: the page
+ * then shows the email as the name), studentEmail (the account email, or the guest's address) and submissionMode. Teacher only.
+ */
+function teacherView({ submission, recording, studentName = null, studentDisplayName = null, studentEmail = null }) {
   return {
     id: String(submission._id), assignmentId: String(submission.assignment), studentId: submission.student ? String(submission.student) : null, studentName,
+    studentDisplayName, studentEmail, submissionMode: submission.submissionMode === 'guest' ? 'guest' : 'registered',
     sourceKind: 'audio', status: submission.status, submittedAt: submission.submittedAt, isLate: Boolean(submission.isLate),
     recording: recording ? { status: recording.status, attempts: recording.attempts, lastErrorCode: recording.lastErrorCode || null,
       durationSeconds: recording.durationSeconds ?? null, sizeBytes: recording.sizeBytes, contentType: recording.contentType, queuedAt: recording.queuedAt,
@@ -79,6 +84,19 @@ async function studentNameFor(submission) {
   if (submission?.submissionMode === 'guest') return String(submission.guest?.displayName || 'Guest').slice(0, 120);
   const user = submission?.student ? await User.findById(submission.student).select('displayName').lean() : null;
   return String(user?.displayName || 'Student').slice(0, 120);
+}
+
+/** The owning teacher's page only: { studentName, studentDisplayName, studentEmail } (the guest's address, or the student's account email). */
+async function studentIdentityFor(submission) {
+  const clip = (value, max) => { const text = String(value || '').trim().slice(0, max); return text || null; };
+  if (submission?.submissionMode === 'guest') {
+    const stored = await Submission.findById(submission._id).select('+guest.normalizedEmail guest.displayName').lean();
+    const name = clip(stored?.guest?.displayName, 120);
+    return { studentName: name || 'Guest', studentDisplayName: name, studentEmail: clip(stored?.guest?.normalizedEmail, 254) };
+  }
+  const user = submission?.student ? await User.findById(submission.student).select('displayName email').lean() : null;
+  const name = clip(user?.displayName, 120);
+  return { studentName: name || 'Student', studentDisplayName: name, studentEmail: clip(user?.email, 254) };
 }
 
 // Marked = a result exists (an assessed or teacher-overridden result, or legacy feedback). The empty feedback document the assessor creates when
@@ -263,6 +281,19 @@ async function studentStatus({ user, assignmentId, env = process.env }) {
     marked: await isMarked(submission), teacherUploaded: await uploadedByTeacher(submission._id) }), limits: limitsOut };
 }
 
+/**
+ * What studentStatus returns to the student, for one known submission (the owning teacher's "Student preview"; the caller has checked access).
+ * null when the speaking assignment or its class is no longer active (the student would not see it either).
+ */
+async function statusForSubmission({ submission, recording, env = process.env }) {
+  const found = await speakingAssignmentFor(submission.assignment);
+  if (!found) return null;
+  const { limits } = readLimits(env);
+  const limitsOut = { maxRecordingSeconds: effectiveMaxRecordingSeconds(found.assignment, limits), minDurationSeconds: limits.minDurationSeconds, maxFileBytes: limits.maxFileBytes };
+  return { submission: studentView({ submission, recording, assignment: found.assignment, marked: await isMarked(submission),
+    teacherUploaded: await uploadedByTeacher(submission._id) }), limits: limitsOut };
+}
+
 /** Requeues a failed transcription (the owning student or teacher). */
 async function retryTranscription({ user, submissionId }) {
   const context = await accessFor(submissionId, user);
@@ -280,6 +311,6 @@ async function retryTranscription({ user, submissionId }) {
 }
 
 module.exports = { SpeakingError, REQUEST_ID, UNAVAILABLE_MESSAGE, prepareStudentUpload, commitStudentUpload, accessFor, studentStatus, retryTranscription,
-  studentView, teacherView, studentNameFor, isMarked, storageMBFor, releaseStorage, loadRecording,
+  studentView, teacherView, studentNameFor, studentIdentityFor, statusForSubmission, isMarked, storageMBFor, releaseStorage, loadRecording,
   // Shared with the teacher upload (stage 9): storage on the uploader, removal of a replaced recording, the teacher's minutes.
   reserveStorage, discardRecording, teacherHasMinutes };

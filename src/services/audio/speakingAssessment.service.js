@@ -137,6 +137,7 @@ async function failExhausted(recordingId, at) {
   if (!done.modifiedCount) return;
   const submission = await Submission.findOne({ audioRecording: recordingId, sourceKind: 'audio' }).select('_id evaluationJobId').lean();
   if (submission) await markFailed(submission._id, recordingId, submission.evaluationJobId, 'SPEAKING_ASSESSMENT_ATTEMPTS_EXHAUSTED', at);
+  await settle(recordingId, { status: 'failed', code: 'SPEAKING_ASSESSMENT_ATTEMPTS_EXHAUSTED' }, () => at);
 }
 
 async function markFailed(submissionId, recordingId, runId, code, at = new Date()) {
@@ -153,8 +154,21 @@ async function markFailed(submissionId, recordingId, runId, code, at = new Date(
 /**
  * One assessment attempt for one recording. Returns { status } among completed, not_assessable, blocked, failed, queued (retry scheduled),
  * waiting (not linked to its submission yet), discarded (replaced or removed meanwhile), superseded or skipped. Never throws for AI failures.
+ * After the run, a teacher's "Re-evaluate" of this recording is settled: the new result kept, or the previous one put back
+ * (speakingReevaluation.service). A settle failure is logged and never changes the run's outcome.
  */
-async function runSpeakingAssessment(recordingId, { now = () => new Date(), env = process.env, fetchImpl = globalThis.fetch } = {}) {
+async function runSpeakingAssessment(recordingId, options = {}) {
+  const outcome = await runOnce(recordingId, options);
+  await settle(recordingId, outcome, options.now);
+  return outcome;
+}
+
+async function settle(recordingId, outcome, now) {
+  try { await require('./speakingReevaluation.service').settleReevaluation(recordingId, outcome, { now }); }
+  catch (error) { log({ event: 'speaking_reevaluation_settle_failed', recordingId: String(recordingId), code: safeCode(error) }); }
+}
+
+async function runOnce(recordingId, { now = () => new Date(), env = process.env, fetchImpl = globalThis.fetch } = {}) {
   const at = now();
   const claimed = await claimAssessment(recordingId, at);
   if (!claimed) return { status: 'skipped' };

@@ -440,16 +440,24 @@ describe('the teacher\'s view of a speaking submission', () => {
     expect((await request(app).get(`/api/speaking/submissions/${submission._id}`).set(auth(f.student.token))).status).toBe(403);
   });
 
-  // Stage 7e: the teacher page says whose recording it is (the display name only; never the email).
-  test('the owning teacher gets the display name of the student (of the guest, for a guest), never an email', async () => {
+  // Stage 7e said "the display name only, never the email". Changed on purpose (speaking teacher page, 2026-11): the owning teacher's page shows
+  // the student details the way the essay "Student Submissions" page does, which includes the email. Teacher-only route: a student or another
+  // teacher never reaches it (403 / 404 above), and no student or guest surface carries an email (speakingTeacherPageNoLeak.test.js).
+  test('the owning teacher gets the name, the email and the kind of submission (registered or guest)', async () => {
     const { submission } = await makeAudioSubmission(f, { status: 'ready' });
     const res = await request(app).get(`/api/speaking/submissions/${submission._id}`).set(auth(f.teacher.token));
-    expect(res.body.data.studentName).toBe(f.student.user.displayName);
-    expect(JSON.stringify(res.body)).not.toContain(f.student.user.email);
+    expect(res.body.data).toMatchObject({ studentName: f.student.user.displayName, studentDisplayName: f.student.user.displayName,
+      studentEmail: f.student.user.email, submissionMode: 'registered', studentId: String(f.student.user._id) });
     const guest = await makeAudioSubmission({ ...f, student: await require('./helpers/speakingFixtures').person('student', 'guest-owner') }, { status: 'ready', mode: 'guest' });
     const guestView = await request(app).get(`/api/speaking/submissions/${guest.submission._id}`).set(auth(f.teacher.token));
-    expect(guestView.body.data.studentName).toBe('Guest Speaker');
-    expect(JSON.stringify(guestView.body)).not.toContain('guest.speaker@example.com');
+    expect(guestView.body.data).toMatchObject({ studentName: 'Guest Speaker', studentDisplayName: 'Guest Speaker', studentEmail: 'guest.speaker@example.com',
+      submissionMode: 'guest', studentId: null });
+  });
+  test('a student without a display name: no display name, the account email (the essay page then shows the email as the name)', async () => {
+    await require('../src/models/user.model').updateOne({ _id: f.student.user._id }, { $set: { displayName: '' } });
+    const { submission } = await makeAudioSubmission(f, { status: 'ready' });
+    const res = await request(app).get(`/api/speaking/submissions/${submission._id}`).set(auth(f.teacher.token));
+    expect(res.body.data).toMatchObject({ studentName: 'Student', studentDisplayName: null, studentEmail: f.student.user.email });
   });
 });
 

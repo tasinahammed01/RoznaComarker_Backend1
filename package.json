@@ -13,6 +13,7 @@
     "migrate:audio-indexes": "node scripts/migrateAudioIndexes.js",
     "migrate:speaking-coach-indexes": "node scripts/migrateSpeakingCoachIndexes.js",
     "migrate:similarity-indexes": "node scripts/migrateSimilarityIndexes.js",
+    "migrate:submission-email-change-indexes": "node scripts/migrateSubmissionEmailChangeIndexes.js",
     "audit:audio-storage": "node scripts/auditAudioStorage.js",
     "migrate:submission-writing-model-indexes": "node scripts/migrateSubmissionWritingModelIndexes.js",
     "migrate:annotation-indexes": "node scripts/migrateAnnotationIndexes.js",

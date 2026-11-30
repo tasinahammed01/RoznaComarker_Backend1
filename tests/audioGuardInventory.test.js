@@ -108,6 +108,8 @@ const ALLOWED = {
   'POST /api/submissions/:submissionId/guest-access/revoke': 'guest link management, not an essay feature; the controller refuses registered submissions; it revokes a guest recording too (speakingGuest.test.js)',
   'GET /api/submissions/:submissionId/guest-access/recovery-link': 'guest link management (as above)',
   'POST /api/submissions/:submissionId/guest-access/recovery-link': 'guest link management (as above); a guest recording gets a link to the guest speaking page (speakingGuest.test.js)',
+  'PATCH /api/submissions/:submissionId/guest-email': 'guest link management for essays AND recordings: the owning teacher corrects a guest\'s address (guestEmailChange.test.js "a guest speaking submission")',
+  'GET /api/submissions/:submissionId/guest-email': 'guest link management for essays AND recordings: the edit control\'s state (guestEmailChange.test.js)',
   'POST /api/guest/submissions/:submissionId/recover': 'answers the same public answer for every id (no enumeration); a guest recording gets a link to the guest speaking page (speakingGuest.test.js)',
   'GET /api/pdf/download-worksheet/:submissionId': 'takes a WorksheetSubmission id (another collection); a Submission id finds nothing there',
   'GET /api/pdf/student-worksheet-result/:submissionId': 'takes a WorksheetSubmission id (another collection)',
@@ -115,6 +117,8 @@ const ALLOWED = {
   'GET /api/speaking/submissions/:submissionId': 'the speaking feature itself (teacher view)',
   'GET /api/speaking/submissions/:submissionId/result': 'the speaking feature itself: the assessment result for the owning student or teacher (speakingResult.test.js)',
   'POST /api/speaking/submissions/:submissionId/retry-assessment': 'the speaking feature itself: the owning teacher re-queues a failed or blocked assessment',
+  'POST /api/speaking/submissions/:submissionId/reevaluate': 'the speaking feature itself: the owning teacher marks a marked recording again; an essay submission answers 404 (speakingReevaluate.test.js)',
+  'GET /api/speaking/submissions/:submissionId/student-preview': 'the speaking feature itself: the owning teacher\'s read-only student preview; an essay submission answers 404 (speakingStudentPreview.test.js)',
   'GET /api/audio/submissions/:submissionId/media': 'the speaking feature itself (playback)',
   'GET /api/audio/submissions/:submissionId/download': 'the speaking feature itself (teacher download)',
   // Stage 9: the speaking teacher upload. Every query requires sourceKind 'audio' and this teacher's upload; any other id answers 404
