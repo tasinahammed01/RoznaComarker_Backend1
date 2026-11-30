@@ -26,6 +26,7 @@ const { buildCanonicalResultState, buildPreviousEvaluation } = require("../servi
 const { loadStudentCorrectionView, studentPayload } = require("../services/studentCorrectionView.service");
 const { currentEvaluationSettings } = require("../services/evaluationSettingsContext.service");
 const { resolveTeacherComments } = require("../services/teacherComments.service");
+const { teacherCommentStatus, REVISION_FIELDS } = require("../services/teacherCommentStatus.service");
 const { showMarksToStudent, redactStudentMarks } = require("../services/assignmentAccessPolicy.service");
 const studentIdentity = require("../services/studentTeacherIdentity.service");
 const { TEACHER_COMMENTS_MAX_LENGTH } = require("../models/SubmissionFeedback");
@@ -842,6 +843,22 @@ function normalizeLegacyFeedback(feedback) {
   return normalized;
 }
 
+/** The comment's status for the owning teacher. evaluationStatus: from the result state when the caller has it; read the same way otherwise. */
+async function readTeacherCommentStatus(submission, evaluationStatus = null) {
+  const [feedback, legacyFeedback] = await Promise.all([
+    SubmissionFeedback.findOne({ submissionId: submission._id }).select(REVISION_FIELDS).lean(),
+    Feedback.findOne({ submission: submission._id }).select("teacherComments textFeedback").lean(),
+  ]);
+  let current = evaluationStatus;
+  if (!current) {
+    const assignment = await Assignment.findById(submission.assignment).lean();
+    const view = await loadStudentCorrectionView(submission);
+    current = buildCanonicalResultState({ submission: view.submission, feedback: feedback ? normalizeLegacyFeedback(feedback) : null,
+      currentSettings: assignment ? await currentEvaluationSettings(assignment) : null }).evaluationStatus;
+  }
+  return teacherCommentStatus({ feedback, legacyFeedback, submission, evaluationStatus: current });
+}
+
 async function getSubmissionFeedback(req, res) {
   try {
     const { submissionId } = req.params;
@@ -939,6 +956,7 @@ async function getSubmissionFeedback(req, res) {
         evaluationSourceHash: null, correctionSourceHash: submission.correctionSourceHash || null,
         marksVisible
       };
+      if (role === "teacher") responseData.teacherCommentStatus = await readTeacherCommentStatus(submission, resultState.evaluationStatus);
       const studentData = studentPayload(responseData, view);
       const shown = marksVisible ? studentData : redactStudentMarks(studentData);
       return sendSuccess(res, role === "student" ? studentIdentity.withoutInternal(shown) : shown);
@@ -964,6 +982,7 @@ async function getSubmissionFeedback(req, res) {
       marksVisible
     };
     // Who reviewed and when is for the teacher's pages (dashboards). No student page reads them.
+    if (role === "teacher") responseData.teacherCommentStatus = await readTeacherCommentStatus(submission, resultState.evaluationStatus);
     if (role === "student") for (const key of ["teacherId", "teacherReviewedAt", "teacherReviewedBy", ...studentIdentity.INTERNAL_FIELDS]) delete responseData[key];
     const studentData = studentPayload(responseData, view);
     const shown = marksVisible ? studentData : redactStudentMarks(studentData);
@@ -2735,7 +2754,9 @@ async function updateTeacherComments(req, res) {
         teacherComments,
         teacherCommentsUpdatedAt: now,
         teacherCommentsUpdatedBy: teacherId,
+        teacherCommentsDraftNumber: Math.max(1, Number(submission.draftNumber) || 1),
       },
+      $inc: { teacherCommentsRevision: 1 },
       $setOnInsert: {
         submissionId: submission._id,
         classId: submission.class,
@@ -2753,7 +2774,7 @@ async function updateTeacherComments(req, res) {
       });
     } catch (error) {
       if (error?.code !== 11000) throw error;
-      saved = await SubmissionFeedback.findOneAndUpdate(filter, { $set: update.$set }, {
+      saved = await SubmissionFeedback.findOneAndUpdate(filter, { $set: update.$set, $inc: update.$inc }, {
         new: true,
         runValidators: true,
       });
@@ -2764,6 +2785,7 @@ async function updateTeacherComments(req, res) {
       teacherComments: saved.teacherComments,
       teacherCommentsUpdatedAt: saved.teacherCommentsUpdatedAt,
       teacherCommentsUpdatedBy: String(saved.teacherCommentsUpdatedBy),
+      teacherCommentStatus: await readTeacherCommentStatus(submission),
     });
   } catch (err) {
     return sendError(res, 500, "Failed to save teacher comments");

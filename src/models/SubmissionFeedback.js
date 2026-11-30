@@ -179,6 +179,10 @@ const submissionFeedbackSchema = new Schema(
     },
     teacherCommentsUpdatedAt: { type: Date, default: undefined },
     teacherCommentsUpdatedBy: { type: Schema.Types.ObjectId, ref: 'User', default: undefined },
+    // Teacher only (services/teacherCommentStatus.service.js): how often the comment changed, and the draft it was submitted for. Missing on
+    // older records (no value is invented). Hidden from default queries, so no student, guest or PDF response can carry them.
+    teacherCommentsRevision: { type: Number, min: 0, select: false },
+    teacherCommentsDraftNumber: { type: Number, min: 1, select: false },
     teacherReviewedAt: { type: Date, default: undefined },
     teacherReviewedBy: { type: Schema.Types.ObjectId, ref: 'User', default: undefined },
 
