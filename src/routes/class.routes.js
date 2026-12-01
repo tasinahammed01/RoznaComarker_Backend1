@@ -153,6 +153,15 @@ router.patch(
 );
 
 router.get(
+  '/:classId/submission-activity',
+  verifyJwtToken,
+  requireRole('teacher'),
+  param('classId').isMongoId().withMessage('Invalid class id'),
+  handleValidationResult,
+  classController.getClassSubmissionActivity
+);
+
+router.get(
   '/:classId/summary',
   verifyJwtToken,
   param('classId').isMongoId().withMessage('Invalid class id'),
