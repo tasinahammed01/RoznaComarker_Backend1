@@ -16,7 +16,7 @@
 // Billing: 1 credit = 250 words or part of 250; the dollar price is the account's (SIMILARITY_COPYLEAKS_USD_PER_CREDIT).
 const crypto = require('crypto');
 const { ProviderError } = require('../provider');
-const { webhookConfig } = require('../policy');
+const { webhookConfig, testModeOn, blockedTestMode } = require('../policy');
 const { fetchCompat } = require('../../httpClient.service');
 
 const name = 'copyleaks';
@@ -28,7 +28,7 @@ const TOKEN_MARGIN_MS = 60 * 60 * 1000;
 
 const modeFor = () => 'async';
 const credentials = env => ({ email: String(env.COPYLEAKS_EMAIL || '').trim(), key: String(env.COPYLEAKS_API_KEY || '').trim() });
-const isConfigured = (env, settings) => Boolean(credentials(env).email && credentials(env).key && webhookConfig(env) && settings.copyleaksUsdPerCredit);
+const isConfigured = (env, settings) => !blockedTestMode(name, env) && Boolean(credentials(env).email && credentials(env).key && webhookConfig(env) && settings.copyleaksUsdPerCredit);
 
 function estimate(words, settings) {
   const units = Math.max(1, Math.ceil(words / 250));
@@ -94,6 +94,7 @@ const withCtx = ctx => ({ ...ctx, fetch: ctx.fetch || fetchCompat });
 
 async function submit({ text, words, scanId }, rawCtx) {
   const ctx = withCtx(rawCtx);
+  if (blockedTestMode(name, ctx.env)) throw new ProviderError('test_mode_blocked');
   if (words < 6 || String(text).trim().length < 30) throw new ProviderError('too_short');
   const config = webhookConfig(ctx.env);
   if (!config) throw new ProviderError('not_configured');
@@ -102,7 +103,7 @@ async function submit({ text, words, scanId }, rawCtx) {
     filename: 'essay.txt',
     properties: {
       action: 0,
-      sandbox: String(ctx.env.COPYLEAKS_SANDBOX || '').trim().toLowerCase() === 'true',
+      sandbox: testModeOn(name, ctx.env),
       expiration: ctx.settings.copyleaksRetentionHours,
       scanMethodAlgorithm: 0,
       developerPayload: payloadFor(scanId, ctx.env),

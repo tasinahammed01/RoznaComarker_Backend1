@@ -135,9 +135,12 @@ test('an essay that changed since the check is flagged (yes/no only)', async () 
 });
 
 test('the environment part: provider, configured and test mode as yes/no, never the username or key', async () => {
-  const out = await run('nothing', { env: { ...ENV, COPYSCAPE_TEST_MODE: 'true' } });
+  const out = await run('nothing', { env: { ...ENV, COPYSCAPE_TEST_MODE: 'true', NODE_ENV: 'test' } });
   expect(out.environment).toMatchObject({ provider: 'copyscape', configured: true, testMode: true, similarityEnabled: true, fullComparisons: 10,
     minMatchWords: 8 });
+  // changed on purpose: outside development and test a test mode is blocked, so the app would not check with it
+  const blocked = await run('nothing', { env: { ...ENV, COPYSCAPE_TEST_MODE: 'true', NODE_ENV: 'production' } });
+  expect(blocked.environment).toMatchObject({ provider: 'copyscape', configured: false, testMode: true });
 });
 
 test('no report, unknown submission', async () => {

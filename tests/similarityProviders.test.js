@@ -7,7 +7,7 @@ const { getProvider, resolveSources, ProviderError, SOURCE_LABELS } = require('.
 const copyscape = require('../src/services/similarity/providers/copyscape');
 const copyleaks = require('../src/services/similarity/providers/copyleaks');
 const stub = require('../src/services/similarity/providers/stub');
-const { readSettings } = require('../src/services/similarity/policy');
+const { readSettings, blockedTestMode } = require('../src/services/similarity/policy');
 const { tokenize } = require('../src/services/similarity/normalize');
 const F = require('./helpers/similarityProviderFixtures');
 
@@ -41,6 +41,51 @@ describe('getProvider', () => {
   });
 });
 
+// A test mode answers with something that is not a check of the essay (example text, a made-up source, mock results). It works only when
+// NODE_ENV says exactly development or test: in production, and when NODE_ENV is missing or anything else, no request is sent.
+describe('test modes', () => {
+  beforeEach(() => copyleaks._resetTokenCache());
+  const text = words('a', 40);
+  const MODES = [['copyscape', copyscape, CS_ENV, { COPYSCAPE_TEST_MODE: 'true' }, 'COPYSCAPE_TEST_MODE'],
+    ['copyscape (capitals, spaces)', copyscape, CS_ENV, { COPYSCAPE_TEST_MODE: ' TRUE ' }, 'COPYSCAPE_TEST_MODE'],
+    ['copyleaks', copyleaks, CL_ENV, { COPYLEAKS_SANDBOX: 'true' }, 'COPYLEAKS_SANDBOX'],
+    ['stub', stub, {}, {}, 'SIMILARITY_PROVIDER']];
+  const BLOCKED = [['production', { NODE_ENV: 'production' }], ['missing', {}], ['empty', { NODE_ENV: '' }], ['staging', { NODE_ENV: 'staging' }],
+    ['Test (not exact)', { NODE_ENV: 'Test' }], ['development with a space', { NODE_ENV: 'development ' }]];
+  for (const [label, adapter, base, mode, variable] of MODES) {
+    test.each(BLOCKED)(`${label}: NODE_ENV %s: not configured, and submit refuses before any request`, async (_name, node) => {
+      const env = { ...base, ...mode, ...node };
+      const fetch = F.fakeFetch([]);
+      expect(adapter.isConfigured(env, settings(CL_ENV))).toBe(false);
+      const error = await adapter.submit({ text, words: 40, scanId: 'rb0123456789abcdef01234567' }, { env, settings: settings(CL_ENV), fetch }).catch(e => e);
+      expect(error).toBeInstanceOf(ProviderError);
+      expect(error).toMatchObject({ code: 'test_mode_blocked', retryable: false, charged: false });
+      expect(fetch.calls).toHaveLength(0);
+      expect(blockedTestMode(adapter.name, env)).toBe(variable);
+    });
+    test.each([['development'], ['test']])(`${label}: allowed with NODE_ENV %s`, (NODE_ENV) => {
+      const env = { ...base, ...mode, NODE_ENV };
+      expect(blockedTestMode(adapter.name, env)).toBeNull();
+      expect(adapter.isConfigured(env, settings(CL_ENV))).toBe(true);
+    });
+  }
+  test('the real services work in production and without NODE_ENV; another provider\'s test mode does not stop them', async () => {
+    for (const node of [{ NODE_ENV: 'production' }, {}]) {
+      for (const off of [{}, { COPYSCAPE_TEST_MODE: 'false', COPYLEAKS_SANDBOX: 'true' }]) {
+        const env = { ...CS_ENV, ...node, ...off };
+        expect(blockedTestMode('copyscape', env)).toBeNull();
+        expect(copyscape.isConfigured(env, settings())).toBe(true);
+        const fetch = F.fakeFetch([{ match: () => true, reply: { body: F.copyscapeSearch('') } }]);
+        await copyscape.submit({ text, words: 40 }, { env, settings: settings(), fetch });
+        expect(fetch.calls).toHaveLength(1);
+        expect(new URLSearchParams(fetch.calls[0].body).has('x')).toBe(false);
+      }
+      expect(copyleaks.isConfigured({ ...CL_ENV, ...node, COPYSCAPE_TEST_MODE: 'true' }, settings(CL_ENV))).toBe(true);
+    }
+    expect(blockedTestMode('none', { COPYSCAPE_TEST_MODE: 'true', COPYLEAKS_SANDBOX: 'true' })).toBeNull();
+  });
+});
+
 describe('Copyscape adapter', () => {
   test('configured only with a username and a key', () => {
     expect(copyscape.isConfigured({}, settings())).toBe(false);
@@ -67,7 +112,8 @@ describe('Copyscape adapter', () => {
     const form = Object.fromEntries(new URLSearchParams(call.body));
     expect(form).toEqual({ u: 'tester', k: KEY, o: 'csearch', e: 'UTF-8', t: text, f: 'json', c: '10', l: '0.06' });
     const testMode = F.fakeFetch([{ match: () => true, reply: { body: F.copyscapeSearch('') } }]);
-    await copyscape.submit({ text, words: 240 }, { env: { ...CS_ENV, COPYSCAPE_TEST_MODE: 'true' }, settings: settings(), fetch: testMode });
+    await copyscape.submit({ text, words: 240 }, { env: { ...CS_ENV, COPYSCAPE_TEST_MODE: 'true', NODE_ENV: 'test' },   // changed on purpose: only with NODE_ENV development or test
+      settings: settings(), fetch: testMode });
     expect(new URLSearchParams(testMode.calls[0].body).get('x')).toBe('1');
   });
   test('the result: compared results carry their matched text; the others are found but not compared', async () => {
@@ -172,7 +218,8 @@ describe('Copyleaks adapter (documented contract; not verified against the live 
   test('sandbox when COPYLEAKS_SANDBOX=true; a token close to expiry is renewed', async () => {
     const expiring = { ...login, reply: { body: { access_token: 'tok-old', '.expires': new Date(Date.now() + 60e3).toISOString() } } };
     const fetch = F.fakeFetch([expiring, submitRoute]);
-    await copyleaks.submit({ text: words('b', 20), words: 20, scanId: SCAN }, { env: { ...CL_ENV, COPYLEAKS_SANDBOX: 'true' }, settings: settings(CL_ENV), fetch });
+    await copyleaks.submit({ text: words('b', 20), words: 20, scanId: SCAN }, { env: { ...CL_ENV, COPYLEAKS_SANDBOX: 'true', NODE_ENV: 'test' },   // changed on purpose, as above
+      settings: settings(CL_ENV), fetch });
     await copyleaks.submit({ text: words('b', 20), words: 20, scanId: SCAN }, { env: CL_ENV, settings: settings(CL_ENV), fetch });
     expect(fetch.calls.filter(c => c.url.includes('/login/')).length).toBe(2);
     expect(JSON.parse(fetch.calls[1].body).properties.sandbox).toBe(true);
@@ -279,14 +326,14 @@ describe('Copyleaks adapter (documented contract; not verified against the live 
 describe('stub provider (tests and local QA)', () => {
   test('synchronous by default: one web source matching the essay\'s first 12 words, no cost', async () => {
     const text = words('c', 40);
-    const out = await stub.submit({ text, words: 40, scanId: 'x' }, { env: {}, settings: settings() });
+    const out = await stub.submit({ text, words: 40, scanId: 'x' }, { env: { NODE_ENV: 'test' }, settings: settings() });   // changed on purpose: a test mode needs NODE_ENV
     expect(out.state).toBe('completed');
     expect(out.result.sources).toEqual([{ kind: 'web', title: 'Example source (stub)', url: 'https://example.test/stub-source', viewUrl: null,
       compared: true, matchedWords: 12, fragments: [text.split(' ').slice(0, 12).join(' ')], passages: null }]);
     expect(out.result.costUsd).toBe(0);
   });
   test('asynchronous on request: submitted, then completed by polling', async () => {
-    const env = { SIMILARITY_STUB_MODE: 'async' };
+    const env = { SIMILARITY_STUB_MODE: 'async', NODE_ENV: 'test' };   // changed on purpose, as above
     const out = await stub.submit({ text: words('c', 40), words: 40, scanId: 'stub-1' }, { env, settings: settings() });
     expect(out).toMatchObject({ state: 'submitted', externalRef: 'stub-1' });
     const polled = await stub.poll('stub-1', out.pending, { env, settings: settings() });

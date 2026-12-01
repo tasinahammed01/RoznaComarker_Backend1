@@ -377,7 +377,7 @@ describe('the job: an asynchronous provider', () => {
   });
   test('an asynchronous provider without webhooks is completed by polling (the async stub)', async () => {
     const s = await scene();
-    const ctx = ctxFor({ ...BASE_ENV, SIMILARITY_PROVIDER: 'stub', SIMILARITY_STUB_MODE: 'async' });
+    const ctx = ctxFor({ ...BASE_ENV, SIMILARITY_PROVIDER: 'stub', SIMILARITY_STUB_MODE: 'async', NODE_ENV: 'test' });   // changed on purpose: a test mode needs NODE_ENV development or test
     await ask(s, ctx);
     await check.runQueued(ctx);
     expect((await full(s.mine._id)).status).toBe('submitted');
@@ -385,6 +385,80 @@ describe('the job: an asynchronous provider', () => {
     const doc = await full(s.mine._id);
     expect(doc.status).toBe('completed');
     expect(doc.sources.map(x => x.kind)).toEqual(['web', 'internal']);
+  });
+});
+
+describe('test modes outside development and test', () => {
+  const PROD = { NODE_ENV: 'production' };
+  test('a check never runs on a test mode: not configured, nothing sent, nothing spent, the Rubrilo comparison stays', async () => {
+    for (const [label, env] of [['copyscape', { ...CS_ENV, COPYSCAPE_TEST_MODE: 'true' }], ['copyleaks', { ...CL_ENV, COPYLEAKS_SANDBOX: 'true' }],
+      ['stub', { ...BASE_ENV, SIMILARITY_PROVIDER: 'stub' }]]) {
+      for (const node of [PROD, {}]) {
+        await clearDatabase();
+        const s = await scene();
+        const fetch = F.fakeFetch([]);
+        const ctx = ctxFor({ ...env, ...node }, fetch);
+        expect(await ask(s, ctx)).toMatchObject({ ok: true });
+        await check.runQueued(ctx);
+        const doc = await full(s.mine._id);
+        expect({ label, node, status: doc.status, external: doc.external.state }).toEqual({ label, node, status: 'completed', external: 'not_configured' });
+        expect(doc.sources.map(x => x.kind)).toEqual(['internal']);
+        expect(doc.providerAudit).toBeUndefined();
+        expect(fetch.calls).toHaveLength(0);
+        expect(await SimilarityUsage.countDocuments({ scope: 'global' })).toBe(0);
+      }
+    }
+  });
+  test('a stub check left waiting by a development run is never completed: no made-up source, and it expires at its deadline', async () => {
+    const s = await scene();
+    const dev = { ...BASE_ENV, SIMILARITY_PROVIDER: 'stub', SIMILARITY_STUB_MODE: 'async', NODE_ENV: 'development' };
+    await ask(s, ctxFor(dev));
+    await check.runQueued(ctxFor(dev));
+    // also when another provider is chosen by then: the waiting check belongs to the stub
+    for (const env of [{ ...dev, ...PROD }, { ...CS_ENV, ...PROD }]) {
+      await check.sweep(ctxFor(env));
+      expect(await full(s.mine._id)).toMatchObject({ status: 'submitted' });
+    }
+    clock = new Date(clock.getTime() + 61 * 60e3);
+    await check.sweep(ctxFor({ ...dev, ...PROD }));
+    const doc = await full(s.mine._id);
+    expect(doc).toMatchObject({ status: 'expired', external: { state: 'expired' } });
+    expect(doc.sources.map(x => x.kind)).toEqual(['internal']);
+  });
+  test('Copyleaks sandbox: the webhooks answer 404 and nothing is sent again; the real service is as before', async () => {
+    const scan = 'rb0123456789abcdef01234567';
+    const headers = { [copyleaks.SECRET_HEADER]: SECRET };
+    const signed = { developerPayload: copyleaks.payloadFor(scan, CL_ENV) };
+    const sandbox = { ...CL_ENV, COPYLEAKS_SANDBOX: 'true' };
+    for (const [env, status] of [[{ ...sandbox, ...PROD }, 404], [sandbox, 404], [{ ...sandbox, NODE_ENV: 'development' }, 200], [{ ...CL_ENV, ...PROD }, 200]]) {
+      expect(await check.onCopyleaksStatus('completed', scan, headers, signed, ctxFor(env))).toBe(status);
+      expect(await check.onCopyleaksExport('crawled', scan, null, headers, {}, ctxFor(env))).toBe(status);
+    }
+    const s = await scene();
+    await SimilarityReport.create({ submissionId: s.mine._id, assignmentId: s.mine.assignment, classId: s.mine.class, teacherId: s.teacherId, status: 'submitted',
+      inQueue: true, external: { state: 'submitted' }, job: { externalRef: scan, deadlineAt: new Date(clock.getTime() - 1000) },
+      providerAudit: { provider: 'copyleaks', externalRef: scan } });
+    const fetch = F.fakeFetch([]);
+    await check.sweep(ctxFor({ ...sandbox, ...PROD }, fetch));
+    expect(fetch.calls).toHaveLength(0);
+    expect((await full(s.mine._id)).status).toBe('expired');
+  });
+  test('the worker says at start which setting is blocked, by its name only; it still starts; nothing is said otherwise', async () => {
+    const worker = require('../src/services/similarity/worker');
+    const logger = require('../src/utils/logger');
+    const error = jest.spyOn(logger, 'error').mockImplementation(() => {});
+    try {
+      const start = async env => { const w = worker.startSimilarityWorkerIfEnabled(env, { intervalMs: 60000, ctx: { now: () => new Date() } }); await w.idle(); w.stop(); };
+      const said = () => error.mock.calls.map(c => c[0]).filter(c => c?.event === 'similarity_test_mode_blocked');
+      await start({ ...CS_ENV, ...PROD });
+      await start({ ...CS_ENV, COPYSCAPE_TEST_MODE: 'true', NODE_ENV: 'test' });
+      expect(worker.startSimilarityWorkerIfEnabled({ ...CS_ENV, ...PROD, SIMILARITY_ENABLED: 'false', COPYSCAPE_TEST_MODE: 'true' })).toBeNull();
+      expect(said()).toEqual([]);
+      await start({ ...CS_ENV, ...PROD, COPYSCAPE_TEST_MODE: 'true' });
+      await start({ ...CL_ENV, COPYLEAKS_SANDBOX: 'true' });
+      await start({ ...BASE_ENV, ...PROD, SIMILARITY_PROVIDER: 'stub' });
+      expect(said()).toEqual(['COPYSCAPE_TEST_MODE', 'COPYLEAKS_SANDBOX', 'SIMILARITY_PROVIDER'].map(setting => ({ event: 'similarity_test_mode_blocked', setting })));
+    } finally { error.mockRestore(); }
   });
 });
 

@@ -13,6 +13,22 @@ function providerName(env = process.env) {
   return PROVIDERS.includes(value) ? value : 'none';
 }
 
+const flagOn = value => String(value || '').trim().toLowerCase() === 'true';
+// A provider's test mode answers with something that is not a check of the essay: Copyscape searches its own example text, the Copyleaks
+// sandbox sends mock results, the stub makes up a source.
+const TEST_MODES = Object.freeze({ copyscape: 'COPYSCAPE_TEST_MODE', copyleaks: 'COPYLEAKS_SANDBOX' });
+/** This provider's test mode is switched on (the stub is nothing else). */
+const testModeOn = (name, env = process.env) => name === 'stub' || Boolean(TEST_MODES[name] && flagOn(env[TEST_MODES[name]]));
+/**
+ * The variable that switches on this provider's test mode where it is not allowed, or null. Allowed only when NODE_ENV is exactly
+ * development or test: never in production, and never when NODE_ENV is missing. Blocked: the provider counts as not configured and refuses
+ * to send. It never falls back to a real, paid check.
+ */
+function blockedTestMode(name, env = process.env) {
+  if (!testModeOn(name, env) || ['development', 'test'].includes(env.NODE_ENV)) return null;
+  return TEST_MODES[name] || 'SIMILARITY_PROVIDER';
+}
+
 /** The version of the essay similarity notice shown to students and guests (stored on each submission that showed it). */
 const NOTICE_VERSION = 'essay-similarity-2026-11';
 
@@ -83,4 +99,4 @@ function webhookConfig(env = process.env) {
   return { baseUrl: url.toString().replace(/\/+$/u, ''), secret };
 }
 
-module.exports = { similarityEnabled, providerName, readSettings, webhookConfig, NOTICE_VERSION, PROVIDERS, SCOPES, INTEGERS, DECIMALS };
+module.exports = { similarityEnabled, providerName, testModeOn, blockedTestMode, readSettings, webhookConfig, NOTICE_VERSION, PROVIDERS, SCOPES, INTEGERS, DECIMALS };

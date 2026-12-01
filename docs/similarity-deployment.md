@@ -35,10 +35,10 @@ and an Open link; any other submission shows only that label and its percentage.
 | `SIMILARITY_PROVIDER_TIMEOUT_MS` | 30000 | Per provider request. |
 | `SIMILARITY_PROVIDER_DEADLINE_MINUTES` | 60 | An asynchronous check waits this long, asks for the webhook again once, then is marked expired (the internal result stays). |
 | `COPYSCAPE_USERNAME`, `COPYSCAPE_API_KEY` | none | Copyscape Premium API. |
-| `COPYSCAPE_TEST_MODE` | false | `true`: free test searches (x=1) that return Copyscape's example results. |
+| `COPYSCAPE_TEST_MODE` | false | `true`: free test searches (x=1) of Copyscape's example text, never of the essay. Only with `NODE_ENV` `development` or `test`. |
 | `SIMILARITY_FULL_COMPARISONS` | 10 | Copyscape `c`: how many results get their matched text (needed for highlights). |
 | `COPYLEAKS_EMAIL`, `COPYLEAKS_API_KEY` | none | Copyleaks API account. |
-| `COPYLEAKS_SANDBOX` | false | `true`: Copyleaks sandbox (mock results, no credits). |
+| `COPYLEAKS_SANDBOX` | false | `true`: Copyleaks sandbox (mock results, no credits). Only with `NODE_ENV` `development` or `test`. |
 | `SIMILARITY_COPYLEAKS_USD_PER_CREDIT` | none | Your plan's price per credit (1 credit = 250 words). Copyleaks does not run without it. |
 | `SIMILARITY_COPYLEAKS_RETENTION_HOURS` | 24 | Copyleaks keeps a scan this long (we also delete it after its export). |
 | `SIMILARITY_WEBHOOK_BASE_URL` | none | Public HTTPS base of this API, e.g. `https://api.example.com` (Copyleaks only). |
@@ -46,6 +46,11 @@ and an Open link; any other submission shows only that label and its percentage.
 | `SIMILARITY_WEBHOOK_BODY_LIMIT` | 10mb | JSON limit of the webhook routes (export files can be large). |
 
 Invalid values are ignored (the default is used) and reported by variable name only.
+
+**Test modes never run in production.** `COPYSCAPE_TEST_MODE`, `COPYLEAKS_SANDBOX` and `SIMILARITY_PROVIDER=stub` do not check the essay.
+They work only when `NODE_ENV` is exactly `development` or `test`. Anywhere else (also when `NODE_ENV` is missing) nothing is sent, no real
+check is made in its place, reports say "Compared with other essays in Rubrilo only", and the start log has
+`similarity_test_mode_blocked` with the name of the setting. Remove that setting and restart.
 
 ## Steps to turn it on (production)
 
@@ -93,7 +98,7 @@ What it needs before it can run:
 
 Until all of these are set, the provider reports "not configured" and the webhook routes answer 404.
 
-**Copyleaks sandbox check (once the webhook is public):** set `COPYLEAKS_SANDBOX=true`, `SIMILARITY_PROVIDER=copyleaks`, run one check on a
+**Copyleaks sandbox check (once the webhook is public; on a development server, `NODE_ENV=development`):** set `COPYLEAKS_SANDBOX=true`, `SIMILARITY_PROVIDER=copyleaks`, run one check on a
 synthetic essay, and confirm the report completes. Sandbox results are mock data; then one real check on a synthetic essay to confirm
 credits and highlights. Repositories (Private Cloud Hubs, paid) and the Shared Data Hub are not used; both would store student essays at
 Copyleaks and need a separate consent decision.

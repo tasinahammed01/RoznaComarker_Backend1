@@ -9,7 +9,7 @@ const crypto = require('crypto');
 const mongoose = require('mongoose');
 const SimilarityReport = require('../../models/SimilarityReport');
 const Submission = require('../../models/Submission');
-const { similarityEnabled, providerName, readSettings, webhookConfig } = require('./policy');
+const { similarityEnabled, providerName, blockedTestMode, readSettings, webhookConfig } = require('./policy');
 const { getProvider, providerByName, resolveSources, ProviderError, SOURCE_LABELS } = require('./provider');
 const internal = require('./internal.service');
 const usage = require('./usage');
@@ -276,7 +276,7 @@ async function applyOutcome(report, outcome, ctx) {
     audit: auditOf(provider, result, report.job.externalRef, ctx, locate) }, ctx);
 }
 
-const copyleaksReady = env => similarityEnabled(env) && providerName(env) === 'copyleaks' && Boolean(webhookConfig(env));
+const copyleaksReady = env => similarityEnabled(env) && providerName(env) === 'copyleaks' && Boolean(webhookConfig(env)) && !blockedTestMode('copyleaks', env);
 const lowerHeaders = headers => Object.fromEntries(Object.entries(headers || {}).map(([k, v]) => [String(k).toLowerCase(), Array.isArray(v) ? v[0] : v]));
 
 /** The Copyleaks status webhook. Returns the HTTP status: 404 when off, malformed or not authentic; 200 otherwise (also when unknown). */
@@ -322,7 +322,9 @@ async function sweep(ctx = {}) {
   const { settings } = readSettings(env);
   const reports = await SimilarityReport.find({ inQueue: true, status: 'submitted' }).select('+providerPending +providerAudit +job.externalRef').limit(20).lean();
   for (const report of reports) {
-    const provider = providerByName(report.providerAudit?.provider);
+    // a check whose provider is on a blocked test mode is neither polled nor asked for again: it expires at its deadline
+    const name = report.providerAudit?.provider;
+    const provider = blockedTestMode(name, env) ? null : providerByName(name);
     const pctx = { env, settings, fetch: ctx.fetch };
     try {
       if (provider?.poll) {
