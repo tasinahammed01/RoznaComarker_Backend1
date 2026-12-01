@@ -32,25 +32,19 @@ function looksNumericBand(s) {
   return false;
 }
 
-function inferLevelMaxPoints(levelTitles) {
-  const parsed = levelTitles.map((t) => {
+const LEVEL_POINTS_MISSING = 'This Word rubric does not give points for every level. Add points to each level in the Word file, '
+  + 'for example "Excellent (4 points)", and import it again. Or type the rubric in the rubric editor.';
+
+// The points written in each level title (its last number), or null when there are none. Never guessed from the position of the
+// column: rubrics list their best level first or last, so a guess can turn the marks upside down.
+function levelPointsFromTitles(levelTitles) {
+  return levelTitles.map((t) => {
     const s = normalizeCellText(t);
     if (!s) return null;
     const m = s.match(/(\d+(?:\.\d+)?)(?!.*\d)/);
     if (!m) return null;
     const n = Number(m[1]);
-    return Number.isFinite(n) ? n : null;
-  });
-
-  const any = parsed.some((x) => x != null);
-  if (!any) {
-    return levelTitles.map((_, i) => i + 1);
-  }
-
-  return parsed.map((x, i) => {
-    if (x == null) return i + 1;
-    const rounded = Math.round(x);
-    return Number.isFinite(rounded) ? Math.max(0, rounded) : i + 1;
+    return Number.isFinite(n) ? Math.max(0, Math.round(n)) : null;
   });
 }
 
@@ -180,10 +174,10 @@ function parseRubricDesignerFromDocxTemplate(params) {
           : null;
 
         if (!levels) {
-          const inferredPoints = inferLevelMaxPoints(rawLevelTitles);
+          const titlePoints = levelPointsFromTitles(rawLevelTitles);
           levels = rawLevelTitles.map((t, i) => {
             const fromRow = Array.isArray(scoreValues) ? scoreValues[i] : null;
-            const maxPoints = fromRow != null ? fromRow : inferredPoints[i];
+            const maxPoints = fromRow != null ? fromRow : titlePoints[i];
             return { title: t, maxPoints };
           });
         }
@@ -214,6 +208,10 @@ function parseRubricDesignerFromDocxTemplate(params) {
 
       if (!allCriteria.length) {
         throw new RubricDocxTemplateError('Invalid rubric DOCX template: could not detect any criteria rows.', 422);
+      }
+
+      if (levels.some((level) => level.maxPoints == null)) {
+        throw new RubricDocxTemplateError(LEVEL_POINTS_MISSING, 422);
       }
 
       return {
