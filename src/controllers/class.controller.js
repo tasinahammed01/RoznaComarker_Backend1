@@ -26,6 +26,7 @@ const {
 } = require("../middlewares/usage.middleware");
 const { releaseStudentSeats } = require('../services/studentQuota.service');
 const { currentRosterAssignmentCounts } = require('../services/currentRosterProgress.service');
+const { classSubmissionActivity } = require('../services/classSubmissionActivity.service');
 
 function sendSuccess(res, data) {
   return res.json({
@@ -518,6 +519,19 @@ async function removeStudentFromClass(req, res) {
   }
 }
 
+/** Teacher only: who handed in what, and when, for every assignment of the class (one request for the class page). */
+async function getClassSubmissionActivity(req, res) {
+  try {
+    const teacherId = req.user._id;
+    const classDoc = await Class.findOne({ _id: req.params.classId, teacher: teacherId, isActive: true }).select("_id").lean();
+    if (!classDoc) return sendError(res, 404, "Class not found");
+    res.set("Cache-Control", "no-store");
+    return sendSuccess(res, await classSubmissionActivity({ classId: classDoc._id, teacherId }));
+  } catch {
+    return sendError(res, 500, "Failed to fetch submission activity");
+  }
+}
+
 async function getClassSummary(req, res) {
   try {
     const { classId } = req.params;
@@ -925,6 +939,7 @@ async function getClassInvitations(req, res) {
 
 module.exports = {
   createClass,
+  getClassSubmissionActivity,
   getCopyableClasses,
   getSemesterCopyPreview,
   copySemester,
