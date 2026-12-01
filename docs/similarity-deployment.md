@@ -78,6 +78,34 @@ before real use.
 It sends only a synthetic 200-word text and prints counts, field names and dollar amounts: a free test-mode call, the balance, one
 check with `c=0`, the same with `c=5`, and the balance again (about 6 cents). Send me the printed lines.
 
+## Proving that Copyscape checks the internet
+
+`scripts/similarityCopyscapeProof.js` makes **one paid check** of a text you provide, through the app's own code, and prints the request
+(without the username and key), the reply's fields, each result's URL and words, what our app kept or dropped and why, and the cost.
+**Never use student work**: only text from a public web page, or your own.
+
+    node scripts/similarityCopyscapeProof.js --file /tmp/page.txt --source-url https://example.com/page --max-usd 0.10 --dry-run
+    node scripts/similarityCopyscapeProof.js --file /tmp/page.txt --source-url https://example.com/page --max-usd 0.10
+
+The first line sends nothing. The second asks you to type a phrase first, works only in a terminal, and sends one request. If it refuses, it
+says why. Use 350 to 450 words in a row (about $0.05) from a public, long-standing English page with normal HTML text, no quotation marks or
+inch marks. Use the page only if Google finds two of its sentences searched in quotes. Not the Declaration of Independence (Copyscape's
+example text). In the Copyscape account, check "Ignore sites" (always applied), the spend limit and the credit first.
+
+| Conclusion | Meaning |
+|---|---|
+| `WORKED` | Copyscape found pages and our app counted at least one. |
+| `COPYSCAPE FOUND NOTHING` | A valid count of 0, no results, the expected words, and a cost. Try another page and check the account. |
+| `COPYSCAPE FOUND IT, BUT OUR APP DROPPED IT` | Results, none counted. Each has its reason: `PAGE_NOT_READ` and `NO_FULL_COMPARISON` (Copyscape gave no full matched text), `TEXT_NOT_FOUND_IN_ESSAY`, `TOO_SHORT`, `ONLY_IN_QUOTES` (our rules). |
+| `THE CALL NEVER HAPPENED` | Nothing was sent: a setting, the file, the amount or the confirmation (see "Why"). |
+| `CAN'T TELL` | The reply was not valid in every part (see "Why"). It proves nothing, and the request may have been charged. |
+
+The script uses the settings of this shell and `backend/.env`. The running server can have others (PM2, or no restart after a change), and the
+script does not cover the upload, the reading of the file, the notice, the daily and per-essay limits, or the rules that need the assignment
+or other essays. To see what the live app did, run a check in the app with a test student and your own copy of a public text, then
+`node scripts/similarityReportDiagnose.js --submission <id>`: `externalState` `completed`, `queryWords` close to `wordsAtCheck`, `costUsd` above
+0, and `percent.external`. The script's cost is not part of the app's daily total.
+
 ## Copyleaks (built from the documentation; NOT verified against the live service)
 
 Asynchronous, webhooks only (Copyleaks has no polling endpoint for results). Flow: login (token cached 48 h; login is limited to 12 per
