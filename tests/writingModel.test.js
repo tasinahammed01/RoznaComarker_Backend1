@@ -167,6 +167,107 @@ describe('release (teacher screen)', () => {
   });
 });
 
+describe('what the teacher may truthfully be told about the submitted version', () => {
+  const later = () => new Promise(resolve => setTimeout(resolve, 15));
+  const state = async (id = A) => (await get(id)).body.data;
+
+  test('the submitted text goes to the owning teacher (to compare with the box), and to nobody else', async () => {
+    expect((await state()).published).toBeNull();
+    await save({ action: 'submit', text: 'Submitted words.' });
+    await save({ action: 'save', text: 'Working words.' });
+    expect((await state()).published).toMatchObject({ text: 'Submitted words.', rule: 'manual', sameAsDraft: false, writingChanged: false });
+    expect(Object.keys((await studentView()).body.data).sort()).toEqual(['available', 'text']);
+    expect((await get(A, fixture.otherTeacher)).status).toBe(404);
+  });
+
+  test('submitting the same text and option again: nothing is written, the date stays (also after a new draft)', async () => {
+    const first = (await save({ action: 'submit', text: 'Line one.\nLine two.', releaseRule: 'afterRevision' })).body.data.snapshot;
+    await Submission.updateOne({ _id: A }, { $set: { draftNumber: 2 } });
+    const before = await SubmissionWritingModel.findOne({ submission: A }).lean();
+    for (const text of ['Line one.\nLine two.', '  Line one.\r\nLine two. ', undefined]) {
+      await later();
+      const again = (await save({ action: 'submit', ...(text === undefined ? {} : { text }), releaseRule: 'afterRevision' })).body.data.snapshot;
+      expect(again.published.at).toBe(first.published.at);
+      expect(again.revision).toBe(first.revision);
+    }
+    expect(await SubmissionWritingModel.findOne({ submission: A }).lean()).toEqual(before);
+  });
+
+  test('the submitted text again, while another text was saved as the draft: the draft follows, the date stays', async () => {
+    const first = (await save({ action: 'submit', text: 'Version one.' })).body.data.snapshot;
+    await save({ action: 'save', text: 'Version two.' });
+    await later();
+    const again = (await save({ action: 'submit', text: 'Version one.' })).body.data.snapshot;
+    expect(again).toMatchObject({ text: 'Version one.', published: { text: 'Version one.', at: first.published.at, sameAsDraft: true } });
+    expect(again.revision).toBe(first.revision + 2);
+  });
+
+  test('another text, or only another option, is a new submit with a new date', async () => {
+    const first = (await save({ action: 'submit', text: 'Same text.' })).body.data.snapshot;
+    await later();
+    const option = (await save({ action: 'submit', text: 'Same text.', releaseRule: 'afterRevision' })).body.data.snapshot;
+    expect(option).toMatchObject({ visibility: 'waiting', published: { rule: 'afterRevision' } });
+    expect(option.published.at > first.published.at).toBe(true);
+    await later();
+    const text = (await save({ action: 'submit', text: 'New text.', releaseRule: 'afterRevision' })).body.data.snapshot;
+    expect(text.published.at > option.published.at).toBe(true);
+  });
+
+  test('an unchanged submit from a page that is behind is still a conflict, and so is a bad one refused', async () => {
+    await save({ action: 'submit', text: 'Text.' });
+    expect((await put({ requestId: crypto.randomUUID(), revision: 0, action: 'submit', text: 'Text.' })).body.code).toBe('WRITING_MODEL_REVISION_CONFLICT');
+    expect((await save({ action: 'submit', text: '' })).body.code).toBe('WRITING_MODEL_EMPTY');
+  });
+
+  test('only the option saved as a draft: the submitted option (what the student gets) does not change', async () => {
+    await save({ action: 'submit', text: 'Text.', releaseRule: 'afterRevision' });
+    const saved = (await save({ action: 'save', text: 'Text.', releaseRule: 'manual' })).body.data.snapshot;
+    expect(saved).toMatchObject({ releaseRule: 'manual', visibility: 'waiting', published: { rule: 'afterRevision', sameAsDraft: true } });
+    expect((await studentView()).body.data).toEqual({ available: false });
+  });
+
+  test('the submitted version was for earlier writing: said for that version, whatever the draft is based on', async () => {
+    await save({ action: 'submit', text: 'For the first writing.' });
+    const a = await Submission.findById(A).lean();
+    const pages = JSON.parse(JSON.stringify(a.ocrPages)).map(page => ({ ...page, text: `${page.text} Extra.`, ...(page.sourceTextExact != null ? { sourceTextExact: `${page.sourceTextExact} Extra.` } : {}),
+      ...(page.rawText != null ? { rawText: `${page.rawText} Extra.` } : {}) }));
+    await Submission.updateOne({ _id: A }, { $set: { ocrPages: pages, transcriptText: `${a.transcriptText} Extra.` } });
+    expect((await state()).published.writingChanged).toBe(true);
+    await save({ action: 'save', text: 'A new draft for the new writing.' });
+    expect(await state()).toMatchObject({ writingChanged: false, published: { writingChanged: true } });
+    await save({ action: 'submit' });
+    expect((await state()).published.writingChanged).toBe(false);
+    await SubmissionWritingModel.updateOne({ submission: A }, { $set: { 'published.transcriptHash': null } });
+    expect((await state()).published.writingChanged).toBe(false);      // not recorded: nothing is claimed
+  });
+
+  describe('whether a second draft can come (the same rules the upload routes use)', () => {
+    const FUTURE = new Date(Date.now() + 86400000), PAST = new Date(Date.now() - 86400000);
+    const set = fields => Assignment.updateOne({ _id: fixture.IDS.assignment }, { $set: fields });
+    test.each([
+      ['allowed', { allowResubmission: true, deadline: FUTURE }, null, null],
+      ['no deadline', { allowResubmission: true, deadline: null }, null, null],
+      ['another draft is off', { allowResubmission: false, deadline: FUTURE }, 'resubmission_off', 'resubmission_off'],
+      ['the deadline passed', { allowResubmission: true, deadline: PAST, allowLateResubmission: false }, 'deadline_passed', 'deadline_passed'],
+      ['the deadline passed, late drafts allowed', { allowResubmission: true, deadline: PAST, allowLateResubmission: true }, null, null],
+      ['guest submissions are off (guests only)', { allowResubmission: true, deadline: FUTURE, allowGuestSubmission: false }, null, 'guest_submissions_off']
+    ])('%s', async (_label, fields, registered, guest) => {
+      await set(fields);
+      expect([(await state(A)).secondDraftBlocked, (await state(B)).secondDraftBlocked]).toEqual([registered, guest]);
+    });
+    test('nothing is said once there is a second draft', async () => {
+      await set({ allowResubmission: false });
+      await Submission.updateOne({ _id: A }, { $set: { draftNumber: 2 } });
+      expect((await state()).secondDraftBlocked).toBeNull();
+    });
+    test('it is in the answer to a save too, and never in the student or guest answer', async () => {
+      await set({ allowResubmission: false });
+      expect((await save({ action: 'submit', text: 'Text.' })).body.data.snapshot.secondDraftBlocked).toBe('resubmission_off');
+      for (const res of [await studentView(), await guestView()]) expect(JSON.stringify(res.body)).not.toMatch(/secondDraftBlocked|writingChanged|published|rule/);
+    });
+  });
+});
+
 describe('privacy: a model belongs to one submission', () => {
   test('a model made for A never reaches B (guest route, student route), and B\'s model never reaches A', async () => {
     await save({ action: 'submit', text: 'Only for student A.' });

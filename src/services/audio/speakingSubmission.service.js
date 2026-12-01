@@ -15,6 +15,7 @@ const Assignment = require('../../models/assignment.model');
 const Class = require('../../models/class.model');
 const Membership = require('../../models/membership.model');
 const Submission = require('../../models/Submission');
+const { teacherStudentName } = require('../teacherStudentName.service');
 const SubmissionFeedback = require('../../models/SubmissionFeedback');
 const AudioRecording = require('../../models/AudioRecording');
 const File = require('../../models/File');
@@ -61,10 +62,10 @@ function studentView({ submission, recording, assignment, marked = false, teache
  * Submissions" page shows it: studentName (display name, or "Student" / "Guest"), studentDisplayName (null when the account has none: the page
  * then shows the email as the name), studentEmail (the account email, or the guest's address) and submissionMode. Teacher only.
  */
-function teacherView({ submission, recording, studentName = null, studentDisplayName = null, studentEmail = null }) {
+function teacherView({ submission, recording, studentName = null, studentDisplayName = null, studentEmail = null, teacherStudentName = null }) {
   return {
     id: String(submission._id), assignmentId: String(submission.assignment), studentId: submission.student ? String(submission.student) : null, studentName,
-    studentDisplayName, studentEmail, submissionMode: submission.submissionMode === 'guest' ? 'guest' : 'registered',
+    studentDisplayName, studentEmail, teacherStudentName, submissionMode: submission.submissionMode === 'guest' ? 'guest' : 'registered',
     sourceKind: 'audio', status: submission.status, submittedAt: submission.submittedAt, isLate: Boolean(submission.isLate),
     recording: recording ? { status: recording.status, attempts: recording.attempts, lastErrorCode: recording.lastErrorCode || null,
       durationSeconds: recording.durationSeconds ?? null, sizeBytes: recording.sizeBytes, contentType: recording.contentType, queuedAt: recording.queuedAt,
@@ -86,17 +87,22 @@ async function studentNameFor(submission) {
   return String(user?.displayName || 'Student').slice(0, 120);
 }
 
-/** The owning teacher's page only: { studentName, studentDisplayName, studentEmail } (the guest's address, or the student's account email). */
+/**
+ * The owning teacher's page only: { studentName, studentDisplayName, studentEmail } (the guest's address, or the student's account email) and
+ * teacherStudentName (the name shown, or null: teacherStudentName.service, the same rule as the essay page).
+ */
 async function studentIdentityFor(submission) {
   const clip = (value, max) => { const text = String(value || '').trim().slice(0, max); return text || null; };
   if (submission?.submissionMode === 'guest') {
-    const stored = await Submission.findById(submission._id).select('+guest.normalizedEmail guest.displayName').lean();
+    const stored = await Submission.findById(submission._id).select('+guest.normalizedEmail guest.displayName submissionMode +teacherUpload').lean();
     const name = clip(stored?.guest?.displayName, 120);
-    return { studentName: name || 'Guest', studentDisplayName: name, studentEmail: clip(stored?.guest?.normalizedEmail, 254) };
+    return { studentName: name || 'Guest', studentDisplayName: name, studentEmail: clip(stored?.guest?.normalizedEmail, 254),
+      teacherStudentName: teacherStudentName(stored) };
   }
   const user = submission?.student ? await User.findById(submission.student).select('displayName email').lean() : null;
   const name = clip(user?.displayName, 120);
-  return { studentName: name || 'Student', studentDisplayName: name, studentEmail: clip(user?.email, 254) };
+  const stored = submission ? await Submission.findById(submission._id).select('submissionMode +teacherUpload').lean() : null;
+  return { studentName: name || 'Student', studentDisplayName: name, studentEmail: clip(user?.email, 254), teacherStudentName: teacherStudentName(stored, user) };
 }
 
 // Marked = a result exists (an assessed or teacher-overridden result, or legacy feedback). The empty feedback document the assessor creates when

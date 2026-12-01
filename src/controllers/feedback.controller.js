@@ -26,6 +26,8 @@ const { buildCanonicalResultState, buildPreviousEvaluation } = require("../servi
 const { loadStudentCorrectionView, studentPayload } = require("../services/studentCorrectionView.service");
 const { currentEvaluationSettings } = require("../services/evaluationSettingsContext.service");
 const { resolveTeacherComments } = require("../services/teacherComments.service");
+const { teacherCommentStatus, REVISION_FIELDS } = require("../services/teacherCommentStatus.service");
+const { readVersion, saveTeacherComments } = require("../services/teacherCommentSave.service");
 const { showMarksToStudent, redactStudentMarks } = require("../services/assignmentAccessPolicy.service");
 const studentIdentity = require("../services/studentTeacherIdentity.service");
 const { TEACHER_COMMENTS_MAX_LENGTH } = require("../models/SubmissionFeedback");
@@ -842,6 +844,22 @@ function normalizeLegacyFeedback(feedback) {
   return normalized;
 }
 
+/** The comment's status for the owning teacher. evaluationStatus: from the result state when the caller has it; read the same way otherwise. */
+async function readTeacherCommentStatus(submission, evaluationStatus = null) {
+  const [feedback, legacyFeedback] = await Promise.all([
+    SubmissionFeedback.findOne({ submissionId: submission._id }).select(REVISION_FIELDS).lean(),
+    Feedback.findOne({ submission: submission._id }).select("teacherComments textFeedback").lean(),
+  ]);
+  let current = evaluationStatus;
+  if (!current) {
+    const assignment = await Assignment.findById(submission.assignment).lean();
+    const view = await loadStudentCorrectionView(submission);
+    current = buildCanonicalResultState({ submission: view.submission, feedback: feedback ? normalizeLegacyFeedback(feedback) : null,
+      currentSettings: assignment ? await currentEvaluationSettings(assignment) : null }).evaluationStatus;
+  }
+  return teacherCommentStatus({ feedback, legacyFeedback, submission, evaluationStatus: current });
+}
+
 async function getSubmissionFeedback(req, res) {
   try {
     const { submissionId } = req.params;
@@ -939,6 +957,7 @@ async function getSubmissionFeedback(req, res) {
         evaluationSourceHash: null, correctionSourceHash: submission.correctionSourceHash || null,
         marksVisible
       };
+      if (role === "teacher") responseData.teacherCommentStatus = await readTeacherCommentStatus(submission, resultState.evaluationStatus);
       const studentData = studentPayload(responseData, view);
       const shown = marksVisible ? studentData : redactStudentMarks(studentData);
       return sendSuccess(res, role === "student" ? studentIdentity.withoutInternal(shown) : shown);
@@ -964,6 +983,7 @@ async function getSubmissionFeedback(req, res) {
       marksVisible
     };
     // Who reviewed and when is for the teacher's pages (dashboards). No student page reads them.
+    if (role === "teacher") responseData.teacherCommentStatus = await readTeacherCommentStatus(submission, resultState.evaluationStatus);
     if (role === "student") for (const key of ["teacherId", "teacherReviewedAt", "teacherReviewedBy", ...studentIdentity.INTERNAL_FIELDS]) delete responseData[key];
     const studentData = studentPayload(responseData, view);
     const shown = marksVisible ? studentData : redactStudentMarks(studentData);
@@ -2698,7 +2718,13 @@ async function generateTeacherCommentDraft(req, res) {
   }
 }
 
+/**
+ * PATCH /api/feedback/:submissionId/teacher-comments { teacherComments, revision, requestId } (services/teacherCommentSave.service.js).
+ * revision and requestId go together; without them (the page as it was before) the comment is saved over the latest one, as it always was.
+ * Anyone but the owning teacher of the active class gets the same 404 as for a submission that does not exist.
+ */
 async function updateTeacherComments(req, res) {
+  let submission = null;
   try {
     const { submissionId } = req.params;
     const teacherId = req.user && req.user._id;
@@ -2707,65 +2733,42 @@ async function updateTeacherComments(req, res) {
     const body = req.body && typeof req.body === "object" && !Array.isArray(req.body)
       ? req.body
       : {};
-    const keys = Object.keys(body);
-    if (keys.length !== 1 || keys[0] !== "teacherComments") {
-      return sendError(res, 400, "Only teacherComments is allowed");
+    if (!Object.prototype.hasOwnProperty.call(body, "teacherComments")
+      || Object.keys(body).some((key) => !["teacherComments", "revision", "requestId"].includes(key))) {
+      return sendError(res, 400, "Only teacherComments, revision and requestId are allowed");
     }
     if (typeof body.teacherComments !== "string") {
       return sendError(res, 400, "teacherComments must be a string");
     }
-    const teacherComments = body.teacherComments.trim();
-    if (teacherComments.length > TEACHER_COMMENTS_MAX_LENGTH) {
+    const text = body.teacherComments.trim();
+    if (text.length > TEACHER_COMMENTS_MAX_LENGTH) {
       return sendError(res, 400, `teacherComments must be at most ${TEACHER_COMMENTS_MAX_LENGTH} characters`);
     }
+    const version = readVersion(body);
 
-    const submission = await Submission.findById(submissionId);
-    if (!submission) return sendError(res, 404, "Submission not found");
-    const classDoc = await Class.findOne({
-      _id: submission.class,
-      teacher: teacherId,
-      isActive: true,
-    }).select("_id");
-    if (!classDoc) return sendError(res, 403, "No permission");
+    const found = await Submission.findById(submissionId);
+    const owner = found && await Class.exists({ _id: found.class, teacher: teacherId, isActive: true });
+    if (!owner) return sendError(res, 404, "Submission not found");
+    submission = found;
 
-    const now = new Date();
-    const filter = { submissionId: submission._id };
-    const update = {
-      $set: {
-        teacherComments,
-        teacherCommentsUpdatedAt: now,
-        teacherCommentsUpdatedBy: teacherId,
-      },
-      $setOnInsert: {
-        submissionId: submission._id,
-        classId: submission.class,
-        studentId: submission.student, submissionMode: submission.submissionMode === 'guest' ? 'guest' : 'registered',
-        teacherId,
-      },
-    };
-    let saved;
-    try {
-      saved = await SubmissionFeedback.findOneAndUpdate(filter, update, {
-        upsert: true,
-        new: true,
-        runValidators: true,
-        setDefaultsOnInsert: true,
-      });
-    } catch (error) {
-      if (error?.code !== 11000) throw error;
-      saved = await SubmissionFeedback.findOneAndUpdate(filter, { $set: update.$set }, {
-        new: true,
-        runValidators: true,
-      });
-    }
-    if (!saved) return sendError(res, 500, "Failed to save teacher comments");
+    await saveTeacherComments({ submission, teacherId, text, ...version });
+    const saved = await SubmissionFeedback.findOne({ submissionId: submission._id })
+      .select("teacherComments teacherCommentsUpdatedAt teacherCommentsUpdatedBy").lean();
     return sendSuccess(res, {
       submissionId: String(submission._id),
       teacherComments: saved.teacherComments,
       teacherCommentsUpdatedAt: saved.teacherCommentsUpdatedAt,
-      teacherCommentsUpdatedBy: String(saved.teacherCommentsUpdatedBy),
+      teacherCommentsUpdatedBy: saved.teacherCommentsUpdatedBy ? String(saved.teacherCommentsUpdatedBy) : null,
+      teacherCommentStatus: await readTeacherCommentStatus(submission),
     });
   } catch (err) {
+    if (err?.statusCode === 400 && err.code) return res.status(400).json({ success: false, code: err.code, message: err.message });
+    if (err?.statusCode === 409 && err.code && submission) {
+      // With the latest status, so the page can show it without losing what the teacher typed.
+      const latest = await readTeacherCommentStatus(submission).catch(() => null);
+      return res.status(409).json({ success: false, code: err.code, message: err.message,
+        ...(latest ? { data: { teacherCommentStatus: latest } } : {}) });
+    }
     return sendError(res, 500, "Failed to save teacher comments");
   }
 }

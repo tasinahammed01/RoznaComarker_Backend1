@@ -58,7 +58,9 @@ function checkBody(body, keys) {
 /**
  * A teacher save. action 'save' ("Save draft"): stores the working text and the release choice; the student sees nothing new.
  * action 'submit' ("Submit Improved Writing to Student"): publishes the current text with the chosen rule; with "Release manually" the
- * student sees it at once. Submitting again replaces what the student sees. Returns { model, replay }.
+ * student sees it at once. Submitting again replaces what the student sees. Submitting the text and rule that are already submitted keeps
+ * their date (the student sees nothing new); `unchanged` when the draft is the same too, so nothing needs to be written.
+ * Returns { model, replay, unchanged }.
  */
 function prepareSave(stored, body, actor, { transcriptHash = null, now = new Date() } = {}) {
   checkBody(body, SAVE_KEYS);
@@ -80,7 +82,9 @@ function prepareSave(stored, body, actor, { transcriptHash = null, now = new Dat
   const at = now.toISOString();
   if (body.action === 'submit') {
     if (!next.draftText) throw fail(400, 'WRITING_MODEL_EMPTY');
-    next.published = { text: next.draftText, rule: next.releaseRule, at, by: String(actor), transcriptHash: next.basedOnTranscriptHash || transcriptHash };
+    const same = m.published && m.published.text === next.draftText && m.published.rule === next.releaseRule;
+    if (same && next.draftText === m.draftText && next.releaseRule === m.releaseRule) return { model: m, replay: false, unchanged: true };
+    if (!same) next.published = { text: next.draftText, rule: next.releaseRule, at, by: String(actor), transcriptHash: next.basedOnTranscriptHash || transcriptHash };
   }
   next.revision = m.revision + 1; next.updatedAt = at; next.updatedBy = String(actor);
   next.requests = [...m.requests, { requestId: body.requestId, requestHash: hashOf(actor, body), revision: next.revision }].slice(-20);
@@ -182,11 +186,26 @@ function visibilityOf(m, submission) {
   return Math.max(1, Number(submission?.draftNumber) || 1) >= 2 ? 'released' : 'waiting';
 }
 
-/** The teacher's panel for one submission. legacy: the old assignment-wide model (teacher-only, read-only, no longer shown to students). */
-function teacherSnapshot(stored, { submission = null, transcriptHash = null, readOnly = false, aiAvailable = true, legacy = null, now = new Date() } = {}) {
+/**
+ * Why a second draft cannot come as things are now (so "After the student's second draft" may never show the text), or null. The rules are
+ * the upload routes' own: another draft must be allowed, the deadline not passed (or late drafts allowed), and for a guest the assignment
+ * must accept guest submissions. Settings can change later. The draft limit is at least 2, so it never blocks a second draft.
+ */
+function secondDraftBlocked(assignment, submission, now = new Date()) {
+  if (!assignment || Math.max(1, Number(submission?.draftNumber) || 1) >= 2) return null;
+  if (assignment.allowResubmission !== true) return 'resubmission_off';
+  if (submission?.submissionMode === 'guest' && assignment.allowGuestSubmission !== true) return 'guest_submissions_off';
+  if (assignment.deadline && now > new Date(assignment.deadline) && assignment.allowLateResubmission !== true) return 'deadline_passed';
+  return null;
+}
+
+/** The teacher's panel for one submission (published.text: for the owning teacher, to compare with the box). legacy: the old assignment-wide model (teacher-only, read-only, no longer shown to students). */
+function teacherSnapshot(stored, { submission = null, transcriptHash = null, readOnly = false, aiAvailable = true, legacy = null, assignment = null, now = new Date() } = {}) {
   const m = normalize(stored);
   return { enabled: true, text: m.draftText, source: m.source, releaseRule: m.releaseRule, visibility: visibilityOf(m, submission),
-    published: m.published ? { at: m.published.at, rule: m.published.rule, sameAsDraft: m.published.text === m.draftText } : null,
+    published: m.published ? { at: m.published.at, rule: m.published.rule, text: m.published.text, sameAsDraft: m.published.text === m.draftText,
+      writingChanged: Boolean(m.published.transcriptHash && transcriptHash && m.published.transcriptHash !== transcriptHash) } : null,
+    secondDraftBlocked: secondDraftBlocked(assignment, submission, now),
     writingChanged: Boolean(m.basedOnTranscriptHash && transcriptHash && m.basedOnTranscriptHash !== transcriptHash),
     hasTranscript: Boolean(transcriptHash), draftNumber: Math.max(1, Number(submission?.draftNumber) || 1),
     revision: m.revision, updatedAt: m.updatedAt, readOnly: Boolean(readOnly), aiAvailable: Boolean(aiAvailable),
@@ -201,5 +220,5 @@ function studentView(stored, submission) {
   return visibilityOf(m, submission) === 'released' ? { available: true, text: m.published.text } : { available: false };
 }
 
-module.exports = { TEXT_MAX, DAILY_GENERATIONS, enabled, normalize, transcriptOf, prepareSave, checkGenerate, withGeneratedDraft, generationsToday,
+module.exports = { TEXT_MAX, DAILY_GENERATIONS, enabled, normalize, transcriptOf, prepareSave, checkGenerate, withGeneratedDraft, generationsToday, secondDraftBlocked,
   promptInput, messages, validateDraft, lengthBounds, generateDraft, teacherSnapshot, studentView, visibilityOf };
