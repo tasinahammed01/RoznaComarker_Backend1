@@ -29,13 +29,37 @@ async function pagesFor(file){
   if((file.detectedMime||file.mimetype)==='application/pdf'){
     if(bytes.length>10*1024*1024||bytes.subarray(0,5).toString()!=='%PDF-')throw fail('OCR_PDF_INVALID');
     const pages=await require('../pdfSubmissionPages.service').rasterize(bytes);
-    return pages.map((p,i)=>({bytes:p.buffer,mimeType:'image/jpeg',pageNumber:i+1,sourceSha256,sourceImagePrepareMs:Date.now()-started}));
+    // A typed page carries its own text (see pdfTextLayer: only a page that cannot hold handwriting qualifies).
+    const layers=await require('./pdfTextLayer').analyse(bytes),typed=layers.length===pages.length?layers:[];
+    return pages.map((p,i)=>({bytes:p.buffer,mimeType:'image/jpeg',pageNumber:i+1,sourceSha256,sourceImagePrepareMs:Date.now()-started,
+      ...(typed[i]?.lines?{textLines:typed[i].lines}:{})}));
   }
   const normalized=await orientImage(bytes);
   return [{bytes:normalized.data,mimeType:normalized.info.format==='jpeg'?'image/jpeg':`image/${normalized.info.format}`,pageNumber:1,sourceSha256,
     width:normalized.info.width,height:normalized.info.height,sourceImagePrepareMs:Date.now()-started}];
 }
 async function find(key){return Evidence.findById(key).select('+payload').lean();}
+// A typed PDF page's own text as source evidence (no AI read), under its own key: the page's binding plus the source kind, so it is never
+// mixed with a handwriting reading. Its prompt fields are the page's own, so the submission claims it exactly as it claims a reading.
+// The copied assignment question is left out, as the reader leaves it out. null when nothing is left or the text is not valid evidence.
+const TEXT_LAYER='pdf_text_layer';
+const sameLine=value=>String(value).normalize('NFKC').replace(/\s+/gu,' ').trim().toLowerCase();
+async function textLayerEvidence(context,page,bound){
+  const question=new Set(Object.values(require('../gptVisionExact.service').reference(context.assignment)).flatMap(v=>v.split(/\r?\n/u)).map(sameLine).filter(Boolean));
+  const lines=page.textLines.filter(line=>!question.has(sameLine(line)));
+  if(!lines.length)return null;
+  let primary;
+  try{primary=require('./contract').validateWire(JSON.stringify({version:require('./contract').QWEN_WIRE_VERSION,
+    physicalLines:lines.map(text=>({segments:[{classification:'STUDENT_ACTIVE_TEXT',text,confidence:1}]})),uncertainties:[]}));}catch{return null;}
+  const {key:_key,...identity}=bound,typed={...identity,sourceKind:TEXT_LAYER,sourceKindVersion:require('./pdfTextLayer').VERSION};
+  typed.key=sha(JSON.stringify(typed)).slice(0,24);
+  await Evidence.updateOne({_id:typed.key},{$setOnInsert:{identity:typed,status:'GPT_SOURCE_ACCEPTED',
+    payload:{primary,sourceKind:TEXT_LAYER,sourceProfile:{sourceKind:TEXT_LAYER,sourceKindVersion:typed.sourceKindVersion,providerCallCount:0}}}},{upsert:true});
+  const saved=await find(typed.key);
+  if(saved?.status!=='GPT_SOURCE_ACCEPTED'||!sameBinding(saved.identity,typed)||!saved.payload?.primary)return null;
+  validate(JSON.stringify(saved.payload.primary));
+  return typed;
+}
 // Switch-over and rollback (F7): a page checked under the previously approved model stays submittable without another paid read.
 // Looks the page up under the paired model's key and accepts it only when it is valid accepted evidence for the same owner,
 // assignment and image, and the stored assignment text is unchanged (the reader-independent legacy hash proves that).
@@ -129,6 +153,7 @@ async function checkPages(pages,context,{run=false,env=process.env,signal,deadli
   for(const page of pages){
     if(signal?.aborted)throw fail(signal.reason==='source_user_cancelled'?'OCR_GPT_SOURCE_CANCELLED':'OCR_GPT_PROVIDER_NETWORK');
     const bound=binding(context,page,env);bindings.push(bound);
+    if(page.textLines){const typed=await textLayerEvidence(context,page,bound);if(typed){bindings[bindings.length-1]=typed;continue;}}
     if(!run){
       const own=await find(bound.key);
       if(!(own?.status==='GPT_SOURCE_ACCEPTED'&&sameBinding(own.identity,bound)&&own.payload?.primary)){
