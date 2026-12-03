@@ -1,5 +1,5 @@
 'use strict';
-const IMAGE = new Set(['OCR_GPT_SOURCE_UNCERTAIN', 'OCR_GPT_SOURCE_EMPTY', 'OCR_PDF_INVALID', 'OCR_PDF_PASSWORD', 'OCR_PDF_LIMIT']);
+const IMAGE = new Set(['OCR_GPT_SOURCE_UNCERTAIN', 'OCR_GPT_SOURCE_EMPTY', 'OCR_GPT_SOURCE_NO_WRITING', 'OCR_PDF_INVALID', 'OCR_PDF_PASSWORD', 'OCR_PDF_LIMIT']);
 function classify(code, status) {
   if (IMAGE.has(code)) return 'image';
   if (['OCR_GPT_SOURCE_CHECKING', 'OCR_GPT_CIRCUIT_OPEN'].includes(code)) return 'waiting';
