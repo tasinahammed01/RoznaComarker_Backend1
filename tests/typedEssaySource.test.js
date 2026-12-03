@@ -381,3 +381,13 @@ describe('a typed image is read as typed text when the handwriting reader finds 
   });
 });
 
+
+describe('the readability check is worded for typed and handwritten pages alike', () => {
+  test('label and messages say "writing", not "handwriting"; the check id the screens use is unchanged', () => {
+    const passed = source.withSourceCheck({ ready: true, checks: [] }, source.ui());
+    expect(passed.checks.at(-1)).toEqual({ id: 'handwritingReadability', label: 'Writing can be read', required: true, status: 'pass', message: 'The writing can be read for assessment.' });
+    expect(source.ui({ code: 'OCR_GPT_SOURCE_CHECKING' }).message).toBe('We are checking whether the writing can be read accurately.');
+    const refused = source.withSourceCheck({ ready: true, checks: [] }, source.ui({ code: 'OCR_GPT_SOURCE_NO_WRITING' }));
+    expect(refused.checks.at(-1)).toMatchObject({ label: 'Writing can be read', status: 'fail', message: source.NO_WRITING_MESSAGE });
+  });
+});

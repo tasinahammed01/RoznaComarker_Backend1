@@ -149,16 +149,16 @@ return {
   }
 };}
 function ui(error){
-  if(!error)return {sourceReadStatus:'PASSED',canSubmit:true,message:'The handwriting can be read for assessment.'};
+  if(!error)return {sourceReadStatus:'PASSED',canSubmit:true,message:'The writing can be read for assessment.'};
   const code=/^OCR_[A-Z0-9_]{1,90}$/.test(error.code||'')?error.code:'OCR_GPT_PROVIDER_FAILED';
   if(code==='OCR_GPT_SOURCE_NO_WRITING')return {sourceReadStatus:'FAILED_IMAGE',canSubmit:false,sourceReadErrorCode:code,message:NO_WRITING_MESSAGE};
-  if(code==='OCR_GPT_SOURCE_CHECKING')return {sourceReadStatus:'CHECKING',canSubmit:false,sourceReadErrorCode:code,message:'We are checking whether the handwriting can be read accurately.'};
+  if(code==='OCR_GPT_SOURCE_CHECKING')return {sourceReadStatus:'CHECKING',canSubmit:false,sourceReadErrorCode:code,message:'We are checking whether the writing can be read accurately.'};
   if(['OCR_GPT_SOURCE_TRUNCATED','OCR_GPT_SOURCE_SCHEMA','OCR_GPT_SOURCE_TRANSCRIPT_MISMATCH'].includes(code))return {sourceReadStatus:'FAILED_SERVICE',canSubmit:false,sourceReadErrorCode:code,message:RETRY_MESSAGE};
   const image=['OCR_GPT_SOURCE_UNCERTAIN','OCR_GPT_SOURCE_EMPTY','OCR_PDF_INVALID','OCR_PDF_PASSWORD','OCR_PDF_LIMIT'].includes(code);
   return {sourceReadStatus:image?'FAILED_IMAGE':'FAILED_SERVICE',canSubmit:false,sourceReadErrorCode:code,message:image?IMAGE_MESSAGE:SERVICE_MESSAGE};
 }
 function withSourceCheck(basic,state){return {...basic,basicChecksPassed:basic.ready,sourceReadRequired:true,...state,ready:basic.ready&&state.canSubmit,
-  checks:[...basic.checks,{id:'handwritingReadability',label:'Handwriting readability',required:true,
+  checks:[...basic.checks,{id:'handwritingReadability',label:'Writing can be read',required:true,
     status:state.sourceReadStatus==='PASSED'?'pass':state.sourceReadStatus==='CHECKING'?'checking':state.sourceReadStatus==='FAILED_IMAGE'?'fail':'unavailable',message:state.message}]};}
 async function checkPages(pages,context,{run=false,env=process.env,signal,deadlineAt,onObservation}={}){
   const bindings=[];
