@@ -6,6 +6,7 @@ const {orientImage}=require('./imageInput');
 const IMAGE_MESSAGE='Some handwriting could not be read confidently. Please upload a clearer image.';
 const RETRY_MESSAGE='We could not finish reading this page this time. Please try again.';
 const SERVICE_MESSAGE='Handwriting verification is temporarily unavailable. Please try again later.';
+const NO_WRITING_MESSAGE="We couldn't find any readable writing on this page. Upload a clear photo or file of the student's work.";
 function binding(context,page,env=process.env){
   const {model}=config(env),assignmentId=String(context.assignment._id),ownerId=String(context.ownerId);
   const reference=require('../gptVisionExact.service').reference(context.assignment),extra=sourceBinding(model,reference,env);
@@ -78,6 +79,16 @@ const sameBinding=(a,b)=>a&&b&&(Object.keys(b).every(k=>a[k]===b[k])
   ||b.model===QWEN_MODEL&&sameSourcePrompt(a,b)&&(!a.wireVersion||a.wireVersion===b.wireVersion)
     &&Object.keys(b).filter(k=>!['promptSha256','legacyPromptSha256','wireVersion','previousPromptSha256','qwenPromptVersion',
       'readerMode','readerVersion','jsonPromptSha256','plainPromptSha256'].includes(k)).every(k=>a[k]===b[k]));
+// A page the handwriting reader found empty may be typed (the handwriting prompt leaves printed text out). It gets one typed read under its
+// own key: the page binding plus the typed reader's kind and prompt, so a handwriting reading is never replaced or reused. Its prompt fields
+// are the page's own, so the submission claims it exactly as it claims a reading.
+const TYPED_PAGE='typed_page';
+function typedBinding(bound){
+  const reader=require('./typedReader'),{key:_key,...identity}=bound;
+  const typed={...identity,sourceKind:TYPED_PAGE,sourceKindVersion:reader.VERSION,typedPromptSha256:sha(reader.PROMPT+JSON.stringify(require('./verbatimReader').SCHEMA))};
+  typed.key=sha(JSON.stringify(typed)).slice(0,24);
+  return typed;
+}
 function reservationFor(bound,onObservation){
 const observe=value=>{if(typeof onObservation==='function')try{onObservation(value);}catch{/* Observation only. */}};
 const owner=require('crypto').randomUUID(),policy=require('../sourceVerificationPolicy');let probe;
@@ -140,6 +151,7 @@ return {
 function ui(error){
   if(!error)return {sourceReadStatus:'PASSED',canSubmit:true,message:'The handwriting can be read for assessment.'};
   const code=/^OCR_[A-Z0-9_]{1,90}$/.test(error.code||'')?error.code:'OCR_GPT_PROVIDER_FAILED';
+  if(code==='OCR_GPT_SOURCE_NO_WRITING')return {sourceReadStatus:'FAILED_IMAGE',canSubmit:false,sourceReadErrorCode:code,message:NO_WRITING_MESSAGE};
   if(code==='OCR_GPT_SOURCE_CHECKING')return {sourceReadStatus:'CHECKING',canSubmit:false,sourceReadErrorCode:code,message:'We are checking whether the handwriting can be read accurately.'};
   if(['OCR_GPT_SOURCE_TRUNCATED','OCR_GPT_SOURCE_SCHEMA','OCR_GPT_SOURCE_TRANSCRIPT_MISMATCH'].includes(code))return {sourceReadStatus:'FAILED_SERVICE',canSubmit:false,sourceReadErrorCode:code,message:RETRY_MESSAGE};
   const image=['OCR_GPT_SOURCE_UNCERTAIN','OCR_GPT_SOURCE_EMPTY','OCR_PDF_INVALID','OCR_PDF_PASSWORD','OCR_PDF_LIMIT'].includes(code);
@@ -161,21 +173,30 @@ async function checkPages(pages,context,{run=false,env=process.env,signal,deadli
         if(carried){validate(JSON.stringify(carried.payload.primary));bindings[bindings.length-1]=carried.identity;continue;}
       }
     }
-    // Do not purchase a page read with too little request time to give it its full attempt budget.
-    // Already accepted PDF pages remain reusable, so a later explicit retry resumes safely.
-    if(run&&Number.isFinite(deadlineAt)&&Date.now()+([QWEN_MODEL,GEMINI_MODEL].includes(bound.model)?require('./contract').requestPolicy(env).attemptTimeoutMs:180000)>deadlineAt){
-      const saved=await find(bound.key);
-      if(saved?.status!=='GPT_SOURCE_ACCEPTED'||!sameBinding(saved.identity,bound)||!saved.payload?.primary)throw fail('OCR_GPT_PROVIDER_NETWORK');
+    const source=async(target,typed)=>{
+      // Do not purchase a page read with too little request time to give it its full attempt budget.
+      // Already accepted PDF pages remain reusable, so a later explicit retry resumes safely.
+      if(run&&Number.isFinite(deadlineAt)&&Date.now()+([QWEN_MODEL,GEMINI_MODEL].includes(target.model)?require('./contract').requestPolicy(env).attemptTimeoutMs:180000)>deadlineAt){
+        const saved=await find(target.key);
+        if(saved?.status!=='GPT_SOURCE_ACCEPTED'||!sameBinding(saved.identity,target)||!saved.payload?.primary)throw fail('OCR_GPT_PROVIDER_NETWORK');
+      }
+      if(run)await require('../gptVisionExact.service').readPage({bytes:page.bytes,mimeType:page.mimeType,assignment:context.assignment,
+        identity:{submissionId:'preflight',fileId:page.sourceSha256,pageNumber:page.pageNumber,sourceSha256:page.sourceSha256,
+          width:page.width,height:page.height,sourceImagePrepareMs:page.sourceImagePrepareMs},env,signal,onObservation,reservation:reservationFor(target,onObservation),...(typed?{typed}:{})});
+      const saved=await find(target.key);
+      if(saved?.status!=='GPT_SOURCE_ACCEPTED'||!sameBinding(saved.identity,target)||!saved.payload?.primary){
+        if(saved?.status==='GPT_SOURCE_FAILED')throw fail(saved.payload?.safeFailureCode||'OCR_GPT_PROVIDER_FAILED');
+        throw fail(saved?.status==='GPT_SOURCE_RESERVED'?'OCR_GPT_SOURCE_CHECKING':'OCR_GPT_SOURCE_PREFLIGHT_REQUIRED');
+      }
+      validate(JSON.stringify(saved.payload.primary));
+    };
+    try{await source(bound,false);}
+    catch(error){
+      // Only an empty handwriting reading leads to the typed read; every other result stands exactly as before.
+      if(error.code!=='OCR_GPT_SOURCE_EMPTY')throw error;
+      const typed=typedBinding(bound);bindings[bindings.length-1]=typed;
+      await source(typed,true);
     }
-    if(run)await require('../gptVisionExact.service').readPage({bytes:page.bytes,mimeType:page.mimeType,assignment:context.assignment,
-      identity:{submissionId:'preflight',fileId:page.sourceSha256,pageNumber:page.pageNumber,sourceSha256:page.sourceSha256,
-        width:page.width,height:page.height,sourceImagePrepareMs:page.sourceImagePrepareMs},env,signal,onObservation,reservation:reservationFor(bound,onObservation)});
-    const saved=await find(bound.key);
-    if(saved?.status!=='GPT_SOURCE_ACCEPTED'||!sameBinding(saved.identity,bound)||!saved.payload?.primary){
-      if(saved?.status==='GPT_SOURCE_FAILED')throw fail(saved.payload?.safeFailureCode||'OCR_GPT_PROVIDER_FAILED');
-      throw fail(saved?.status==='GPT_SOURCE_RESERVED'?'OCR_GPT_SOURCE_CHECKING':'OCR_GPT_SOURCE_PREFLIGHT_REQUIRED');
-    }
-    validate(JSON.stringify(saved.payload.primary));
   }
   return {ownerId:String(context.ownerId),uploaderId:String(context.uploaderId),assignmentId:String(context.assignment._id),bindings};
 }
@@ -198,4 +219,4 @@ function claimReservation(file,identity){return {
   },
   async complete(){throw fail('OCR_GPT_SOURCE_PREFLIGHT_REQUIRED');}
 };}
-module.exports={binding,pagesFor,reservationFor,checkPages,claimReservation,ui,withSourceCheck,IMAGE_MESSAGE,SERVICE_MESSAGE,RETRY_MESSAGE};
+module.exports={binding,pagesFor,reservationFor,typedBinding,checkPages,claimReservation,ui,withSourceCheck,IMAGE_MESSAGE,SERVICE_MESSAGE,RETRY_MESSAGE,NO_WRITING_MESSAGE};

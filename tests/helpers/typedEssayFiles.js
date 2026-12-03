@@ -45,6 +45,18 @@ async function typedImage({ format = 'png', screenshot = false, lines = TYPED_LI
   return format === 'jpeg' ? image.jpeg({ quality: 92 }).toBuffer() : image.png().toBuffer();
 }
 
+/** A typed page with handwriting on it: only a short name at the top (name: true), or a handwritten answer under a typed heading. */
+async function typedWithHandwritingImage({ name = false } = {}) {
+  const width = 1240, height = 1754;
+  const typed = name ? TYPED_LINES : ['Worksheet 3: Rivers and towns', 'Write your answer below in full sentences.'];
+  const text = typed.map((line, i) => `<text x="80" y="${240 + i * 44}" font-family="Arial" font-size="26" fill="#111">${line}</text>`).join('');
+  const pen = name ? `<path d="M 80 140 C 90 110 110 160 125 130 C 140 100 150 160 170 135 C 185 115 200 150 215 130" stroke="#1c2a6b" stroke-width="3" fill="none"/>`
+    : `<g transform="translate(0 420)"><path d="${strokes(width, height - 500, 9)}" stroke="#1c2a6b" stroke-width="3" fill="none" stroke-linecap="round"/></g>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="#fff"/>${text}${pen}</svg>`;
+  return sharp(Buffer.from(svg)).png().toBuffer();
+}
+const typedWithNameImage = () => typedWithHandwritingImage({ name: true });
+
 async function pdf(build) {
   const doc = await PDFDocument.create();
   const font = await doc.embedFont(StandardFonts.TimesRoman);
@@ -113,4 +125,4 @@ const mixedPdf = async () => {
 const headingOnlyPdf = () => pdf(async (doc, font) => { write(doc.addPage([595, 842]), font, ['Essay', 'Name:']); });
 
 module.exports = { TYPED_LINES, HANDWRITTEN_LINES, handwrittenPng, typedImage, typedPdf, photoPdf, scannedPdf, worksheetPdf, inkAnnotatedPdf,
-  vectorHandwritingPdf, mixedPdf, headingOnlyPdf };
+  vectorHandwritingPdf, mixedPdf, headingOnlyPdf, typedWithHandwritingImage, typedWithNameImage };

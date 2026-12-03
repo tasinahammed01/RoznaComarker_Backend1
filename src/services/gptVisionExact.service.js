@@ -29,7 +29,7 @@ function failureCode(error,truncatedCode=false){const map={AI_PROVIDER_AUTH_ERRO
     if(['ETIMEDOUT','ECONNRESET','ECONNREFUSED','ENOTFOUND','EAI_AGAIN','EPIPE','UND_ERR_CONNECT_TIMEOUT','UND_ERR_HEADERS_TIMEOUT','UND_ERR_BODY_TIMEOUT','UND_ERR_SOCKET'].includes(cause.code)
       ||['AbortError','TimeoutError'].includes(cause.name))return 'OCR_GPT_PROVIDER_NETWORK';
   return map[error?.code]||(safeCode(error?.code)&&/^OCR_(GPT_|SOURCE_MODEL_IDENTITY)/.test(error.code)?error.code:'OCR_GPT_PROVIDER_FAILED');}
-async function readPage({bytes,mimeType,identity,assignment,google,isCurrentJob=async()=>true,signal,env=process.env,read=reader,reservation=attempts,onObservation,fetchImpl=global.fetch}){
+async function readPage({bytes,mimeType,identity,assignment,google,isCurrentJob=async()=>true,signal,env=process.env,read=reader,reservation=attempts,onObservation,fetchImpl=global.fetch,typed=false}){
   const observe=value=>{if(typeof onObservation==='function')try{onObservation(value);}catch{/* Observation only. */}};
   const {model}=config(env),started=Date.now();
   const actualMime=bytes?.[0]===255&&bytes?.[1]===216&&bytes?.[2]===255?'image/jpeg':Buffer.isBuffer(bytes)&&bytes.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex'))?'image/png':Buffer.isBuffer(bytes)&&bytes.toString('ascii',0,4)==='RIFF'&&bytes.toString('ascii',8,12)==='WEBP'?'image/webp':null;
@@ -38,6 +38,8 @@ async function readPage({bytes,mimeType,identity,assignment,google,isCurrentJob=
   const contract=require('./gptVisionExact/contract'),wire=contract.wireContract(model),plainReader=require('./gptVisionExact/plainReader'),verbatimReader=require('./gptVisionExact/verbatimReader');
   const readerMode=[contract.QWEN_MODEL,contract.GEMINI_MODEL].includes(model)?contract.readerMode(env):null;
   const plain=readerMode===plainReader.PLAIN_READER,verbatimMode=readerMode===verbatimReader.VERBATIM_READER;
+  // typed: the second read of a page the handwriting reader found empty (preflight only; see gptVisionExact/typedReader).
+  const typedReader=typed?require('./gptVisionExact/typedReader'):null;
   const assignmentReference=reference(assignment),bound={...identity,inputSha256:sha(bytes),model,promptSha256:sha(wire.prompt+JSON.stringify(assignmentReference)),mimeType,
     ...(readerMode?contract.sourceBinding(model,assignmentReference,env):{})};
   const attempt=await reservation.acquire(bound);
@@ -51,6 +53,7 @@ async function readPage({bytes,mimeType,identity,assignment,google,isCurrentJob=
   const evidenceModel=attempt.cached&&attempt.evidence?.identity?.model||model;   // reused evidence is reported as the model that really read it
   const validateSource=content=>{
     const options={onDiagnostic:d=>{transcriptDiagnostic=safeSourceDiagnostic(d);}};
+    if(typedReader)return typedReader.validate(content,options);
     if(verbatimMode){const converted=verbatimReader.convert(content);review=converted.review;return contract.validateWire(converted.wire,options);}
     return (model===contract.QWEN_MODEL?contract.validateWire:validate)(plain?plainReader.toWire(content,assignmentReference):content,options);
   };
@@ -61,7 +64,7 @@ async function readPage({bytes,mimeType,identity,assignment,google,isCurrentJob=
         ??attempt.evidence.payload.readers?.[0]?.durationMs)||0;}
     else{
       const providerStarted=Date.now();
-      result=await read({model,bytes,mimeType,prompt:wire.prompt,assignmentReference,env,signal,readerMode,onObservation:typeof onObservation==='function'?observe:undefined,onDiagnostic:d=>{diagnostic=d;
+      result=await (typedReader?typedReader.read:read)({model,bytes,mimeType,prompt:wire.prompt,assignmentReference,env,signal,readerMode,onObservation:typeof onObservation==='function'?observe:undefined,onDiagnostic:d=>{diagnostic=d;
         observe({validationStage:d.failureStage,providerHttpStatus:d.httpStatus,timeoutOrigin:d.timeoutOrigin});}});
       sourceProviderMs=Date.now()-providerStarted;
       validationStage='MODEL_IDENTITY_VALIDATION';if(result.returnedModel!==model)throw fail('OCR_SOURCE_MODEL_IDENTITY');
@@ -77,7 +80,7 @@ async function readPage({bytes,mimeType,identity,assignment,google,isCurrentJob=
     geometryMs=Date.now()-geometryStarted;
     if(signal?.aborted||!await isCurrentJob())throw fail('OCR_JOB_SUPERSEDED');
     validationStage='ACCEPTED';
-    const sourceProfile={...transcriptDiagnostic,wireVersion:wire.version,...(wire.promptVersion&&!plain?{qwenPromptVersion:wire.promptVersion}:{}),
+    const sourceProfile={...transcriptDiagnostic,...(typedReader?{sourceKind:'typed_page',sourceKindVersion:typedReader.VERSION}:{}),wireVersion:wire.version,...(wire.promptVersion&&!plain?{qwenPromptVersion:wire.promptVersion}:{}),
       ...(readerMode?{readerMode,readerVersion:bound.readerVersion}:{}),sourceImagePrepareMs:Number(identity.sourceImagePrepareMs)||0,sourceProviderMs,sourceValidationMs,
       // Counts and names of settings only: never page text, question text, crossed-out text or a student name.
       ...(verbatimMode&&review?{struckCount:review.struckCount,struckDropped:review.struckDropped??0,questionLineCount:review.questionLineCount,uncertainCount:review.uncertainCount,uncertainDropped:review.uncertainDropped??0}:{}),
@@ -105,7 +108,7 @@ async function readPage({bytes,mimeType,identity,assignment,google,isCurrentJob=
     }
   }catch(error){
     rejectionDiagnostic=safeSourceDiagnostic(error.sourceDiagnostic);
-    code=signal?.aborted?(signal.reason==='source_preflight_deadline'?'OCR_GPT_PROVIDER_NETWORK':'OCR_GPT_SOURCE_CANCELLED'):failureCode(error,verbatimMode);if(error.code==='OCR_GPT_SOURCE_TRANSCRIPT_MISMATCH')validationStage='SOURCE_CONTRACT_VALIDATION';
+    code=signal?.aborted?(signal.reason==='source_preflight_deadline'?'OCR_GPT_PROVIDER_NETWORK':'OCR_GPT_SOURCE_CANCELLED'):failureCode(error,verbatimMode||typed);if(error.code==='OCR_GPT_SOURCE_TRANSCRIPT_MISMATCH')validationStage='SOURCE_CONTRACT_VALIDATION';
     if(error.code==='OCR_GPT_SOURCE_UNCERTAIN')validationStage='SOURCE_AMBIGUITY_VALIDATION';
     if(!attempt.cached)await reservation.complete(attempt._id,{status:'GPT_SOURCE_FAILED',payload:{safeFailureCode:code,validationStage:diagnostic?.failureStage||validationStage,
       requestedModel:model,httpStatus:Number.isInteger(diagnostic?.httpStatus)?diagnostic.httpStatus:null,...safeTransportDiagnostic(diagnostic),...rejectionDiagnostic}});

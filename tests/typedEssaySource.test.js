@@ -202,3 +202,182 @@ describe('a typed PDF uses its own text', () => {
     expect((await texts(doc)).marked).toBe(['The River Bridge', ...files.TYPED_LINES].join('\n'));
   });
 });
+
+describe('a typed image is read as typed text when the handwriting reader finds none', () => {
+  const TYPED = 'gpt_vision_exact_typed_v1';
+  const NO_WRITING = "We couldn't find any readable writing on this page. Upload a clear photo or file of the student's work.";
+  const typedReply = (lines = files.TYPED_LINES) => JSON.stringify({ version: 'verbatim-page-v2', name_present: false, question_lines: [], struck_through: [], answer_lines: lines, uncertain: [] });
+  let typedAnswer;
+  beforeEach(() => {
+    readerReply = reply({ answer_lines: [], question_lines: [QUESTION] });       // the handwriting reader leaves printed text out
+    typedAnswer = typedReply();
+    gateway.providerAttempt.mockImplementation(async o => ({ returnedModel: o.entry.model, content: o.requestProfile === TYPED ? typedAnswer : readerReply }));
+  });
+
+  test.each([
+    ['a typed PNG', () => files.typedImage(), 'png'],
+    ['a typed JPG', () => files.typedImage({ format: 'jpeg' }), 'jpeg'],
+    ['a screenshot of typed text', () => files.typedImage({ screenshot: true }), 'png'],
+    ['a typed page with only a handwritten name on it', () => files.typedWithNameImage(), 'png']
+  ])('%s: one handwriting read, one typed read, then it is marked from the typed text and indexed with the same text', async (_name, make, kind) => {
+    const bytes = await make();
+    expect((await check(bytes, kind)).body.data).toMatchObject({ canSubmit: true, sourceReadStatus: 'PASSED' });
+    expect(profiles()).toEqual([VERBATIM, TYPED]);
+    const [typedCall] = gateway.providerAttempt.mock.calls[1];
+    expect(typedCall).toMatchObject({ entry: { provider: 'openrouter', model: c.GEMINI_MODEL }, responseFormat: 'json' });
+    expect(typedCall.messages[0]).toEqual({ role: 'system', content: require('../src/services/gptVisionExact/typedReader').PROMPT });
+    expect(typedCall.messages[1].content[1]).toEqual(gateway.providerAttempt.mock.calls[0][0].messages[1].content[1]);   // the same page image
+    expect((await check(bytes, kind)).body.data).toMatchObject({ canSubmit: true });
+    expect(profiles()).toEqual([VERBATIM, TYPED]);                             // checking again buys nothing
+    expect((await submit(bytes, kind)).status).toBe(200);
+    const doc = await runWorker();
+    expect(doc.ocrStatus).toBe('completed');
+    expect(await texts(doc)).toEqual({ marked: files.TYPED_LINES.join('\n'), similarity: files.TYPED_LINES.join('\n'), eligible: true });
+    expect(profiles()).toEqual([VERBATIM, TYPED]);                             // the worker reuses the typed reading
+    const saved = await Evidence.find({ 'identity.assignmentId': String(a._id) }).select('+payload').lean(), [today] = await todaysKeys(bytes, kind);
+    expect(saved.map(e => [String(e._id) === today ? 'today' : 'own', e.status, e.identity.sourceKind || null]).sort())
+      .toEqual([['own', 'GPT_SOURCE_ACCEPTED', 'typed_page'], ['today', 'GPT_SOURCE_FAILED', null]].sort());
+  });
+
+  test('a page with both typed and handwritten text, where the handwriting is the answer: read exactly as today, no typed read', async () => {
+    readerReply = reply();
+    const bytes = await files.typedWithHandwritingImage();
+    expect((await check(bytes, 'png')).body.data).toMatchObject({ canSubmit: true });
+    expect(profiles()).toEqual([VERBATIM]);
+    expect(await evidenceKeys()).toEqual(await todaysKeys(bytes, 'png'));
+    expect((await submit(bytes, 'png')).status).toBe(200);
+    expect((await texts(await runWorker())).marked).toBe(HANDWRITTEN.join('\n'));
+  });
+
+  test.each([['a blank page', () => files.typedImage({ blank: true })], ['a page nothing can be read on', () => files.handwrittenPng({ seed: 21 })]])(
+    '%s is still refused, with the neutral message, and checking again buys nothing', async (_name, make) => {
+      typedAnswer = typedReply([]);
+      const bytes = await make();
+      const data = (await check(bytes, 'png')).body.data;
+      expect(data).toMatchObject({ canSubmit: false, ready: false, sourceReadStatus: 'FAILED_IMAGE', sourceReadErrorCode: 'OCR_GPT_SOURCE_NO_WRITING', message: NO_WRITING });
+      expect(data.checks.at(-1)).toMatchObject({ id: 'handwritingReadability', status: 'fail', message: NO_WRITING });
+      expect(profiles()).toEqual([VERBATIM, TYPED]);
+      expect((await check(bytes, 'png')).body.data).toMatchObject({ sourceReadErrorCode: 'OCR_GPT_SOURCE_NO_WRITING' });
+      expect(profiles()).toEqual([VERBATIM, TYPED]);
+      const sent = await submit(bytes, 'png');
+      expect(sent.status).toBe(422);
+      expect(sent.body).toMatchObject({ code: 'OCR_GPT_SOURCE_NO_WRITING', message: NO_WRITING });
+      expect(await Submission.countDocuments({ assignment: a._id })).toBe(0);
+    });
+
+  test('a typed read refused by the provider (429) is a service problem, not a bad image; trying again reads the typed page only', async () => {
+    const bytes = await files.typedImage();
+    gateway.providerAttempt.mockImplementation(async o => {
+      if (o.requestProfile === TYPED) throw Object.assign(new Error('rate'), { code: 'AI_PROVIDER_RATE_LIMIT' });
+      return { returnedModel: o.entry.model, content: readerReply };
+    });
+    expect((await check(bytes, 'png')).body.data).toMatchObject({ canSubmit: false, sourceReadStatus: 'FAILED_SERVICE' });
+    gateway.providerAttempt.mockImplementation(async o => ({ returnedModel: o.entry.model, content: o.requestProfile === TYPED ? typedAnswer : readerReply }));
+    await require('../src/models/SourceFidelityEvidence').updateMany({ status: 'GPT_SOURCE_FAILED', 'identity.sourceKind': 'typed_page' }, { $set: { nextAttemptAt: new Date(0) } });
+    expect((await check(bytes, 'png')).body.data).toMatchObject({ canSubmit: true });
+    expect(profiles()).toEqual([VERBATIM, TYPED, TYPED]);
+  });
+
+  test('a typed page refused before this change (its empty reading is stored) is read as typed text without reading it again', async () => {
+    const bytes = await files.typedImage();
+    const [key] = await todaysKeys(bytes, 'png');
+    const pages = await source.pagesFor({ buffer: bytes, mimetype: 'image/png', detectedMime: 'image/png' });
+    const identity = source.binding({ assignment: await Assignment.findById(a._id).lean(), ownerId: String(student._id) }, pages[0]);
+    await Evidence.create({ _id: key, identity, status: 'GPT_SOURCE_FAILED', attempts: 1, payload: { safeFailureCode: 'OCR_GPT_SOURCE_EMPTY' } });
+    expect((await check(bytes, 'png')).body.data).toMatchObject({ canSubmit: true });
+    expect(profiles()).toEqual([TYPED]);
+  });
+
+  test('Qwen (JSON reader): the same typed read follows an empty handwriting reading', async () => {
+    Object.assign(process.env, { OCR_GPT_VISION_MODEL: c.QWEN_MODEL, OCR_GPT_VISION_READER: 'json_contract' });
+    readerReply = JSON.stringify({ version: c.QWEN_WIRE_VERSION, physicalLines: [{ segments: [{ classification: 'HEADER_OR_TEMPLATE', text: null, confidence: 1 }] }], uncertainties: [] });
+    const bytes = await files.typedImage();
+    expect((await check(bytes, 'png')).body.data).toMatchObject({ canSubmit: true });
+    expect(gateway.providerAttempt.mock.calls.map(([o]) => [o.requestProfile, o.entry.model])).toEqual([['gpt_vision_exact_v1', c.QWEN_MODEL], [TYPED, c.QWEN_MODEL]]);
+    expect((await submit(bytes, 'png')).status).toBe(200);
+    expect((await texts(await runWorker())).marked).toBe(files.TYPED_LINES.join('\n'));
+  });
+
+  test('guest: a typed PNG is accepted at submit after one typed read, and marked from it', async () => {
+    const bytes = await files.typedImage();
+    expect((await guestSubmit(bytes, 'png', 'typed-png-guest-key-1234567890123456789')).status).toBe(200);
+    expect(profiles()).toEqual([VERBATIM, TYPED]);
+    const doc = await runWorker();
+    expect(doc.ocrStatus).toBe('completed');
+    expect((await texts(doc)).marked).toBe(files.TYPED_LINES.join('\n'));
+    expect(profiles()).toEqual([VERBATIM, TYPED]);
+  });
+
+  test('guest: a blank page is refused at submit with the neutral message and nothing is created', async () => {
+    typedAnswer = typedReply([]);
+    const sent = await guestSubmit(await files.typedImage({ blank: true }), 'png', 'blank-png-guest-key-1234567890123456789');
+    expect(sent.status).toBe(422);
+    expect(sent.body).toMatchObject({ code: 'OCR_GPT_SOURCE_NO_WRITING', message: NO_WRITING });
+    expect(await Submission.countDocuments({ assignment: a._id })).toBe(0);
+  });
+
+  test.each([
+    ['refused by the provider (429)', async () => { throw Object.assign(new Error('rate'), { code: 'AI_PROVIDER_RATE_LIMIT' }); }, 'FAILED_SERVICE'],
+    ['an unusable reply', async o => ({ returnedModel: o.entry.model, content: 'not json' }), 'FAILED_SERVICE']
+  ])('a handwriting read that fails for any other reason (%s) stays as today: no typed read', async (_name, answer, status) => {
+    gateway.providerAttempt.mockImplementation(async o => (o.requestProfile === TYPED ? { returnedModel: o.entry.model, content: typedAnswer } : answer(o)));
+    const data = (await check(await files.typedImage(), 'png')).body.data;
+    expect(data).toMatchObject({ canSubmit: false, sourceReadStatus: status });
+    expect(data.sourceReadErrorCode).not.toBe('OCR_GPT_SOURCE_NO_WRITING');
+    expect(profiles()).toEqual([VERBATIM]);
+  });
+
+  test('the typed read is not bought when too little request time is left (the same rule as every read)', async () => {
+    const bytes = await files.typedImage(), pages = await source.pagesFor({ buffer: bytes, mimetype: 'image/png', detectedMime: 'image/png' });
+    const context = { assignment: await Assignment.findById(a._id).lean(), ownerId: String(student._id), uploaderId: String(student._id) };
+    gateway.providerAttempt.mockImplementation(async o => {
+      if (o.requestProfile !== TYPED) await new Promise(resolve => setTimeout(resolve, 1500));
+      return { returnedModel: o.entry.model, content: o.requestProfile === TYPED ? typedAnswer : readerReply };
+    });
+    const deadlineAt = Date.now() + c.requestPolicy(process.env).attemptTimeoutMs + 1000;   // enough for the first read only
+    await expect(source.checkPages(pages, context, { run: true, deadlineAt })).rejects.toMatchObject({ code: 'OCR_GPT_PROVIDER_NETWORK' });
+    expect(profiles()).toEqual([VERBATIM]);
+  });
+
+  describe('teacher upload for a student', () => {
+    let teacherToken;
+    beforeEach(() => {
+      teacherToken = signTestJwt({ id: teacher._id, role: 'teacher', firebaseUid: teacher.firebaseUid });
+      jest.spyOn(require('../src/services/assessmentCreditRouter.service'), 'canRunAssessment').mockResolvedValue({ allowed: true, availableCredits: 100 });
+    });
+    afterEach(() => jest.restoreAllMocks());
+    const base = () => `/api/assignments/${a._id}/teacher-uploads`;
+    const teacherCheck = bytes => request(app).post(`${base()}/image-preflight`).set('Authorization', `Bearer ${teacherToken}`)
+      .field('name', 'Sam Lee').field('email', 'sam.lee@example.com').field('phase', 'source').attach('file', bytes, { filename: 'page-1.png', contentType: 'image/png' });
+    const teacherSave = bytes => request(app).post(base()).set('Authorization', `Bearer ${teacherToken}`).field('name', 'Sam Lee').field('email', 'sam.lee@example.com')
+      .field('requestKey', require('crypto').randomUUID()).field('batchId', 'batch-0001').attach('files', bytes, { filename: 'page-1.png', contentType: 'image/png' });
+
+    test('a typed page: checked with one typed read, saved, and marked from the typed text with no further read', async () => {
+      const bytes = await files.typedImage();
+      expect((await teacherCheck(bytes)).body.data).toMatchObject({ canSubmit: true, sourceReadStatus: 'PASSED' });
+      expect(profiles()).toEqual([VERBATIM, TYPED]);
+      const saved = await teacherSave(bytes);
+      expect(saved.status).toBe(200);
+      const doc = await runWorker({ _id: saved.body.data.item.submissionId });
+      expect(doc.ocrStatus).toBe('completed');
+      expect((await texts(doc)).marked).toBe(files.TYPED_LINES.join('\n'));
+      expect(profiles()).toEqual([VERBATIM, TYPED]);
+    });
+
+    test('a handwritten page: exactly as today, one read', async () => {
+      readerReply = reply();
+      const bytes = await files.handwrittenPng({ seed: 31 });
+      expect((await teacherCheck(bytes)).body.data).toMatchObject({ canSubmit: true });
+      const saved = await teacherSave(bytes);
+      expect(saved.status).toBe(200);
+      expect((await texts(await runWorker({ _id: saved.body.data.item.submissionId }))).marked).toBe(HANDWRITTEN.join('\n'));
+      expect(profiles()).toEqual([VERBATIM]);
+    });
+
+    test('a blank page is refused with the neutral message', async () => {
+      typedAnswer = typedReply([]);
+      expect((await teacherCheck(await files.typedImage({ blank: true }))).body.data).toMatchObject({ canSubmit: false, sourceReadErrorCode: 'OCR_GPT_SOURCE_NO_WRITING', message: NO_WRITING });
+    });
+  });
+});
+
