@@ -13,10 +13,13 @@ const sendToStudent = (res, status, data) => send(res, status, withoutInternal(d
 
 function handleError(res, error) {
   const status = Number(error?.status) || 500;
+  // A 5xx message is generic, except the service's own fixed sentence for a request the AI provider refused.
+  const refused = error instanceof service.AdaptivePracticeError && error.code === 'AI_REQUEST_REJECTED';
   return res.status(status).json({
     success: false,
     code: error?.code || 'ADAPTIVE_PRACTICE_ERROR',
-    message: status >= 500 ? 'Adaptive practice is temporarily unavailable.' : error.message
+    message: refused ? service.REQUEST_REJECTED_MESSAGE
+      : status >= 500 ? 'Adaptive practice is temporarily unavailable.' : error.message
   });
 }
 

@@ -508,6 +508,65 @@ describe('adaptive practice', () => {
     });
   });
 
+  // A provider that refuses the request itself (HTTP 400, e.g. Gemini "too many states") is not a temporary outage:
+  // it gets its own code, an error-level log, and a message that does not blame the student's writing.
+  const refused = () => Object.assign(new Error('All configured AI models failed.'), {
+    code: 'AI_CHAIN_EXHAUSTED', attemptCount: 1,
+    attempts: [{ provider: 'openrouter', model: 'google/gemini-3.8-flash', code: 'AI_PROVIDER_INVALID_REQUEST', httpStatus: 400,
+      providerErrorMessage: 'The specified schema produces a constraint that has too many states for serving.' }]
+  });
+
+  it('stores a provider-refused request as AI_REQUEST_REJECTED, logs it as an error, and Try Again still regenerates', async () => {
+    const logger = require('../src/utils/logger');
+    const errorLog = jest.spyOn(logger, 'error').mockImplementation(() => {});
+    const { studentId, submission } = await seed({ CONTENT: { score: 10, maxScore: 20 } });
+    jest.spyOn(generationAI, 'generate').mockRejectedValueOnce(refused())
+      .mockResolvedValueOnce({ content: aiPayload([{ id: 'CONTENT', category: 'Task Achievement' }]) });
+    await expect(service.generateSession(submission._id, studentId)).rejects.toMatchObject({
+      status: 502, code: 'AI_REQUEST_REJECTED', message: service.REQUEST_REJECTED_MESSAGE });
+    expect(service.REQUEST_REJECTED_MESSAGE).toBe("Practice couldn't be created right now. This is not caused by your writing. Please try again later.");
+    const failed = await AdaptivePracticeSession.findOne().lean();
+    expect(failed.status).toBe('failed');
+    expect(failed.generation).toMatchObject({ errorCode: 'AI_REQUEST_REJECTED', errorMessage: service.REQUEST_REJECTED_MESSAGE });
+    expect(errorLog).toHaveBeenCalledTimes(1);
+    expect(errorLog.mock.calls[0][0]).toMatchObject({ message: 'Adaptive practice request refused by the AI provider',
+      code: 'AI_REQUEST_REJECTED', submissionId: String(submission._id), provider: 'openrouter',
+      model: 'google/gemini-3.8-flash', httpStatus: 400, schemaName: 'adaptive_practice_activities' });
+    expect(JSON.stringify(errorLog.mock.calls)).not.toContain('student writing');
+    expect((await service.generateSession(submission._id, studentId, { retry: true })).state).toBe('ready');
+  });
+
+  it('keeps today\'s code and message for every other generation failure', async () => {
+    const logger = require('../src/utils/logger');
+    const errorLog = jest.spyOn(logger, 'error').mockImplementation(() => {});
+    const { studentId, submission } = await seed({ CONTENT: { score: 10, maxScore: 20 } });
+    const timeout = Object.assign(refused(), { attempts: [{ provider: 'openrouter', model: 'google/gemini-3.8-flash',
+      code: 'AI_ATTEMPT_TIMEOUT', httpStatus: null }] });
+    jest.spyOn(generationAI, 'generate').mockRejectedValue(timeout);
+    await expect(service.generateSession(submission._id, studentId)).rejects.toMatchObject({ status: 502, code: 'AI_GENERATION_FAILED',
+      message: 'Adaptive practice could not be generated. Please try again.' });
+    expect((await AdaptivePracticeSession.findOne().lean()).generation).toMatchObject({ errorCode: 'AI_CHAIN_EXHAUSTED',
+      errorMessage: 'Adaptive practice could not be generated. Please try again.' });
+    expect(errorLog).not.toHaveBeenCalled();
+  });
+
+  it('the generate route shows the refused-request message; other 5xx errors keep the generic one', async () => {
+    const controller = require('../src/controllers/adaptivePractice.controller');
+    const res = () => { const r = {}; r.status = jest.fn(() => r); r.json = jest.fn(() => r); return r; };
+    const req = { params: { submissionId: 'id' }, user: { _id: 'student' }, body: { retry: true } };
+    const spy = jest.spyOn(service, 'generateSession');
+    spy.mockRejectedValueOnce(new service.AdaptivePracticeError(502, 'AI_REQUEST_REJECTED', service.REQUEST_REJECTED_MESSAGE));
+    const refusedRes = res(); await controller.generateSession(req, refusedRes);
+    expect(refusedRes.status).toHaveBeenCalledWith(502);
+    expect(refusedRes.json).toHaveBeenCalledWith({ success: false, code: 'AI_REQUEST_REJECTED', message: service.REQUEST_REJECTED_MESSAGE });
+    spy.mockRejectedValueOnce(new service.AdaptivePracticeError(502, 'AI_GENERATION_FAILED', 'internal detail'));
+    const otherRes = res(); await controller.generateSession(req, otherRes);
+    expect(otherRes.json).toHaveBeenCalledWith({ success: false, code: 'AI_GENERATION_FAILED', message: 'Adaptive practice is temporarily unavailable.' });
+    spy.mockRejectedValueOnce(Object.assign(new Error('raw provider text'), { status: 500, code: 'AI_REQUEST_REJECTED' }));
+    const forgedRes = res(); await controller.generateSession(req, forgedRes);
+    expect(forgedRes.json).toHaveBeenCalledWith({ success: false, code: 'AI_REQUEST_REJECTED', message: 'Adaptive practice is temporarily unavailable.' });
+  });
+
   it('successful generation does not mutate submission or feedback grading/source fields', async () => {
     const { studentId, submission, feedback } = await seed({ CONTENT: { score: 10, maxScore: 20 } });
     const submissionBefore = await Submission.findById(submission._id).lean();
