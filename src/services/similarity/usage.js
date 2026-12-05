@@ -26,6 +26,22 @@ async function checksUsed(teacherId, now) {
   return doc?.checks || 0;
 }
 
+// A provider pause: one document per provider. A later end replaces an earlier one, never the reverse (atomic; a duplicate key means the
+// stored pause already ends later).
+const PAUSE_DAY = 'pause';
+const pauseScope = name => `pause:${name}`;
+async function pauseProvider(name, reason, until) {
+  try {
+    await SimilarityUsage.updateOne({ scope: pauseScope(name), day: PAUSE_DAY, $or: [{ pausedUntil: { $lt: until } }, { pausedUntil: null }] },
+      { $set: { pauseReason: reason, pausedUntil: until } }, { upsert: true });
+  } catch (error) { if (!isDuplicate(error)) throw error; }
+}
+/** The reason this provider is paused at that time, or null. */
+async function providerPause(name, now) {
+  const doc = await SimilarityUsage.findOne({ scope: pauseScope(name), day: PAUSE_DAY }).select('pauseReason pausedUntil').lean();
+  return doc?.pausedUntil && doc.pausedUntil > now ? doc.pauseReason || 'paused' : null;
+}
+
 /** Reserves an estimated provider spend in today's global total; false when it would pass the daily stop. */
 async function reserveSpend(usd, capUsd, now) {
   if (!(usd > 0)) return true;
@@ -43,4 +59,4 @@ async function adjustSpend(deltaUsd, day) {
   await SimilarityUsage.updateOne({ scope: GLOBAL, day, spendUsd: { $gte: round(-deltaUsd) } }, { $inc: { spendUsd: round(deltaUsd) } });
 }
 
-module.exports = { dayOf, reserveCheck, releaseCheck, checksUsed, reserveSpend, adjustSpend };
+module.exports = { dayOf, reserveCheck, releaseCheck, checksUsed, reserveSpend, adjustSpend, pauseProvider, providerPause };

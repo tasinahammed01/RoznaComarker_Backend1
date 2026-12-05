@@ -96,6 +96,12 @@ async function api(ctx, method, path, body, { allow = [] } = {}) {
 
 const withCtx = ctx => ({ ...ctx, fetch: ctx.fetch || fetchCompat });
 
+// Errors that say this account cannot scan now (docs: Handling Errors). out_of_credits: payment errors (no more sends that UTC day). auth: the
+// sign-in was refused (no new sign-in for a while: repeated failed logins lock the account). Anything else: null (the code is kept as it is).
+const OUT_OF_CREDITS = Object.freeze(['insufficient_credits', 'no_credits', 'institution_subscription_expired', 'msg_team_error']);
+const AUTH = Object.freeze(['auth', 'invalid_credentials', 'email_confirmation_required', 'user_disabled', 'too_many_failed_logins', 'authorization_denied']);
+const failureKind = code => (OUT_OF_CREDITS.includes(code) ? 'out_of_credits' : AUTH.includes(code) ? 'auth' : null);
+
 async function submit({ text, words, scanId }, rawCtx) {
   const ctx = withCtx(rawCtx);
   if (blockedTestMode(name, ctx.env)) throw new ProviderError('test_mode_blocked');
@@ -196,5 +202,5 @@ async function resend(scanId, rawCtx) {
   await api(withCtx(rawCtx), 'POST', `/v3/scans/${scanId}/webhooks/resend`);
 }
 
-module.exports = { name, modeFor, isConfigured, estimate, submit, onStatus, onExportUpload, onExportCompleted, resend, verifyWebhook, payloadFor,
+module.exports = { name, modeFor, isConfigured, estimate, failureKind, submit, onStatus, onExportUpload, onExportCompleted, resend, verifyWebhook, payloadFor,
   SECRET_HEADER, _resetTokenCache };

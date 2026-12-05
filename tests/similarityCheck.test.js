@@ -354,7 +354,8 @@ describe('the job: an asynchronous provider', () => {
     expect((await SimilarityUsage.findOne({ scope: 'global' }).lean()).spendUsd).toBeCloseTo(0.05);
     expect(await check.onCopyleaksStatus('error', scan, headers, { ...F.copyleaksError(), developerPayload: copyleaks.payloadFor(scan, CL_ENV) }, ctx)).toBe(200);
     const doc = await full(s.mine._id);
-    expect(doc).toMatchObject({ status: 'completed', external: { state: 'failed', reason: 'insufficient_credits' } });
+    expect(doc).toMatchObject({ status: 'completed', external: { state: 'failed', reason: 'out_of_credits' } });
+    expect(doc.providerAudit).toMatchObject({ errorId: 'insufficient_credits' });
     expect((await SimilarityUsage.findOne({ scope: 'global' }).lean()).spendUsd).toBe(0);
   });
   test('a submit that timed out is retried with the SAME scan id (no second paid scan); 409 then means it was already accepted', async () => {
@@ -390,13 +391,137 @@ describe('the job: an asynchronous provider', () => {
     await ask(s, ctx);
     await check.runQueued(ctx);
     const first = (await full(s.mine._id)).job.externalRef;
-    const scanFirst = { ...F.copyleaksError(), developerPayload: copyleaks.payloadFor(first, CL_ENV) };
+    const scanFirst = { ...F.copyleaksError('internal_server_error', 16), developerPayload: copyleaks.payloadFor(first, CL_ENV) };   // an error that pauses nothing
     await check.onCopyleaksStatus('error', first, headers, scanFirst, ctx);
     expect((await check.retryCheck({ userId: s.teacherId, submissionId: s.mine._id, requestId: 'again' }, ctx)).ok).toBe(true);
     await check.runQueued(ctx);
     const second = (await full(s.mine._id)).job.externalRef;
     expect(second).toMatch(SCAN_RE);
     expect(second).not.toBe(first);
+  });
+  describe('out of credits and sign-in failures: a clear reason, and no more sends for a while', () => {
+    const LOGIN = { match: url => url.endsWith('/v3/account/login/api'), reply: { body: { access_token: 't', '.expires': new Date(Date.now() + 48 * 3600e3).toISOString() } } };
+    const submitsOf = fetch => fetch.calls.filter(c => c.url.includes('/scans/submit/file/')).length;
+    const loginsOf = fetch => fetch.calls.filter(c => c.url.endsWith('/v3/account/login/api')).length;
+    async function secondEssay(s, label) {
+      const st = await student(s.a.klass, label);
+      return essay({ ...s.a, studentUser: st.user, text: words(label, 40), extra: { similarityNotice: { version: NOTICE_VERSION, acceptedAt: clock } } });
+    }
+    const askFor = (s, sub, ctx) => check.requestCheck({ userId: s.teacherId, submissionId: sub._id, requestId: `r-${sub._id}-${clock.getTime()}` }, ctx);
+    test.each([['insufficient_credits', 13], ['no_credits', 17], ['institution_subscription_expired', 40], ['msg_team_error', 42]])(
+      'submit refused with %s: failed "out_of_credits"; further checks that UTC day skip the internet check without sending; next day sends again', async (id, code) => {
+        const s = await scene();
+        const fetch = F.fakeFetch([LOGIN, { match: url => url.includes('/scans/submit/file/'), reply: { status: 402, body: { error: { type: 'payment_error', id, code } } } }]);
+        const ctx = ctxFor(CL_ENV, fetch);
+        await ask(s, ctx);
+        await check.runQueued(ctx);
+        const doc = await full(s.mine._id);
+        expect(doc).toMatchObject({ status: 'completed', external: { state: 'failed', reason: 'out_of_credits' } });
+        expect(doc.providerAudit).toMatchObject({ errorId: id });
+        expect(submitsOf(fetch)).toBe(1);
+        const other = await secondEssay(s, 'oc');
+        clock = new Date('2026-11-27T23:59:00Z');
+        await askFor(s, other, ctx);
+        await check.runQueued(ctx);
+        expect((await full(other._id)).external).toMatchObject({ state: 'skipped', reason: 'out_of_credits' });
+        expect(submitsOf(fetch)).toBe(1);
+        clock = new Date('2026-11-28T00:00:30Z');
+        await askFor(s, other, ctx);
+        await check.runQueued(ctx);
+        expect(submitsOf(fetch)).toBe(2);
+      });
+    test('an error webhook saying out of credits: the same reason and the same pause', async () => {
+      const s = await scene();
+      const fetch = clFetch();
+      const ctx = ctxFor(CL_ENV, fetch);
+      await ask(s, ctx);
+      await check.runQueued(ctx);
+      const scan = (await full(s.mine._id)).job.externalRef;
+      await check.onCopyleaksStatus('error', scan, headers, { ...F.copyleaksError('no_credits', 17), developerPayload: copyleaks.payloadFor(scan, CL_ENV) }, ctx);
+      expect((await full(s.mine._id)).external).toMatchObject({ state: 'failed', reason: 'out_of_credits' });
+      const other = await secondEssay(s, 'ow');
+      await askFor(s, other, ctx);
+      await check.runQueued(ctx);
+      expect((await full(other._id)).external).toMatchObject({ state: 'skipped', reason: 'out_of_credits' });
+      expect(submitsOf(fetch)).toBe(1);
+    });
+    test('sign-in refused (wrong key or email): failed "service_unavailable"; no new sign-in for 15 minutes (the account is not locked by retries)', async () => {
+      const s = await scene();
+      const fetch = F.fakeFetch([{ ...LOGIN, reply: { status: 401, body: { error: { id: 'invalid_credentials', code: 2 } } } }]);
+      const ctx = ctxFor(CL_ENV, fetch);
+      await ask(s, ctx);
+      await check.runQueued(ctx);
+      const doc = await full(s.mine._id);
+      expect(doc).toMatchObject({ status: 'completed', external: { state: 'failed', reason: 'service_unavailable' } });
+      expect(doc.providerAudit).toMatchObject({ errorId: 'auth' });
+      expect(loginsOf(fetch)).toBe(1);
+      const other = await secondEssay(s, 'au');
+      clock = new Date(clock.getTime() + 14 * 60e3);
+      await askFor(s, other, ctx);
+      await check.runQueued(ctx);
+      expect((await full(other._id)).external).toMatchObject({ state: 'skipped', reason: 'service_unavailable' });
+      expect(loginsOf(fetch)).toBe(1);
+      clock = new Date(clock.getTime() + 2 * 60e3);
+      await askFor(s, other, ctx);
+      await check.runQueued(ctx);
+      expect(loginsOf(fetch)).toBe(2);
+    });
+    test('an error webhook with a sign-in error: "service_unavailable" and the 15-minute pause', async () => {
+      const s = await scene();
+      const fetch = clFetch();
+      const ctx = ctxFor(CL_ENV, fetch);
+      await ask(s, ctx);
+      await check.runQueued(ctx);
+      const scan = (await full(s.mine._id)).job.externalRef;
+      const body = { status: 1, error: { type: 'authentication_error', id: 'user_disabled', code: 4 }, developerPayload: copyleaks.payloadFor(scan, CL_ENV) };
+      await check.onCopyleaksStatus('error', scan, headers, body, ctx);
+      expect((await full(s.mine._id)).external).toMatchObject({ state: 'failed', reason: 'service_unavailable' });
+      const other = await secondEssay(s, 'aw');
+      await askFor(s, other, ctx);
+      await check.runQueued(ctx);
+      expect((await full(other._id)).external).toMatchObject({ state: 'skipped', reason: 'service_unavailable' });
+    });
+    test('other refusals (error 46, a bad request) keep their own code and pause nothing', async () => {
+      const s = await scene();
+      const fetch = F.fakeFetch([LOGIN, { match: url => url.includes('/scans/submit/file/'), reply: { status: 400, body: { error: { id: 'no_repos_or_db_to_index', code: 46 } } } }]);
+      const ctx = ctxFor(CL_ENV, fetch);
+      await ask(s, ctx);
+      await check.runQueued(ctx);
+      expect((await full(s.mine._id)).external).toMatchObject({ state: 'failed', reason: 'no_repos_or_db_to_index' });
+      const other = await secondEssay(s, 'nb');
+      await askFor(s, other, ctx);
+      await check.runQueued(ctx);
+      expect(submitsOf(fetch)).toBe(2);
+    });
+    test('a shorter pause never shortens a longer one (out of credits until midnight stays after a 15-minute sign-in pause)', async () => {
+      const usage = require('../src/services/similarity/usage');
+      const at = new Date('2026-11-27T10:00:00Z');
+      await usage.pauseProvider('copyleaks', 'out_of_credits', new Date('2026-11-28T00:00:00Z'));
+      await usage.pauseProvider('copyleaks', 'service_unavailable', new Date(at.getTime() + 15 * 60e3));
+      expect(await usage.providerPause('copyleaks', new Date(at.getTime() + 60 * 60e3))).toBe('out_of_credits');
+      await usage.pauseProvider('copyleaks', 'service_unavailable', new Date('2026-11-28T00:15:00Z'));   // a later end replaces it
+      expect(await usage.providerPause('copyleaks', new Date('2026-11-28T00:10:00Z'))).toBe('service_unavailable');
+      expect(await usage.providerPause('copyscape', at)).toBeNull();                                      // per provider
+      expect(await SimilarityUsage.countDocuments({ scope: 'pause:copyleaks' })).toBe(1);
+    });
+    test('the teacher sees out_of_credits and service_unavailable as they are; other provider codes stay generic', () => {
+      const { genericReason } = require('../src/services/similarity/views');
+      expect(genericReason('out_of_credits')).toBe('out_of_credits');
+      expect(genericReason('service_unavailable')).toBe('service_unavailable');
+      expect(genericReason('no_repos_or_db_to_index')).toBe('service_error');
+    });
+    test('Copyscape is unchanged: its sign-in error keeps reason "auth" and pauses nothing', async () => {
+      const s = await scene();
+      const fetch = F.fakeFetch([{ match: () => true, reply: { body: { error: 'Username or API key not valid' } } }]);
+      const ctx = ctxFor(CS_ENV, fetch);
+      await ask(s, ctx);
+      await check.runQueued(ctx);
+      expect((await full(s.mine._id)).external).toMatchObject({ state: 'failed', reason: 'auth' });
+      const other = await secondEssay(s, 'cs');
+      await askFor(s, other, ctx);
+      await check.runQueued(ctx);
+      expect(fetch.calls).toHaveLength(2);
+    });
   });
   test('the audit says when a check ran on the provider test mode (Copyleaks sandbox, allowed only in development or test)', async () => {
     const s = await scene();

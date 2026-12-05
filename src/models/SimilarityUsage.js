@@ -8,7 +8,10 @@ const usageSchema = new Schema({
   scope: { type: String, required: true, maxlength: 64 },
   day: { type: String, required: true, maxlength: 10 },     // YYYY-MM-DD, UTC
   checks: { type: Number, min: 0, default: 0 },
-  spendUsd: { type: Number, min: 0, default: 0 }
+  spendUsd: { type: Number, min: 0, default: 0 },
+  // 'pause:<provider>' (day 'pause'): no request to that provider until pausedUntil (out of credits, or its sign-in was refused)
+  pauseReason: { type: String, maxlength: 32 },
+  pausedUntil: Date
 }, { timestamps: true });
 
 usageSchema.index({ scope: 1, day: 1 }, { name: 'similarity_usage_scope_day_v1', unique: true });

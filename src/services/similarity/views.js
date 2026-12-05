@@ -19,6 +19,7 @@ const SAME_STUDENT = 'Same student, another assignment';
 const sha256 = value => crypto.createHash('sha256').update(value).digest('hex');
 
 const GENERIC_REASONS = Object.freeze({ daily_spend_reached: 'daily_spend_reached', too_short: 'too_short', submission_unavailable: 'submission_unavailable',
+  out_of_credits: 'out_of_credits', service_unavailable: 'service_unavailable',
   timeout: 'service_unavailable', network: 'service_unavailable', rate_limited: 'service_unavailable', bad_response: 'service_unavailable' });
 const genericReason = code => (code ? GENERIC_REASONS[code] || (/^http_5\d\d$/u.test(code) ? 'service_unavailable' : 'service_error') : null);
 

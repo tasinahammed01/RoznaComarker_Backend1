@@ -160,6 +160,18 @@ async function finish(filter, { sources, external, essay, settings, audit }, ctx
 const auditOf = (provider, result, ref, ctx, locate, testMode) => ({ provider: provider.name, testMode: Boolean(testMode), externalRef: ref || undefined, units: result?.units, costUsd: result?.costUsd,
   resultCount: result?.resultCount, queryWords: result?.queryWords, at: now(ctx), ...(locate ? { locate } : {}) });
 
+// A provider failure that says the account cannot scan now: a clear reason for the teacher, and a pause so nothing more is sent meanwhile.
+// Out of credits: until the next UTC day. Sign-in refused: 15 minutes. Any other code is kept as it is, without a pause.
+const AUTH_PAUSE_MS = 15 * 60 * 1000;
+const nextUtcDay = at => new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate() + 1));
+async function classifyFailure(provider, code, at) {
+  const kind = provider?.failureKind?.(code);
+  const failure = kind === 'out_of_credits' ? { reason: 'out_of_credits', until: nextUtcDay(at) }
+    : kind === 'auth' ? { reason: 'service_unavailable', until: new Date(at.getTime() + AUTH_PAUSE_MS) } : { reason: code, until: null };
+  if (failure.until) await usage.pauseProvider(provider.name, failure.reason, failure.until);
+  return failure.reason;
+}
+
 async function releaseSpendOf(report) {
   if (report.job?.spendUsd > 0 && report.job?.spendDay) await usage.adjustSpend(-report.job.spendUsd, report.job.spendDay);
 }
@@ -186,6 +198,8 @@ async function runClaimed(report, ctx) {
   if (report.external?.state !== 'pending') return done([], report.external || { state: 'skipped' });
   const provider = getProvider(env);
   if (!provider || !provider.isConfigured(env, settings)) return done([], { state: 'not_configured' });
+  const paused = await usage.providerPause(provider.name, now(ctx));
+  if (paused) return done([], { state: 'skipped', reason: paused });
   const at = now(ctx);
   let spendUsd = report.job.spendUsd || 0;
   let spendDay = report.job.spendDay;
@@ -212,7 +226,8 @@ async function runClaimed(report, ctx) {
     }
     if (!providerError.charged && !report.job.charged) await usage.adjustSpend(-spendUsd, spendDay);
     logger.warn?.({ event: 'similarity.provider.failed', provider: provider.name, code: providerError.code });
-    return done([], { state: 'failed', reason: providerError.code }, { provider: provider.name, testMode, errorId: providerError.code, at });
+    const reason = await classifyFailure(provider, providerError.code, at);
+    return done([], { state: 'failed', reason }, { provider: provider.name, testMode, errorId: providerError.code, at });
   }
   if (out.state === 'submitted') {
     const deadline = readSettings(env).settings.providerDeadlineMinutes * 60 * 1000;
@@ -261,7 +276,8 @@ async function applyOutcome(report, outcome, ctx) {
   if (outcome.state === 'waiting') { await SimilarityReport.updateOne(filter, { $set: { providerPending: outcome.pending } }); return; }
   if (outcome.state === 'failed') {
     if (outcome.charged === false) await releaseSpendOf(report);
-    await finish(filter, { sources: internalSources, external: { state: 'failed', reason: String(outcome.errorId || 'provider_error').slice(0, 64) },
+    const reason = await classifyFailure(providerByName(audit.provider), String(outcome.errorId || 'provider_error').slice(0, 64), now(ctx));
+    await finish(filter, { sources: internalSources, external: { state: 'failed', reason },
       audit: { ...audit, errorId: outcome.errorId, at: now(ctx) } }, ctx);
     return;
   }
