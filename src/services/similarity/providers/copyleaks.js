@@ -216,9 +216,18 @@ async function onExportCompleted(body, pending, scanId, rawCtx) {
   return { state: 'completed', result };
 }
 
+/** The account's credit balance (GET /v3/scans/credits -> { Amount }; limited to 10 calls per 15 minutes): a number, else a ProviderError. */
+async function creditBalance(rawCtx) {
+  const response = await api(withCtx(rawCtx), 'GET', '/v3/scans/credits');
+  let body;
+  try { body = JSON.parse(await response.text()); } catch { throw new ProviderError('bad_response'); }
+  if (typeof body?.Amount !== 'number' || !Number.isFinite(body.Amount) || body.Amount < 0) throw new ProviderError('bad_response');
+  return body.Amount;
+}
+
 async function resend(scanId, rawCtx) {
   await api(withCtx(rawCtx), 'POST', `/v3/scans/${scanId}/webhooks/resend`);
 }
 
 module.exports = { name, modeFor, isConfigured, estimate, budget, failureKind, submit, onStatus, onExportUpload, onExportCompleted, resend, remove, verifyWebhook, payloadFor,
-  SECRET_HEADER, _resetTokenCache };
+  creditBalance, SECRET_HEADER, _resetTokenCache };

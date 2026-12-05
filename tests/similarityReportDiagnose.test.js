@@ -63,6 +63,14 @@ beforeAll(async () => {
     checks: [{ at: at(0), by: oid(), requestId: 'req-2', permitted: false, permission: 'none' }] }, { similarityNotice: undefined });
   await seed('failed', { status: 'failed', errorCode: 'submission_unavailable <b>', external: { state: 'failed', reason: 'timeout' } });
   await seed('changed', {});
+  // Copyleaks: a sandbox check that completed with part of its results, 2 credits reserved for 2026-11; spans of runs kept together
+  await seed('clPartial', { external: { state: 'completed', reason: 'partial_results' }, viewMinMatchWords: 10,
+    job: { attempts: 1, charged: true, retried: false, spendUsd: 0.1, spendDay: '2026-11-29', externalRef: 'rbsentinel000', creditUnits: 2, creditMonth: '2026-11' },
+    providerAudit: { provider: 'copyleaks', externalRef: 'rbsentinel000', units: 1, costUsd: 0.05, resultCount: 1, queryWords: 107, at: at(4), testMode: true, partial: true },
+    sources: [web('s1', { spans: [{ ...span(0, 6), groupWords: 13 }, { ...span(7, 14), groupWords: 13 }, span(30, 36)] })] });
+  await seed('clReused', { external: { state: 'completed', reason: 'reused_unchanged_text' },
+    job: { attempts: 0, charged: false, retried: false, spendUsd: 0, spendDay: '2026-11-29', creditUnits: 7, creditMonth: '2026-11<b>' },
+    providerAudit: { provider: 'copyleaks', units: 1, costUsd: 0.05, resultCount: 0, queryWords: 107, at: at(4), testMode: 'yes', partial: false } });
   await seed('noReport', null);
 });
 afterAll(() => disconnectInMemoryMongo());
@@ -141,6 +149,101 @@ test('the environment part: provider, configured and test mode as yes/no, never 
   // changed on purpose: outside development and test a test mode is blocked, so the app would not check with it
   const blocked = await run('nothing', { env: { ...ENV, COPYSCAPE_TEST_MODE: 'true', NODE_ENV: 'production' } });
   expect(blocked.environment).toMatchObject({ provider: 'copyscape', configured: false, testMode: true });
+});
+
+describe('Copyleaks', () => {
+  const CL = { SIMILARITY_ENABLED: 'true', SIMILARITY_PROVIDER: 'copyleaks', COPYLEAKS_EMAIL: 'sentinel@diag.invalid', COPYLEAKS_API_KEY: 'SENTINELKEY',
+    SIMILARITY_WEBHOOK_BASE_URL: 'https://sentinel.diag.example.test', SIMILARITY_WEBHOOK_SECRET: 'S'.repeat(40), SIMILARITY_COPYLEAKS_USD_PER_CREDIT: '0.05' };
+  const ALL = ['COPYLEAKS_EMAIL', 'COPYLEAKS_API_KEY', 'SIMILARITY_WEBHOOK_BASE_URL', 'SIMILARITY_WEBHOOK_SECRET', 'SIMILARITY_COPYLEAKS_USD_PER_CREDIT'];
+
+  test('the environment: the names of the settings that are missing or invalid (never their values), the sandbox, and the two credit limits', async () => {
+    const ok = (await run('nothing', { env: CL })).environment;
+    expect(ok).toMatchObject({ provider: 'copyleaks', configured: true, testMode: false, testModeBlockedBy: null, missingSettings: [],
+      copyleaksMonthlyCredits: 90, copyleaksMaxCreditsPerCheck: 4 });
+    expect((await run('nothing', { env: { SIMILARITY_ENABLED: 'true', SIMILARITY_PROVIDER: 'copyleaks' } })).environment)
+      .toMatchObject({ configured: false, missingSettings: ALL });
+    const invalid = (await run('nothing', { env: { ...CL, SIMILARITY_WEBHOOK_SECRET: 'short', SIMILARITY_WEBHOOK_BASE_URL: 'http://sentinel.diag.example.test',
+      SIMILARITY_COPYLEAKS_USD_PER_CREDIT: 'free', SIMILARITY_COPYLEAKS_MONTHLY_CREDITS: '50', SIMILARITY_COPYLEAKS_MAX_CREDITS_PER_CHECK: '2' } })).environment;
+    expect(invalid).toMatchObject({ configured: false, missingSettings: ['SIMILARITY_WEBHOOK_BASE_URL', 'SIMILARITY_WEBHOOK_SECRET', 'SIMILARITY_COPYLEAKS_USD_PER_CREDIT'],
+      copyleaksMonthlyCredits: 50, copyleaksMaxCreditsPerCheck: 2 });
+    expect((await run('nothing', { env: { ...CL, COPYLEAKS_SANDBOX: 'true', NODE_ENV: 'test' } })).environment)
+      .toMatchObject({ configured: true, testMode: true, testModeBlockedBy: null });
+    // changed on purpose: the sandbox outside development and test is blocked; diagnose names the variable that blocks it
+    expect((await run('nothing', { env: { ...CL, COPYLEAKS_SANDBOX: 'true', NODE_ENV: 'production' } })).environment)
+      .toMatchObject({ configured: false, testMode: true, testModeBlockedBy: 'COPYLEAKS_SANDBOX' });
+    expect((await run('nothing', { env: { ...ENV, SIMILARITY_PROVIDER: 'copyscape', COPYSCAPE_API_KEY: '' } })).environment.missingSettings).toEqual(['COPYSCAPE_API_KEY']);
+    expect((await run('nothing', { env: { SIMILARITY_ENABLED: 'true' } })).environment).toMatchObject({ provider: 'none', missingSettings: [], testMode: false });
+    for (const env of [CL, { ...CL, SIMILARITY_WEBHOOK_SECRET: 'short' }]) {
+      const text = JSON.stringify(await run('nothing', { env }));
+      for (const value of ['sentinel@diag.invalid', 'SENTINELKEY', 'sentinel.diag.example.test', 'SSSSSSSS', 'short']) expect(text).not.toContain(value);
+    }
+  });
+
+  test('the report: test mode, partial results, the credits of the check and their month; hints for each', async () => {
+    const out = await run('clPartial', { env: CL });
+    expect(out.provider).toMatchObject({ used: 'copyleaks', testMode: true, partial: true, credits: 2, creditMonth: '2026-11' });
+    expect(out.report).toMatchObject({ externalState: 'completed', externalReason: 'partial_results' });
+    expect(out.hints).toEqual(expect.arrayContaining(['EXTERNAL_PARTIAL', 'TEST_MODE_RESULT']));
+    expect(out.hints).not.toContain('RESULT_REUSED');
+    const reused = await run('clReused', { env: CL });
+    expect(reused.provider).toMatchObject({ testMode: null, partial: false, credits: 7, creditMonth: null });   // not a boolean / not a month: withheld
+    expect(reused.hints).toContain('RESULT_REUSED');
+    expect(reused.hints).not.toEqual(expect.arrayContaining(['EXTERNAL_PARTIAL']));
+    expect(reused.hints).not.toContain('TEST_MODE_RESULT');
+    expect((await run('nothing')).provider).toMatchObject({ testMode: null, partial: null, credits: null, creditMonth: null });
+  });
+
+  test('runs kept together across a short gap count as the teacher page counts them: the group against the minimum, the gap word never', async () => {
+    const out = await run('clPartial', { env: CL });
+    // 6 + 7 words of one group (13 >= the view minimum of 10) stay; the lone 6-word run is below it
+    expect(out.perSource[0]).toMatchObject({ spans: 3, spanWords: [6, 7, 6], spansBelowViewMin: 1, ownWords: 13, ownPercent: 12 });
+    expect(out.percent).toMatchObject({ overall: 12, external: 12, matchedWords: 13 });
+  });
+});
+
+describe('--copyleaks-balance: the account\'s credit balance (the number only)', () => {
+  const F = require('./helpers/similarityProviderFixtures');
+  const CL = { COPYLEAKS_EMAIL: 'sentinel@diag.invalid', COPYLEAKS_API_KEY: 'SENTINELKEY' };
+  const login = { match: url => url === 'https://id.copyleaks.com/v3/account/login/api', reply: { body: { access_token: 'SENTINELTOKEN', '.expires': '2099-01-01T00:00:00Z' } } };
+  const credits = reply => ({ match: url => url === 'https://api.copyleaks.com/v3/scans/credits', reply });
+  const cli = async (argv, { env = CL, fetch } = {}) => {
+    require('../src/services/similarity/providers/copyleaks')._resetTokenCache();
+    const out = [], err = [];
+    const connect = jest.fn();
+    const code = await script().main(argv, { stdout: { write: s => out.push(s) }, stderr: { write: s => err.push(s) }, connect, env, fetch });
+    return { code, out: out.join(''), err: err.join(''), connect };
+  };
+  test('prints the balance and nothing else; signs in, one GET, no database', async () => {
+    const fetch = F.fakeFetch([login, credits({ body: { Amount: 87 } })]);
+    const r = await cli(['--copyleaks-balance'], { fetch });
+    expect(r).toMatchObject({ code: 0, out: '87\n', err: '' });
+    expect(r.connect).not.toHaveBeenCalled();
+    expect(fetch.calls.map(c => [c.method, c.url])).toEqual([['POST', 'https://id.copyleaks.com/v3/account/login/api'], ['GET', 'https://api.copyleaks.com/v3/scans/credits']]);
+    expect(fetch.calls[1].headers.Authorization).toBe('Bearer SENTINELTOKEN');
+  });
+  test('errors print a code only (never the email, key or token) and exit 1', async () => {
+    const cases = [
+      [[{ match: login.match, reply: { status: 401, body: { error: 'invalid SENTINELKEY' } } }], 'auth'],
+      [[login, credits({ status: 429, body: {} })], 'rate_limited'],
+      [[login, credits({ body: { Amount: 'many' } })], 'bad_response'],
+      [[login, credits({ body: 'not json' })], 'bad_response']];
+    for (const [routes, codeName] of cases) {
+      const r = await cli(['--copyleaks-balance'], { fetch: F.fakeFetch(routes) });
+      expect({ codeName, code: r.code, out: r.out }).toEqual({ codeName, code: 1, out: '' });
+      expect(r.err).toContain(`(${codeName})`);
+      expect(r.err).not.toMatch(/SENTINEL|sentinel/u);
+    }
+  });
+  test('not configured: the missing setting names, no request; extra arguments: usage', async () => {
+    const fetch = F.fakeFetch([]);
+    const r = await cli(['--copyleaks-balance'], { env: { COPYLEAKS_EMAIL: 'sentinel@diag.invalid' }, fetch });
+    expect(r).toMatchObject({ code: 1, out: '' });
+    expect(r.err).toContain('COPYLEAKS_API_KEY');
+    expect(r.err).not.toContain('sentinel');
+    expect(fetch.calls).toEqual([]);
+    expect((await cli(['--copyleaks-balance', '--submission', ids.nothing], { fetch })).code).toBe(2);
+    expect((await cli(['--copyleaks-balance', 'x'], { fetch })).code).toBe(2);
+  });
 });
 
 test('no report, unknown submission', async () => {
