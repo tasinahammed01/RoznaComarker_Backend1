@@ -211,9 +211,18 @@ describe('Copyleaks adapter (documented contract; not verified against the live 
       developerPayload: crypto.createHmac('sha256', SECRET).update(`copyleaks:${SCAN}`).digest('hex'),
       webhooks: { status: `https://api.example.test/api/similarity/webhooks/copyleaks/{STATUS}/${SCAN}`,
         statusHeaders: [['X-Similarity-Webhook-Secret', SECRET]] },
-      scanning: { internet: true }, exclude: { quotes: true }, filters: { minCopiedWords: 8 } });
-    expect(body.properties.indexing).toBeUndefined();
-    expect(body.properties.scanning.copyleaksDb).toBeUndefined();
+      scanning: { internet: true, copyleaksDb: { includeMySubmissions: false, includeOthersSubmissions: false } },
+      indexing: { copyleaksDb: false }, exclude: { quotes: true }, filters: { minCopiedWords: 8 } });
+  });
+  test('privacy: the essay is never added to, or compared with, the Shared Data Hub or a Private Cloud Hub (explicit, not by default)', async () => {
+    const fetch = F.fakeFetch([login, submitRoute]);
+    await copyleaks.submit({ text: words('b', 20), words: 20, scanId: SCAN }, { env: CL_ENV, settings: settings(CL_ENV), fetch });
+    const { properties } = JSON.parse(fetch.calls[1].body);
+    expect(properties.action).toBe(0);                                    // 2 would be "index only"
+    expect(properties.indexing).toEqual({ copyleaksDb: false });          // never indexed into the Shared Data Hub, no repository
+    expect(properties.scanning.copyleaksDb).toEqual({ includeMySubmissions: false, includeOthersSubmissions: false });
+    expect(properties.scanning.repositories).toBeUndefined();
+    expect(properties.sandbox).toBe(false);
   });
   test('sandbox when COPYLEAKS_SANDBOX=true; a token close to expiry is renewed', async () => {
     const expiring = { ...login, reply: { body: { access_token: 'tok-old', '.expires': new Date(Date.now() + 60e3).toISOString() } } };
@@ -237,6 +246,12 @@ describe('Copyleaks adapter (documented contract; not verified against the live 
     const e3 = await copyleaks.submit({ text: words('b', 20), words: 20, scanId: SCAN }, { env: CL_ENV, settings: settings(CL_ENV), fetch: noCredits }).catch(e => e);
     expect(e3).toMatchObject({ code: 'insufficient_credits', charged: false });
     expect(JSON.stringify([e1, e2, e3]) + e1.message + e3.message).not.toMatch(/00000000-0000|api@example/);
+  });
+  test('error 46 (the explicit "do not index" refused) keeps its own code: not retried, not charged', async () => {
+    const refused = F.fakeFetch([login, { ...submitRoute, reply: { status: 400, body: { error: { type: 'invalid_request_error', id: 'no_repos_or_db_to_index', code: 46 } } } }]);
+    const error = await copyleaks.submit({ text: words('b', 20), words: 20, scanId: SCAN }, { env: CL_ENV, settings: settings(CL_ENV), fetch: refused }).catch(e => e);
+    expect(error).toBeInstanceOf(ProviderError);
+    expect(error).toMatchObject({ code: 'no_repos_or_db_to_index', retryable: false, charged: false });
   });
   test('webhook verification: the secret header (constant time) and the signed payload for status events', () => {
     const payload = copyleaks.payloadFor(SCAN, CL_ENV);

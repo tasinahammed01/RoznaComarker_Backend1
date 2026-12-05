@@ -103,6 +103,7 @@ const reportSchema = new Schema({
   providerAudit: {
     type: new Schema({
       provider: { type: String, maxlength: 32 },
+      testMode: Boolean,                               // the provider's test mode (Copyleaks sandbox): not a real check
       externalRef: { type: String, maxlength: 64 },
       units: Number,
       costUsd: Number,

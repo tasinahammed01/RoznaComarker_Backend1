@@ -144,7 +144,7 @@ describe('the job: internal only, and a synchronous provider', () => {
     expect(doc.external).toMatchObject({ state: 'completed' });
     expect(doc.sources.map(x => [x.sourceId, x.kind, x.compared])).toEqual([['s1', 'web', true], ['s2', 'web', false], ['s3', 'internal', true]]);
     expect(doc.sources[0].spans.map(x => [x.wordStart, x.wordEnd])).toEqual([[0, 12]]);
-    expect(doc.providerAudit).toMatchObject({ provider: 'copyscape', costUsd: 0.04, resultCount: 2, queryWords: 240 });
+    expect(doc.providerAudit).toMatchObject({ provider: 'copyscape', costUsd: 0.04, resultCount: 2, queryWords: 240, testMode: false });
     // the locate counters (numbers only): 2 results read, 1 with matched text (1 fragment), one 12-word run located exactly
     expect(doc.providerAudit.locate).toEqual({ returned: 2, withText: 1, fragments: 1, runsLocated: 1, runsBelowMin: 0, wordsLocated: 12, fuzzyWords: 0 });
     expect((await SimilarityUsage.findOne({ scope: 'global' }).lean()).spendUsd).toBeCloseTo(0.04);
@@ -299,6 +299,7 @@ describe('the job: an asynchronous provider', () => {
     expect(doc.job.externalRef).toMatch(SCAN_RE);
     expect(doc.job.deadlineAt.getTime()).toBe(clock.getTime() + 60 * 60e3);
     expect(doc.sources.map(x => x.kind)).toEqual(['internal']);
+    expect(doc.providerAudit).toMatchObject({ provider: 'copyleaks', testMode: false });   // a real scan, said explicitly
     const scan = doc.job.externalRef;
     const text = (await internal.loadEssay(s.mine._id)).text;
     const completed = { ...F.copyleaksCompleted(scan), developerPayload: copyleaks.payloadFor(scan, CL_ENV) };
@@ -318,7 +319,7 @@ describe('the job: an asynchronous provider', () => {
     expect(doc.providerPending).toBeUndefined();
     expect(doc.sources.map(x => [x.kind, x.compared])).toEqual([['web', true], ['repository', false], ['repository', false], ['internal', true]]);
     expect(doc.sources[0].spans.map(x => [x.wordStart, x.wordEnd])).toEqual([[0, 12]]);
-    expect(doc.providerAudit).toMatchObject({ provider: 'copyleaks', externalRef: scan, units: 1, costUsd: 0.05 });
+    expect(doc.providerAudit).toMatchObject({ provider: 'copyleaks', externalRef: scan, units: 1, costUsd: 0.05, testMode: false });
     expect(doc.providerAudit.locate).toMatchObject({ returned: 3, withText: 1, runsLocated: 1, wordsLocated: 12 });
     // late events after completion are acknowledged and ignored
     expect(await check.onCopyleaksExport('crawled', scan, null, headers, F.copyleaksCrawled('x'), ctx)).toBe(200);
@@ -354,6 +355,39 @@ describe('the job: an asynchronous provider', () => {
     expect(await check.onCopyleaksStatus('error', scan, headers, { ...F.copyleaksError(), developerPayload: copyleaks.payloadFor(scan, CL_ENV) }, ctx)).toBe(200);
     const doc = await full(s.mine._id);
     expect(doc).toMatchObject({ status: 'completed', external: { state: 'failed', reason: 'insufficient_credits' } });
+    expect((await SimilarityUsage.findOne({ scope: 'global' }).lean()).spendUsd).toBe(0);
+  });
+  test('the audit says when a check ran on the provider test mode (Copyleaks sandbox, allowed only in development or test)', async () => {
+    const s = await scene();
+    const fetch = clFetch();
+    const ctx = ctxFor({ ...CL_ENV, COPYLEAKS_SANDBOX: 'true', NODE_ENV: 'test' }, fetch);   // changed on purpose: the sandbox needs NODE_ENV test
+    await ask(s, ctx);
+    await check.runQueued(ctx);
+    const doc = await full(s.mine._id);
+    expect(doc.status).toBe('submitted');
+    expect(JSON.parse(fetch.calls.find(c => c.url.includes('/scans/submit/file/')).body).properties.sandbox).toBe(true);
+    expect(doc.providerAudit).toMatchObject({ provider: 'copyleaks', testMode: true });
+    // completed (mock results, none found): the finished audit still says test mode
+    const scan = doc.job.externalRef;
+    const empty = { ...F.copyleaksCompleted(scan), developerPayload: copyleaks.payloadFor(scan, CL_ENV) };
+    empty.results = { ...empty.results, internet: [], database: [], repositories: [] };
+    expect(await check.onCopyleaksStatus('completed', scan, headers, empty, ctx)).toBe(200);
+    const done = await full(s.mine._id);
+    expect(done).toMatchObject({ status: 'completed', external: { state: 'completed' } });
+    expect(done.providerAudit).toMatchObject({ provider: 'copyleaks', testMode: true });
+  });
+  test('error 46 on submit (the explicit "do not index" refused): external failed with that reason, sent once, the spend given back', async () => {
+    const s = await scene();
+    const fetch = F.fakeFetch([
+      { match: url => url.endsWith('/v3/account/login/api'), reply: { body: { access_token: 't', '.expires': new Date(Date.now() + 48 * 3600e3).toISOString() } } },
+      { match: url => url.includes('/scans/submit/file/'), reply: { status: 400, body: { error: { type: 'invalid_request_error', id: 'no_repos_or_db_to_index', code: 46 } } } }]);
+    const ctx = ctxFor(CL_ENV, fetch);
+    await ask(s, ctx);
+    await check.runQueued(ctx);
+    const doc = await full(s.mine._id);
+    expect(doc).toMatchObject({ status: 'completed', external: { state: 'failed', reason: 'no_repos_or_db_to_index' } });
+    expect(doc.providerAudit).toMatchObject({ provider: 'copyleaks', errorId: 'no_repos_or_db_to_index', testMode: false });
+    expect(fetch.calls.filter(c => c.url.includes('/scans/submit/file/'))).toHaveLength(1);
     expect((await SimilarityUsage.findOne({ scope: 'global' }).lean()).spendUsd).toBe(0);
   });
   test('the sweeper: past the deadline it asks for the webhook again once, then marks the check expired (internal result kept)', async () => {
@@ -492,6 +526,21 @@ describe('retryCheck', () => {
 
 describe('the worker', () => {
   const worker = require('../src/services/similarity/worker');
+  test('its start log names the provider and says whether it is a test mode (metadata only)', async () => {
+    const logger = require('../src/utils/logger');
+    const info = jest.spyOn(logger, 'info').mockImplementation(() => {});
+    try {
+      for (const env of [CL_ENV, { ...CL_ENV, COPYLEAKS_SANDBOX: 'true', NODE_ENV: 'test' }, BASE_ENV]) {
+        const w = worker.startSimilarityWorkerIfEnabled(env, { intervalMs: 60000, ctx: { now: () => new Date() } });
+        await w.idle(); w.stop();
+      }
+      const said = info.mock.calls.map(c => c[0]).filter(c => c?.event === 'similarity_worker_started');
+      expect(said).toEqual([{ event: 'similarity_worker_started', intervalMs: 60000, provider: 'copyleaks', testMode: false },
+        { event: 'similarity_worker_started', intervalMs: 60000, provider: 'copyleaks', testMode: true },
+        { event: 'similarity_worker_started', intervalMs: 60000, provider: 'none', testMode: false }]);
+      expect(JSON.stringify(info.mock.calls)).not.toMatch(/k-123|api@example|w{40}/u);
+    } finally { info.mockRestore(); }
+  });
   test('does not start while the feature is off; when on, its first tick runs the queued check', async () => {
     expect(worker.startSimilarityWorkerIfEnabled({})).toBeNull();
     const s = await scene();

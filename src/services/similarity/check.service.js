@@ -9,7 +9,7 @@ const crypto = require('crypto');
 const mongoose = require('mongoose');
 const SimilarityReport = require('../../models/SimilarityReport');
 const Submission = require('../../models/Submission');
-const { similarityEnabled, providerName, blockedTestMode, readSettings, webhookConfig } = require('./policy');
+const { similarityEnabled, providerName, testModeOn, blockedTestMode, readSettings, webhookConfig } = require('./policy');
 const { getProvider, providerByName, resolveSources, ProviderError, SOURCE_LABELS } = require('./provider');
 const internal = require('./internal.service');
 const usage = require('./usage');
@@ -156,7 +156,8 @@ async function finish(filter, { sources, external, essay, settings, audit }, ctx
   return SimilarityReport.updateOne(filter, { $set: set, $unset: { inQueue: 1, nextAttemptAt: 1, providerPending: 1, 'job.leaseUntil': 1 }, $inc: { revision: 1 } });
 }
 
-const auditOf = (provider, result, ref, ctx, locate) => ({ provider: provider.name, externalRef: ref || undefined, units: result?.units, costUsd: result?.costUsd,
+// testMode: the check ran on the provider's test mode (Copyleaks sandbox, Copyscape example text, the stub): its result is not a real check.
+const auditOf = (provider, result, ref, ctx, locate, testMode) => ({ provider: provider.name, testMode: Boolean(testMode), externalRef: ref || undefined, units: result?.units, costUsd: result?.costUsd,
   resultCount: result?.resultCount, queryWords: result?.queryWords, at: now(ctx), ...(locate ? { locate } : {}) });
 
 async function releaseSpendOf(report) {
@@ -194,6 +195,7 @@ async function runClaimed(report, ctx) {
     spendUsd = estimate; spendDay = usage.dayOf(at);
     await SimilarityReport.updateOne(mine, { $set: { 'job.spendUsd': spendUsd, 'job.spendDay': spendDay } });
   }
+  const testMode = testModeOn(provider.name, env);
   const scanId = `rb${crypto.randomBytes(12).toString('hex')}`;
   let out;
   try {
@@ -207,13 +209,13 @@ async function runClaimed(report, ctx) {
     }
     if (!providerError.charged && !report.job.charged) await usage.adjustSpend(-spendUsd, spendDay);
     logger.warn?.({ event: 'similarity.provider.failed', provider: provider.name, code: providerError.code });
-    return done([], { state: 'failed', reason: providerError.code }, { provider: provider.name, errorId: providerError.code, at });
+    return done([], { state: 'failed', reason: providerError.code }, { provider: provider.name, testMode, errorId: providerError.code, at });
   }
   if (out.state === 'submitted') {
     const deadline = readSettings(env).settings.providerDeadlineMinutes * 60 * 1000;
     await SimilarityReport.updateOne(mine, { $set: { status: 'submitted', external: { state: 'submitted' }, 'job.externalRef': out.externalRef,
       'job.submittedAt': at, 'job.deadlineAt': new Date(at.getTime() + deadline), 'job.charged': true, providerPending: out.pending || {},
-      providerAudit: { provider: provider.name, externalRef: out.externalRef, at }, sources: numberSources(report.sources, [], internalSources),
+      providerAudit: { provider: provider.name, testMode, externalRef: out.externalRef, at }, sources: numberSources(report.sources, [], internalSources),
       text: textOf(essay), settings: { excludeQuotes: settings.excludeQuotes, minMatchWords: settings.minMatchWords, internalScope: settings.internalScope } },
       $unset: { 'job.leaseUntil': 1 }, $inc: { revision: 1 } });
     return;
@@ -222,7 +224,7 @@ async function runClaimed(report, ctx) {
   if (Number.isFinite(result.costUsd) && result.costUsd !== spendUsd) await usage.adjustSpend(result.costUsd - spendUsd, spendDay);
   const locate = {};
   const externalSources = resolveSources(result, { text: essay.text, tokens: essay.tokens, blocked, settings, stats: locate });
-  return done(externalSources, { state: 'completed' }, auditOf(provider, result, null, ctx, locate));
+  return done(externalSources, { state: 'completed' }, auditOf(provider, result, null, ctx, locate, testMode));
 }
 
 /** Claims and runs up to BATCH queued (or abandoned) checks. Returns how many ran. */
@@ -273,7 +275,7 @@ async function applyOutcome(report, outcome, ctx) {
   const externalSources = resolveSources(result, { text: essay.text, tokens: essay.tokens, blocked, settings, stats: locate });
   const provider = providerByName(audit.provider) || { name: audit.provider };
   await finish(filter, { sources: numberSources(report.sources, externalSources, internalSources), external: { state: 'completed' },
-    audit: auditOf(provider, result, report.job.externalRef, ctx, locate) }, ctx);
+    audit: auditOf(provider, result, report.job.externalRef, ctx, locate, audit.testMode) }, ctx);
 }
 
 const copyleaksReady = env => similarityEnabled(env) && providerName(env) === 'copyleaks' && Boolean(webhookConfig(env)) && !blockedTestMode('copyleaks', env);

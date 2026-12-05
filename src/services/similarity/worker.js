@@ -1,7 +1,7 @@
 'use strict';
 // The similarity worker: on each tick it runs queued checks and sweeps submitted ones (poll, resend, expire). Starts only while
 // SIMILARITY_ENABLED is on; its timer never keeps the process alive. A new check wakes it at once (kick) instead of waiting for the tick.
-const { similarityEnabled, providerName, blockedTestMode } = require('./policy');
+const { similarityEnabled, providerName, testModeOn, blockedTestMode } = require('./policy');
 const check = require('./check.service');
 const logger = require('../../utils/logger');
 
@@ -20,7 +20,10 @@ function startSimilarityWorker({ intervalMs = DEFAULT_INTERVAL_MS, ctx = {} } = 
   const timer = setInterval(run, intervalMs);
   timer.unref();
   void run();
-  logger.info?.({ event: 'similarity_worker_started', intervalMs });
+  // metadata only: the provider's name and whether its test mode (e.g. the Copyleaks sandbox: mock results) is on
+  const env = ctx.env || process.env;
+  const provider = providerName(env);
+  logger.info?.({ event: 'similarity_worker_started', intervalMs, provider, testMode: provider !== 'none' && testModeOn(provider, env) });
   const worker = { intervalMs, timer, run, stop() { stopped = true; clearInterval(timer); if (activeWorker === worker) activeWorker = null; },
     idle: () => current || Promise.resolve() };
   activeWorker = worker;

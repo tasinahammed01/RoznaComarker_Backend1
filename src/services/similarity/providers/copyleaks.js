@@ -12,7 +12,9 @@
 //              crawled copy of our text) and the crawled version to our endpoints, then calls the export-completed webhook.
 //   5. delete  PATCH https://api.copyleaks.com/v3.1/scans/delete { scans: [{ id }], purge: true } once the export is in.
 // A missed webhook can be sent again: POST https://api.copyleaks.com/v3/scans/{scanId}/webhooks/resend.
-// Never indexes into the Shared Data Hub: scanning.copyleaksDb and indexing are left out. Retention: SIMILARITY_COPYLEAKS_RETENTION_HOURS.
+// Never indexes into, or compares with, the Shared Data Hub or a Private Cloud Hub, said explicitly (not left to the defaults):
+// scanning.copyleaksDb { includeMySubmissions: false, includeOthersSubmissions: false } and indexing.copyleaksDb false. Should Copyleaks refuse
+// the explicit false (error 46 no_repos_or_db_to_index), the check fails with that code (nothing charged). Retention: SIMILARITY_COPYLEAKS_RETENTION_HOURS.
 // Billing: 1 credit = 250 words or part of 250; the dollar price is the account's (SIMILARITY_COPYLEAKS_USD_PER_CREDIT).
 const crypto = require('crypto');
 const { ProviderError } = require('../provider');
@@ -108,7 +110,8 @@ async function submit({ text, words, scanId }, rawCtx) {
       scanMethodAlgorithm: 0,
       developerPayload: payloadFor(scanId, ctx.env),
       webhooks: { status: `${config.baseUrl}/api/similarity/webhooks/copyleaks/{STATUS}/${scanId}`, statusHeaders: [[SECRET_HEADER, config.secret]] },
-      scanning: { internet: true },
+      scanning: { internet: true, copyleaksDb: { includeMySubmissions: false, includeOthersSubmissions: false } },
+      indexing: { copyleaksDb: false },
       exclude: { quotes: Boolean(ctx.settings.excludeQuotes) },
       filters: { minCopiedWords: ctx.settings.minMatchWords }
     }
