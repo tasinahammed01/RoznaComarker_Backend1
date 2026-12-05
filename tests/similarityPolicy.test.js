@@ -29,7 +29,7 @@ describe('readSettings', () => {
     expect(issues).toEqual([]);
     expect(settings).toEqual({
       dailyChecksPerTeacher: 20, checksPerSubmission: 3, maxWords: 2500, minMatchWords: 8, fullComparisons: 10, providerTimeoutMs: 30000,
-      providerDeadlineMinutes: 60, copyleaksRetentionHours: 24, commonSharePercent: 30, commonMinEssays: 5,
+      providerDeadlineMinutes: 60, copyleaksRetentionHours: 24, copyleaksMonthlyCredits: 90, copyleaksMaxCreditsPerCheck: 4, commonSharePercent: 30, commonMinEssays: 5,
       dailySpendUsd: 5, copyleaksUsdPerCredit: null, internalScope: 'all', excludeQuotes: true
     });
     expect(Object.isFrozen(settings)).toBe(true);
@@ -50,6 +50,15 @@ describe('readSettings', () => {
     expect(issues.sort()).toEqual(['SIMILARITY_COPYLEAKS_USD_PER_CREDIT', 'SIMILARITY_DAILY_CHECKS_PER_TEACHER', 'SIMILARITY_DAILY_SPEND_USD',
       'SIMILARITY_EXCLUDE_QUOTES', 'SIMILARITY_FULL_COMPARISONS', 'SIMILARITY_INTERNAL_SCOPE', 'SIMILARITY_MAX_WORDS']);
     expect(JSON.stringify(issues)).not.toMatch(/lots|abc|world|maybe/);
+  });
+  test('Copyleaks credit caps: SIMILARITY_COPYLEAKS_MONTHLY_CREDITS (default 90) and SIMILARITY_COPYLEAKS_MAX_CREDITS_PER_CHECK (default 4)', () => {
+    expect(policy.readSettings({ SIMILARITY_COPYLEAKS_MONTHLY_CREDITS: '40', SIMILARITY_COPYLEAKS_MAX_CREDITS_PER_CHECK: '2' }).settings)
+      .toMatchObject({ copyleaksMonthlyCredits: 40, copyleaksMaxCreditsPerCheck: 2 });
+    const bad = policy.readSettings({ SIMILARITY_COPYLEAKS_MONTHLY_CREDITS: '0', SIMILARITY_COPYLEAKS_MAX_CREDITS_PER_CHECK: '81' });
+    expect(bad.settings).toMatchObject({ copyleaksMonthlyCredits: 90, copyleaksMaxCreditsPerCheck: 4 });
+    expect(bad.issues.sort()).toEqual(['SIMILARITY_COPYLEAKS_MAX_CREDITS_PER_CHECK', 'SIMILARITY_COPYLEAKS_MONTHLY_CREDITS']);
+    expect(policy.readSettings({ SIMILARITY_COPYLEAKS_MONTHLY_CREDITS: '1', SIMILARITY_COPYLEAKS_MAX_CREDITS_PER_CHECK: '80' }).settings)
+      .toMatchObject({ copyleaksMonthlyCredits: 1, copyleaksMaxCreditsPerCheck: 80 });
   });
   test('boundaries: the minimum and maximum are accepted, one past them is not', () => {
     expect(policy.readSettings({ SIMILARITY_MIN_MATCH_WORDS: '3' }).settings.minMatchWords).toBe(3);

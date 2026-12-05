@@ -78,7 +78,8 @@ async function requestCheck({ userId, submissionId, requestId, confirmPermission
       { submissionId: essay.submission._id, status: { $nin: ACTIVE }, 'checks.requestId': { $ne: requestId } },
       { $set: { assignmentId: essay.submission.assignment, classId: essay.submission.class, teacherId: essay.klass.teacher, status: 'queued',
         inQueue: true, nextAttemptAt: at, lastRequestId: requestId, external: { state: permitted ? 'pending' : 'not_permitted' }, errorCode: null,
-        'job.attempts': 0, 'job.charged': false, 'job.spendUsd': 0, 'job.spendDay': null, 'job.submittedAt': null, 'job.deadlineAt': null, 'job.resentAt': null,
+        'job.attempts': 0, 'job.charged': false, 'job.spendUsd': 0, 'job.spendDay': null, 'job.creditUnits': 0, 'job.creditMonth': null, 'job.creditProvider': null,
+        'job.submittedAt': null, 'job.deadlineAt': null, 'job.resentAt': null,
         'job.retried': false },
       $unset: { 'job.externalRef': 1, providerPending: 1 }, $inc: { revision: 1 },
       $push: { checks: { at, by: userId, requestId, textSha256: sha256(essay.text), day: usage.dayOf(at), permitted, permission,
@@ -112,7 +113,8 @@ async function retryCheck({ userId, submissionId, requestId }, ctx) {
     { submissionId: essay.submission._id, $or: [{ status: { $in: ['failed', 'expired'] } }, { status: 'completed', 'external.state': { $in: ['failed', 'expired'] } }],
       'job.retried': { $ne: true } },
     { $set: { status: 'queued', inQueue: true, nextAttemptAt: at, lastRequestId: requestId, errorCode: null, 'job.attempts': 0, 'job.charged': false,
-      'job.spendUsd': 0, 'job.spendDay': null, 'job.deadlineAt': null, 'job.resentAt': null, 'job.retried': true },
+      'job.spendUsd': 0, 'job.spendDay': null, 'job.creditUnits': 0, 'job.creditMonth': null, 'job.creditProvider': null, 'job.deadlineAt': null,
+      'job.resentAt': null, 'job.retried': true },
     $unset: { 'job.externalRef': 1, providerPending: 1 }, $inc: { revision: 1 } },
     { returnDocument: 'after', lean: true });
   if (!report) return fail('not_retryable');
@@ -173,8 +175,18 @@ async function classifyFailure(provider, code, at) {
   return failure.reason;
 }
 
+// The spend and the provider credits a check reserved, given back (nothing was charged).
+const releaseCreditsOf = job => (job?.creditUnits > 0 && job.creditMonth && job.creditProvider
+  ? usage.adjustCredits(job.creditProvider, -job.creditUnits, job.creditMonth) : null);
 async function releaseSpendOf(report) {
   if (report.job?.spendUsd > 0 && report.job?.spendDay) await usage.adjustSpend(-report.job.spendUsd, report.job.spendDay);
+  await releaseCreditsOf(report.job);
+}
+/** The credits reserved, settled to the provider's real count (e.g. scannedDocument.credits). */
+async function settleCredits(filter, job, units) {
+  if (!Number.isFinite(units) || !job?.creditMonth || !job.creditProvider || units === job.creditUnits) return;
+  await usage.adjustCredits(job.creditProvider, units - (job.creditUnits || 0), job.creditMonth);
+  await SimilarityReport.updateOne(filter, { $set: { 'job.creditUnits': units } });
 }
 
 /** Runs one claimed report. */
@@ -202,13 +214,24 @@ async function runClaimed(report, ctx) {
   const paused = await usage.providerPause(provider.name, now(ctx));
   if (paused) return done([], { state: 'skipped', reason: paused });
   const at = now(ctx);
+  // a provider billed in credits (Copyleaks): the most one check may use, and the stop per UTC month, counted in the database
+  const budget = provider.budget?.(settings) || null;
+  const { units, usd } = provider.estimate(essay.tokens.length, settings);
+  if (budget && units > budget.perCheck) return done([], { state: 'skipped', reason: 'too_long_for_internet' });
   let spendUsd = report.job.spendUsd || 0;
   let spendDay = report.job.spendDay;
+  const job = { ...report.job };
   if (!spendDay) {
-    const estimate = provider.estimate(essay.tokens.length, settings).usd;
-    if (!await usage.reserveSpend(estimate, settings.dailySpendUsd, at)) return done([], { state: 'skipped', reason: 'daily_spend_reached' });
-    spendUsd = estimate; spendDay = usage.dayOf(at);
-    await SimilarityReport.updateOne(mine, { $set: { 'job.spendUsd': spendUsd, 'job.spendDay': spendDay } });
+    if (budget && !await usage.reserveCredits(provider.name, units, budget.monthly, at)) return done([], { state: 'skipped', reason: 'monthly_credits_reached' });
+    const credits = budget ? { creditUnits: units, creditMonth: usage.monthOf(at), creditProvider: provider.name } : {};
+    if (!await usage.reserveSpend(usd, settings.dailySpendUsd, at)) {
+      await releaseCreditsOf(credits);
+      return done([], { state: 'skipped', reason: 'daily_spend_reached' });
+    }
+    spendUsd = usd; spendDay = usage.dayOf(at);
+    Object.assign(job, credits);
+    await SimilarityReport.updateOne(mine, { $set: { 'job.spendUsd': spendUsd, 'job.spendDay': spendDay,
+      ...Object.fromEntries(Object.entries(credits).map(([key, value]) => [`job.${key}`, value])) } });
   }
   const testMode = testModeOn(provider.name, env);
   // One scan id per check, kept across retries: a submit that timed out may have been accepted (and charged), so a retry sends the same
@@ -225,7 +248,7 @@ async function runClaimed(report, ctx) {
         ...(providerError.charged ? { 'job.charged': true } : {}) }, $unset: { 'job.leaseUntil': 1 } });
       return;
     }
-    if (!providerError.charged && !report.job.charged) await usage.adjustSpend(-spendUsd, spendDay);
+    if (!providerError.charged && !report.job.charged) { await usage.adjustSpend(-spendUsd, spendDay); await releaseCreditsOf(job); }
     logger.warn?.({ event: 'similarity.provider.failed', provider: provider.name, code: providerError.code });
     const reason = await classifyFailure(provider, providerError.code, at);
     // a submit that may have reached the provider (a timeout): delete what it may have created
@@ -293,6 +316,7 @@ async function applyOutcome(report, outcome, ctx) {
   if (Number.isFinite(result.costUsd) && report.job.spendDay && result.costUsd !== report.job.spendUsd) {
     await usage.adjustSpend(result.costUsd - (report.job.spendUsd || 0), report.job.spendDay);
   }
+  await settleCredits(filter, report.job, result.units);
   const locate = {};
   const externalSources = resolveSources(result, { text: essay.text, tokens: essay.tokens, blocked, settings, stats: locate });
   const provider = providerByName(audit.provider) || { name: audit.provider };

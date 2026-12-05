@@ -9,6 +9,8 @@ const usageSchema = new Schema({
   day: { type: String, required: true, maxlength: 10 },     // YYYY-MM-DD, UTC
   checks: { type: Number, min: 0, default: 0 },
   spendUsd: { type: Number, min: 0, default: 0 },
+  // 'credits:<provider>' (day: the UTC month, YYYY-MM): provider credits reserved by checks that month, settled to the real count
+  credits: { type: Number, min: 0 },
   // 'pause:<provider>' (day 'pause'): no request to that provider until pausedUntil (out of credits, or its sign-in was refused)
   pauseReason: { type: String, maxlength: 32 },
   pausedUntil: Date

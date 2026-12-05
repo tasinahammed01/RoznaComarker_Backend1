@@ -187,6 +187,11 @@ describe('Copyleaks adapter (documented contract; not verified against the live 
       expect(copyleaks.isConfigured(env, settings(env))).toBe(false);
     }
   });
+  test('budget: the per-check maximum and the monthly stop in credits (Copyscape has none)', () => {
+    expect(copyleaks.budget(settings(CL_ENV))).toEqual({ perCheck: 4, monthly: 90 });
+    expect(copyleaks.budget(settings({ SIMILARITY_COPYLEAKS_MONTHLY_CREDITS: '12', SIMILARITY_COPYLEAKS_MAX_CREDITS_PER_CHECK: '2' }))).toEqual({ perCheck: 2, monthly: 12 });
+    expect(copyscape.budget).toBeUndefined();
+  });
   test('estimate: 1 credit per 250 words or part, times the configured price', () => {
     const s = settings(CL_ENV);
     expect(copyleaks.estimate(1, s)).toEqual({ units: 1, usd: 0.05 });

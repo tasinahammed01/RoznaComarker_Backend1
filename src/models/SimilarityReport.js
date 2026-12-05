@@ -97,6 +97,9 @@ const reportSchema = new Schema({
     charged: { type: Boolean, default: false },        // the provider may have charged: the daily check is not given back
     spendUsd: { type: Number, min: 0 },                // the estimated spend reserved in that day's global total
     spendDay: { type: String, maxlength: 10 },
+    creditUnits: { type: Number, min: 0 },             // provider credits reserved by this check (settled to the real count)
+    creditMonth: { type: String, maxlength: 7 },       // the UTC month they were counted in (YYYY-MM)
+    creditProvider: { type: String, maxlength: 32 },
     retried: { type: Boolean, default: false }         // the one retry of this check was used
   },
   // Teacher-only audit (never in a student or guest response): provider, scan id, units, estimated cost, counts. No raw payload.

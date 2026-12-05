@@ -42,6 +42,26 @@ async function providerPause(name, now) {
   return doc?.pausedUntil && doc.pausedUntil > now ? doc.pauseReason || 'paused' : null;
 }
 
+// A provider's credits per UTC calendar month ('credits:<provider>', day YYYY-MM): reserved atomically under the monthly stop, like the spend.
+const monthOf = date => new Date(date).toISOString().slice(0, 7);
+const creditScope = name => `credits:${name}`;
+/** Reserves this many credits in the month of now; false when it would pass the stop. */
+async function reserveCredits(name, units, cap, now) {
+  if (!(units > 0)) return true;
+  if (units > cap) return false;
+  try {
+    await SimilarityUsage.findOneAndUpdate({ scope: creditScope(name), day: monthOf(now), credits: { $lte: cap - units } }, { $inc: { credits: units } }, { upsert: true });
+    return true;
+  } catch (error) { if (isDuplicate(error)) return false; throw error; }
+}
+/** Adds (or, negative, gives back) credits in a month; never below zero. */
+async function adjustCredits(name, delta, month) {
+  if (!delta || !month) return;
+  if (delta > 0) { await SimilarityUsage.updateOne({ scope: creditScope(name), day: month }, { $inc: { credits: delta } }, { upsert: true }); return; }
+  const done = await SimilarityUsage.updateOne({ scope: creditScope(name), day: month, credits: { $gte: -delta } }, { $inc: { credits: delta } });
+  if (!done.modifiedCount) await SimilarityUsage.updateOne({ scope: creditScope(name), day: month }, { $set: { credits: 0 } });
+}
+
 /** Reserves an estimated provider spend in today's global total; false when it would pass the daily stop. */
 async function reserveSpend(usd, capUsd, now) {
   if (!(usd > 0)) return true;
@@ -59,4 +79,4 @@ async function adjustSpend(deltaUsd, day) {
   await SimilarityUsage.updateOne({ scope: GLOBAL, day, spendUsd: { $gte: round(-deltaUsd) } }, { $inc: { spendUsd: round(deltaUsd) } });
 }
 
-module.exports = { dayOf, reserveCheck, releaseCheck, checksUsed, reserveSpend, adjustSpend, pauseProvider, providerPause };
+module.exports = { dayOf, reserveCheck, releaseCheck, checksUsed, reserveSpend, adjustSpend, pauseProvider, providerPause, monthOf, reserveCredits, adjustCredits };

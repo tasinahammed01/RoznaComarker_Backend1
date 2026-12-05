@@ -32,6 +32,9 @@ const modeFor = () => 'async';
 const credentials = env => ({ email: String(env.COPYLEAKS_EMAIL || '').trim(), key: String(env.COPYLEAKS_API_KEY || '').trim() });
 const isConfigured = (env, settings) => !blockedTestMode(name, env) && Boolean(credentials(env).email && credentials(env).key && webhookConfig(env) && settings.copyleaksUsdPerCredit);
 
+/** The credit caps: the most one check may use, and the stop per UTC calendar month (check.service reserves against it). */
+const budget = settings => ({ perCheck: settings.copyleaksMaxCreditsPerCheck, monthly: settings.copyleaksMonthlyCredits });
+
 function estimate(words, settings) {
   const units = Math.max(1, Math.ceil(words / 250));
   return { units, usd: Math.round(units * (settings.copyleaksUsdPerCredit || 0) * 10000) / 10000 };
@@ -217,5 +220,5 @@ async function resend(scanId, rawCtx) {
   await api(withCtx(rawCtx), 'POST', `/v3/scans/${scanId}/webhooks/resend`);
 }
 
-module.exports = { name, modeFor, isConfigured, estimate, failureKind, submit, onStatus, onExportUpload, onExportCompleted, resend, remove, verifyWebhook, payloadFor,
+module.exports = { name, modeFor, isConfigured, estimate, budget, failureKind, submit, onStatus, onExportUpload, onExportCompleted, resend, remove, verifyWebhook, payloadFor,
   SECRET_HEADER, _resetTokenCache };

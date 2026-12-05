@@ -573,6 +573,141 @@ describe('the job: an asynchronous provider', () => {
       expect(fetch.calls).toHaveLength(2);
     });
   });
+  describe('Copyleaks credits: a per-check maximum and a monthly stop, counted in the database', () => {
+    const LOGIN = { match: url => url.endsWith('/v3/account/login/api'), reply: { body: { access_token: 't', '.expires': new Date(Date.now() + 48 * 3600e3).toISOString() } } };
+    const submitsOf = fetch => fetch.calls.filter(c => c.url.includes('/scans/submit/file/')).length;
+    const counter = async (month = '2026-11') => (await SimilarityUsage.findOne({ scope: 'credits:copyleaks', day: month }).lean())?.credits ?? null;
+    async function anotherEssay(s, label, n = 40) {
+      const st = await student(s.a.klass, label);
+      return essay({ ...s.a, studentUser: st.user, text: words(label, n), extra: { similarityNotice: { version: NOTICE_VERSION, acceptedAt: clock } } });
+    }
+    const askFor = (s, sub, ctx) => check.requestCheck({ userId: s.teacherId, submissionId: sub._id, requestId: `r-${sub._id}-${clock.getTime()}` }, ctx);
+    test('an essay above the per-check maximum: the internet check is skipped (too_long_for_internet); nothing sent, reserved or spent', async () => {
+      const s = await scene();
+      const fetch = clFetch();
+      const ctx = ctxFor({ ...CL_ENV, SIMILARITY_COPYLEAKS_MAX_CREDITS_PER_CHECK: '1' }, fetch);
+      const long = await anotherEssay(s, 'lg', 260);                       // 260 words = 2 credits
+      await askFor(s, long, ctx);
+      await check.runQueued(ctx);
+      expect((await full(long._id)).external).toEqual({ state: 'skipped', reason: 'too_long_for_internet' });
+      expect(fetch.calls).toHaveLength(0);
+      expect(await counter()).toBeNull();
+      expect(await SimilarityUsage.countDocuments({ scope: 'global' })).toBe(0);
+      await ask(s, ctx);                                                    // 80 words = 1 credit: sent
+      await check.runQueued(ctx);
+      expect(submitsOf(fetch)).toBe(1);
+    });
+    test('the monthly stop: reserved per check in the database; at the stop the internet check is skipped; the next UTC month starts again', async () => {
+      const s = await scene();
+      const fetch = clFetch();
+      const ctx = ctxFor({ ...CL_ENV, SIMILARITY_COPYLEAKS_MONTHLY_CREDITS: '2' }, fetch);
+      const subs = [s.mine, await anotherEssay(s, 'm1'), await anotherEssay(s, 'm2')];
+      for (const sub of subs) { await askFor(s, sub, ctx); await check.runQueued(ctx); }
+      expect(submitsOf(fetch)).toBe(2);
+      expect((await full(subs[2]._id)).external).toEqual({ state: 'skipped', reason: 'monthly_credits_reached' });
+      expect(await counter()).toBe(2);
+      // the counter is a document in similarityusages (not memory): it survives a restart
+      const raw = await mongoose.connection.db.collection('similarityusages').findOne({ scope: 'credits:copyleaks', day: '2026-11' });
+      expect(raw.credits).toBe(2);
+      clock = new Date('2026-12-01T00:00:10Z');
+      await askFor(s, subs[2], ctx);
+      await check.runQueued(ctx);
+      expect(submitsOf(fetch)).toBe(3);
+      expect(await counter('2026-12')).toBe(1);
+      expect(await counter('2026-11')).toBe(2);
+    });
+    test('settled against the real scannedDocument.credits when the scan completes', async () => {
+      const s = await scene();
+      const ctx = ctxFor(CL_ENV, clFetch());
+      await ask(s, ctx);
+      await check.runQueued(ctx);
+      expect(await counter()).toBe(1);
+      const scan = (await full(s.mine._id)).job.externalRef;
+      const completed = { ...F.copyleaksCompleted(scan), developerPayload: copyleaks.payloadFor(scan, CL_ENV) };
+      completed.scannedDocument = { ...completed.scannedDocument, credits: 3 };
+      completed.results = { ...completed.results, internet: [], database: [], repositories: [] };
+      await check.onCopyleaksStatus('completed', scan, headers, completed, ctx);
+      expect(await counter()).toBe(3);
+      expect((await full(s.mine._id)).job).toMatchObject({ creditUnits: 3, creditMonth: '2026-11' });
+    });
+    test('settled down too (fewer credits than estimated, e.g. 0 in the sandbox)', async () => {
+      const s = await scene();
+      const env = { ...CL_ENV, COPYLEAKS_SANDBOX: 'true', NODE_ENV: 'test' };   // changed on purpose: the sandbox needs NODE_ENV test
+      const ctx = ctxFor(env, clFetch());
+      await ask(s, ctx);
+      await check.runQueued(ctx);
+      const scan = (await full(s.mine._id)).job.externalRef;
+      const completed = { ...F.copyleaksCompleted(scan), developerPayload: copyleaks.payloadFor(scan, CL_ENV) };
+      completed.scannedDocument = { ...completed.scannedDocument, credits: 0 };
+      completed.results = { ...completed.results, internet: [], database: [], repositories: [] };
+      await check.onCopyleaksStatus('completed', scan, headers, completed, ctx);
+      expect(await counter()).toBe(0);
+    });
+    test('given back when nothing was charged (an error event; a submit refused outright); kept when it may have been charged', async () => {
+      const s = await scene();
+      const ctx = ctxFor(CL_ENV, clFetch());
+      await ask(s, ctx);
+      await check.runQueued(ctx);
+      const scan = (await full(s.mine._id)).job.externalRef;
+      await check.onCopyleaksStatus('error', scan, headers, { ...F.copyleaksError('internal_server_error', 16), developerPayload: copyleaks.payloadFor(scan, CL_ENV) }, ctx);
+      expect(await counter()).toBe(0);
+      const refused = F.fakeFetch([LOGIN, { match: url => url.includes('/scans/submit/file/'), reply: { status: 400, body: { error: { id: 'missing_parameter', code: 1 } } } }]);
+      const other = await anotherEssay(s, 'rf');
+      await askFor(s, other, ctxFor(CL_ENV, refused));
+      await check.runQueued(ctxFor(CL_ENV, refused));
+      expect(await counter()).toBe(0);
+      const abort = Object.assign(new Error('aborted'), { name: 'AbortError' });
+      const timeouts = F.fakeFetch([LOGIN, { match: url => url.includes('/scans/submit/file/'), reply: abort },
+        { match: url => url.endsWith('/v3.1/scans/delete'), reply: { status: 202, body: {} } }]);
+      const third = await anotherEssay(s, 'to');
+      await askFor(s, third, ctxFor(CL_ENV, timeouts));
+      for (let i = 0; i < 3; i++) { await check.runQueued(ctxFor(CL_ENV, timeouts)); clock = new Date(clock.getTime() + 60 * 60e3); }
+      expect((await full(third._id)).external).toMatchObject({ state: 'failed', reason: 'timeout' });
+      expect(await counter()).toBe(1);                                      // may have been charged: kept
+    });
+    test('reserved once per check, not again on its automatic retries', async () => {
+      const s = await scene();
+      const fetch = F.fakeFetch([LOGIN, { match: url => url.includes('/scans/submit/file/'), reply: (url, o, n) => (fetch.calls.filter(c => c.url.includes('/submit/')).length === 1
+        ? { status: 503, body: {} } : { status: 201, body: '' }) }]);
+      const ctx = ctxFor(CL_ENV, fetch);
+      await ask(s, ctx);
+      await check.runQueued(ctx);
+      clock = new Date(clock.getTime() + 60 * 60e3);
+      await check.runQueued(ctx);
+      expect((await full(s.mine._id)).status).toBe('submitted');
+      expect(await counter()).toBe(1);
+    });
+    test('the daily spend stop after the credits were reserved: the credits are given back', async () => {
+      const s = await scene();
+      const fetch = clFetch();
+      const ctx = ctxFor({ ...CL_ENV, SIMILARITY_DAILY_SPEND_USD: '0.01' }, fetch);
+      await ask(s, ctx);
+      await check.runQueued(ctx);
+      expect((await full(s.mine._id)).external).toEqual({ state: 'skipped', reason: 'daily_spend_reached' });
+      expect(fetch.calls).toHaveLength(0);
+      expect(await counter() ?? 0).toBe(0);
+    });
+    test('concurrent reservations never pass the stop', async () => {
+      const usage = require('../src/services/similarity/usage');
+      const at = new Date('2026-11-27T10:00:00Z');
+      const out = await Promise.all(Array.from({ length: 6 }, () => usage.reserveCredits('copyleaks', 1, 3, at)));
+      expect(out.filter(Boolean)).toHaveLength(3);
+      expect(await counter()).toBe(3);
+      expect(await usage.reserveCredits('copyleaks', 5, 3, at)).toBe(false);   // more than the whole stop
+    });
+    test('Copyscape has no credit counter', async () => {
+      const s = await scene();
+      const ctx = ctxFor(CS_ENV, F.fakeFetch([{ match: () => true, reply: { body: F.copyscapeSearch(words('a', 12)) } }]));
+      await ask(s, ctx);
+      await check.runQueued(ctx);
+      expect(await SimilarityUsage.countDocuments({ scope: /^credits:/ })).toBe(0);
+    });
+    test('the teacher sees too_long_for_internet and monthly_credits_reached as they are', () => {
+      const { genericReason } = require('../src/services/similarity/views');
+      expect(genericReason('too_long_for_internet')).toBe('too_long_for_internet');
+      expect(genericReason('monthly_credits_reached')).toBe('monthly_credits_reached');
+    });
+  });
   test('the audit says when a check ran on the provider test mode (Copyleaks sandbox, allowed only in development or test)', async () => {
     const s = await scene();
     const fetch = clFetch();
