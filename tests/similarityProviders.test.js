@@ -9,6 +9,7 @@ const copyleaks = require('../src/services/similarity/providers/copyleaks');
 const stub = require('../src/services/similarity/providers/stub');
 const { readSettings, blockedTestMode } = require('../src/services/similarity/policy');
 const { tokenize } = require('../src/services/similarity/normalize');
+const { computeView } = require('../src/services/similarity/overall');
 const F = require('./helpers/similarityProviderFixtures');
 
 const words = (seed, n) => Array.from({ length: n }, (_, i) => `q${seed}${i}`).join(' ');
@@ -438,6 +439,54 @@ describe('resolveSources: the normalised result onto the canonical text', () => 
     const out = resolveSources({ foreignText: null, sources: [{ kind: 'web', title: 'P', url: 'https://example.test/p', viewUrl: null, compared: true,
       matchedWords: 9, fragments: ['nothing like the essay at all here today'], passages: null }] }, { text, tokens, blocked, settings: s });
     expect(out[0]).toMatchObject({ compared: false, approxWords: 9, spans: [] });
+  });
+  describe('Copyleaks positions: short runs split by up to 2 unmarked words are kept together against the minimum (8); the gap words never count', () => {
+    const gtext = words('g', 40);
+    const gt = tokenize(gtext);
+    const none = new Array(gt.length).fill(false);
+    const pos = (a, b) => ({ start: gt[a].start, length: gt[b - 1].end - gt[a].start });   // words a..b-1
+    const cl = (passages, foreignText = gtext) => ({ foreignText, sources: [{ kind: 'web', title: 'P', url: 'https://example.test/p', viewUrl: null,
+      compared: true, matchedWords: 13, fragments: null, passages }] });
+    const runsOf = out => out[0].spans.map(sp => [sp.wordStart, sp.wordEnd, sp.groupWords]);
+    test('6 marked words, 1 unmarked, 7 marked: both runs kept as two spans (13 marked words); the gap word is not highlighted or counted', () => {
+      const out = resolveSources(cl([pos(2, 8), pos(9, 16)]), { text: gtext, tokens: gt, blocked: none, settings: s });
+      expect(out[0].compared).toBe(true);
+      expect(runsOf(out)).toEqual([[2, 8, 13], [9, 16, 13]]);
+      expect(out[0].spans[0]).toMatchObject({ start: gt[2].start, end: gt[7].end });
+      expect(out[0].spans[1]).toMatchObject({ start: gt[9].start, end: gt[15].end });
+      const v = computeView([{ sourceId: 's1', ...out[0], excluded: false }], gt);
+      expect(v).toMatchObject({ matchedWords: 13, overallPercent: Math.round(1300 / 40) });
+      expect(v.highlights.some(h => h.start <= gt[8].start && h.end >= gt[8].end)).toBe(false);
+    });
+    test('a gap of exactly 2 words still joins; a gap of 3 does not', () => {
+      expect(runsOf(resolveSources(cl([pos(2, 8), pos(10, 17)]), { text: gtext, tokens: gt, blocked: none, settings: s }))).toEqual([[2, 8, 13], [10, 17, 13]]);
+      const far = resolveSources(cl([pos(2, 8), pos(11, 18)]), { text: gtext, tokens: gt, blocked: none, settings: s });
+      expect(far[0]).toMatchObject({ compared: false, spans: [] });
+    });
+    test('the group must still reach the minimum with its marked words only (3 + gap + 4 = 7 < 8): dropped', () => {
+      const out = resolveSources(cl([pos(2, 5), pos(6, 10)]), { text: gtext, tokens: gt, blocked: none, settings: s });
+      expect(out[0]).toMatchObject({ compared: false, spans: [] });
+    });
+    test('a quoted (blocked) word in the gap is never bridged', () => {
+      const blocked = none.map((_, i) => i === 8);
+      const out = resolveSources(cl([pos(2, 8), pos(9, 16)]), { text: gtext, tokens: gt, blocked, settings: s });
+      expect(out[0]).toMatchObject({ compared: false, spans: [] });
+    });
+    test('a run that reaches the minimum alone has no group mark; a short neighbour across a 1-word gap joins it', () => {
+      const out = resolveSources(cl([pos(2, 12), pos(20, 30)]), { text: gtext, tokens: gt, blocked: none, settings: s });
+      expect(runsOf(out)).toEqual([[2, 12, undefined], [20, 30, undefined]]);
+      expect(runsOf(resolveSources(cl([pos(2, 12), pos(13, 15)]), { text: gtext, tokens: gt, blocked: none, settings: s }))).toEqual([[2, 12, 12], [13, 15, 12]]);
+    });
+    test('Copyleaks positions on a different copy of the text (located by words), and Copyscape matched text: never bridged', () => {
+      const foreign = gtext.replace(/ /g, '  ');
+      const fpos = (a, b) => { const st = foreign.indexOf(`qg${a} `); const en = foreign.indexOf(`qg${b - 1}`) + `qg${b - 1}`.length; return { start: st, length: en - st }; };
+      const moved = resolveSources(cl([fpos(2, 8), fpos(9, 16)], foreign), { text: gtext, tokens: gt, blocked: none, settings: s });
+      expect(moved[0]).toMatchObject({ compared: false, spans: [] });
+      const cs = resolveSources({ sources: [{ kind: 'web', title: 'P', url: 'https://example.test/p', viewUrl: null, compared: true, matchedWords: 13,
+        fragments: [gt.slice(2, 8).map(x => x.w).join(' '), gt.slice(9, 16).map(x => x.w).join(' ')], passages: null }] },
+      { text: gtext, tokens: gt, blocked: none, settings: s });
+      expect(cs[0]).toMatchObject({ compared: false, spans: [] });
+    });
   });
   test('a url that is not http(s) is dropped', () => {
     const out = resolveSources({ sources: [{ kind: 'web', title: 'P', url: 'javascript:alert(1)', viewUrl: 'ftp://x', compared: false, matchedWords: 1 }] },

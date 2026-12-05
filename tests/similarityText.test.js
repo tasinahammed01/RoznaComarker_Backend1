@@ -254,6 +254,15 @@ describe("withMinWords: the teacher's 'exclude matches shorter than N words' (ap
     expect(v).toMatchObject({ matchedWords: 20, overallPercent: 20 });
     expect(v.sources.find(r => r.sourceId === 's2')).toMatchObject({ rank: null, ownPercent: null });
   });
+  test('Copyleaks runs kept together (groupWords): the teacher\'s minimum applies to the group\'s marked words, so its runs stay or go together', () => {
+    const grouped = [src('g1', [{ ...span(0, 6), groupWords: 13 }, { ...span(7, 14), groupWords: 13 }]), src('s2', [span(50, 56)])];
+    expect(withMinWords(grouped, 10)[0].spans).toEqual(grouped[0].spans);
+    expect(withMinWords(grouped, 13)[0].spans).toHaveLength(2);
+    expect(withMinWords(grouped, 14)[0].spans).toEqual([]);
+    expect(withMinWords(grouped, 6)[1].spans).toEqual([span(50, 56)]);
+    expect(withMinWords(grouped, 7)[1].spans).toEqual([]);
+    expect(computeView(withMinWords(grouped, 10), t)).toMatchObject({ matchedWords: 13 });
+  });
   test('no N (or not a number): the sources unchanged', () => {
     expect(withMinWords(sources, undefined)).toEqual(sources);
     expect(withMinWords(sources, null)).toEqual(sources);

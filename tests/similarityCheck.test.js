@@ -708,6 +708,30 @@ describe('the job: an asynchronous provider', () => {
       expect(genericReason('monthly_credits_reached')).toBe('monthly_credits_reached');
     });
   });
+  test('Copyleaks marks 6 words, skips 1, marks 7: both runs stored (with their group), 13 words counted, and a teacher minimum of 10 keeps them', async () => {
+    const s = await scene();
+    const ctx = ctxFor(CL_ENV, clFetch());
+    await ask(s, ctx);
+    await check.runQueued(ctx);
+    const scan = (await full(s.mine._id)).job.externalRef;
+    const loaded = await internal.loadEssay(s.mine._id);
+    const tk = loaded.tokens;
+    await check.onCopyleaksStatus('completed', scan, headers, { ...F.copyleaksCompleted(scan), developerPayload: copyleaks.payloadFor(scan, CL_ENV) }, ctx);
+    await check.onCopyleaksExport('results', scan, 'r-web-1', headers,
+      F.copyleaksResult({ starts: [tk[0].start, tk[7].start], lengths: [tk[5].end - tk[0].start, tk[13].end - tk[7].start] }), ctx);
+    for (const id of ['r-repo-1', 'r-db-1']) await check.onCopyleaksExport('results', scan, id, headers, F.copyleaksResult({ starts: [], lengths: [] }), ctx);
+    await check.onCopyleaksExport('crawled', scan, null, headers, F.copyleaksCrawled(loaded.text), ctx);
+    await check.onCopyleaksExport('completed', scan, null, headers, F.copyleaksExportCompleted(true), ctx);
+    const doc = await full(s.mine._id);
+    const web = doc.sources.find(x => x.url === 'https://example.test/web-1');
+    expect(web.spans.map(sp => [sp.wordStart, sp.wordEnd, sp.groupWords])).toEqual([[0, 6, 13], [7, 14, 13]]);
+    const views = require('../src/services/similarity/views');
+    const { settings } = require('../src/services/similarity/policy').readSettings(CL_ENV);
+    const ownOf = report => views.liveFigures(report, loaded, settings).computed.sources.find(r => r.sourceId === web.sourceId).ownWords;
+    expect(ownOf(doc)).toBe(13);
+    expect(ownOf({ ...doc, viewMinMatchWords: 10 })).toBe(13);
+    expect(ownOf({ ...doc, viewMinMatchWords: 14 })).toBe(0);
+  });
   describe('an unchanged essay checked again: its own stored internet result is reused, never another submission\'s', () => {
     const submitsOf = fetch => fetch.calls.filter(c => c.url.includes('/scans/submit/file/')).length;
     const askFor = (s, sub, ctx, userId = s.teacherId) => check.requestCheck({ userId, submissionId: sub._id, requestId: `r-${sub._id}-${Math.random()}` }, ctx);

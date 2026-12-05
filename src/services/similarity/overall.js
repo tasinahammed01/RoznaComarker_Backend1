@@ -85,7 +85,8 @@ function computeView(sources, tokens) {
 function withMinWords(sources, minWords) {
   const list = Array.isArray(sources) ? sources : [];
   if (!Number.isInteger(minWords)) return list;
-  return list.map(source => ({ ...source, spans: (source.spans || []).filter(span => span.wordEnd - span.wordStart >= minWords) }));
+  // runs kept together (groupWords, Copyleaks positions across a short gap) stay or go together, on their marked words only
+  return list.map(source => ({ ...source, spans: (source.spans || []).filter(span => (span.groupWords ?? span.wordEnd - span.wordStart) >= minWords) }));
 }
 
 module.exports = { computeView, percentOf, withMinWords };

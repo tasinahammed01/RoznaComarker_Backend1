@@ -14,7 +14,8 @@ const spanSchema = new Schema({
   start: { type: Number, min: 0, required: true },   // characters on the canonical text, end exclusive
   end: { type: Number, min: 0, required: true },
   wordStart: { type: Number, min: 0, required: true }, // word indexes on the canonical text, end exclusive
-  wordEnd: { type: Number, min: 0, required: true }
+  wordEnd: { type: Number, min: 0, required: true },
+  groupWords: { type: Number, min: 1 }               // Copyleaks runs kept together across a short gap: the group's marked words
 }, { _id: false });
 
 const sourceSchema = new Schema({
