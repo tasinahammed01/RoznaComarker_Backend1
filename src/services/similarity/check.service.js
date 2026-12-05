@@ -158,7 +158,8 @@ async function finish(filter, { sources, external, essay, settings, audit }, ctx
 
 // testMode: the check ran on the provider's test mode (Copyleaks sandbox, Copyscape example text, the stub): its result is not a real check.
 const auditOf = (provider, result, ref, ctx, locate, testMode) => ({ provider: provider.name, testMode: Boolean(testMode), externalRef: ref || undefined, units: result?.units, costUsd: result?.costUsd,
-  resultCount: result?.resultCount, queryWords: result?.queryWords, at: now(ctx), ...(locate ? { locate } : {}) });
+  resultCount: result?.resultCount, queryWords: result?.queryWords, at: now(ctx), ...(locate ? { locate } : {}),
+  ...(typeof result?.partial === 'boolean' ? { partial: result.partial } : {}) });
 
 // A provider failure that says the account cannot scan now: a clear reason for the teacher, and a pause so nothing more is sent meanwhile.
 // Out of credits: until the next UTC day. Sign-in refused: 15 minutes. Any other code is kept as it is, without a pause.
@@ -227,6 +228,8 @@ async function runClaimed(report, ctx) {
     if (!providerError.charged && !report.job.charged) await usage.adjustSpend(-spendUsd, spendDay);
     logger.warn?.({ event: 'similarity.provider.failed', provider: provider.name, code: providerError.code });
     const reason = await classifyFailure(provider, providerError.code, at);
+    // a submit that may have reached the provider (a timeout): delete what it may have created
+    if ((providerError.charged || report.job.charged) && provider.remove) await provider.remove(scanId, { env, settings, fetch: ctx.fetch });
     return done([], { state: 'failed', reason }, { provider: provider.name, testMode, errorId: providerError.code, at });
   }
   if (out.state === 'submitted') {
@@ -293,7 +296,8 @@ async function applyOutcome(report, outcome, ctx) {
   const locate = {};
   const externalSources = resolveSources(result, { text: essay.text, tokens: essay.tokens, blocked, settings, stats: locate });
   const provider = providerByName(audit.provider) || { name: audit.provider };
-  await finish(filter, { sources: numberSources(report.sources, externalSources, internalSources), external: { state: 'completed' },
+  await finish(filter, { sources: numberSources(report.sources, externalSources, internalSources),
+    external: { state: 'completed', ...(result.partial ? { reason: 'partial_results' } : {}) },
     audit: auditOf(provider, result, report.job.externalRef, ctx, locate, audit.testMode) }, ctx);
 }
 
@@ -359,6 +363,7 @@ async function sweep(ctx = {}) {
           'job.deadlineAt': new Date(at.getTime() + settings.providerDeadlineMinutes * 60 * 1000) } });
         continue;
       }
+      if (provider?.remove) await provider.remove(report.job.externalRef, pctx);
       await SimilarityReport.updateOne(submittedFilter(report.job.externalRef), { $set: { status: 'expired', external: { state: 'expired' }, completedAt: at },
         $unset: { inQueue: 1, nextAttemptAt: 1, providerPending: 1 }, $inc: { revision: 1 } });
     } catch (error) {

@@ -97,6 +97,10 @@ describe('the student', () => {
       await SimilarityReport.updateOne({ submissionId: s.mine._id }, { $set: { 'external.state': state } });
       expect({ state, shown: await shown() }).toEqual({ state, shown: false });
     }
+    // an internet check that completed with only part of its results (a partial export): the percentage would be incomplete
+    await SimilarityReport.updateOne({ submissionId: s.mine._id }, { $set: { external: { state: 'completed', reason: 'partial_results' } } });
+    expect({ partial: await shown() }).toEqual({ partial: false });
+    await SimilarityReport.updateOne({ submissionId: s.mine._id }, { $unset: { 'external.reason': 1 } });
     for (const state of ['completed', 'not_configured', 'not_permitted']) {
       await SimilarityReport.updateOne({ submissionId: s.mine._id }, { $set: { 'external.state': state } });
       expect({ state, shown: await shown() }).toEqual({ state, shown: true });

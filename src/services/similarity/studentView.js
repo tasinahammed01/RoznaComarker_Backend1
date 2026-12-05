@@ -20,6 +20,8 @@ async function studentSimilarity(submissionId, env = process.env) {
   const report = await SimilarityReport.findOne({ submissionId }).select('status studentVisible external sources settings viewMinMatchWords text').lean();
   if (!report || report.status !== 'completed' || report.studentVisible !== true) return { ...HIDDEN };
   if (INCOMPLETE_EXTERNAL.includes(report.external?.state)) return { ...HIDDEN };
+  // completed with only part of the provider's results: the percentage would be incomplete too
+  if (report.external?.reason === 'partial_results') return { ...HIDDEN };
   const essay = await internal.loadEssay(submissionId);
   if (!essay || !essay.tokens.length) return { ...HIDDEN };
   // the essay changed after the check: the stored matches no longer describe it

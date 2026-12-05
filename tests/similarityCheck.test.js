@@ -314,7 +314,9 @@ describe('the job: an asynchronous provider', () => {
     expect(await check.onCopyleaksExport('completed', scan, null, {}, F.copyleaksExportCompleted(true), ctx)).toBe(404);
     expect(await check.onCopyleaksExport('completed', scan, null, headers, F.copyleaksExportCompleted(true), ctx)).toBe(200);
     doc = await full(s.mine._id);
-    expect(doc).toMatchObject({ status: 'completed', external: { state: 'completed' } });
+    // two of the three results never uploaded: completed with what arrived, said in the reason and the audit
+    expect(doc).toMatchObject({ status: 'completed', external: { state: 'completed', reason: 'partial_results' } });
+    expect(doc.providerAudit.partial).toBe(true);
     expect(doc.inQueue).toBeUndefined();
     expect(doc.providerPending).toBeUndefined();
     expect(doc.sources.map(x => [x.kind, x.compared])).toEqual([['web', true], ['repository', false], ['repository', false], ['internal', true]]);
@@ -324,6 +326,54 @@ describe('the job: an asynchronous provider', () => {
     // late events after completion are acknowledged and ignored
     expect(await check.onCopyleaksExport('crawled', scan, null, headers, F.copyleaksCrawled('x'), ctx)).toBe(200);
     expect((await full(s.mine._id)).status).toBe('completed');
+  });
+  test('every result uploaded: completed without a reason, not partial; the scan is deleted', async () => {
+    const s = await scene();
+    const fetch = clFetch();
+    const ctx = ctxFor(CL_ENV, fetch);
+    await ask(s, ctx);
+    await check.runQueued(ctx);
+    const scan = (await full(s.mine._id)).job.externalRef;
+    const text = (await internal.loadEssay(s.mine._id)).text;
+    await check.onCopyleaksStatus('completed', scan, headers, { ...F.copyleaksCompleted(scan), developerPayload: copyleaks.payloadFor(scan, CL_ENV) }, ctx);
+    const start = text.indexOf('qa0');
+    await check.onCopyleaksExport('results', scan, 'r-web-1', headers, F.copyleaksResult({ starts: [start], lengths: [text.indexOf('qa11') + 4 - start] }), ctx);
+    for (const id of ['r-repo-1', 'r-db-1']) await check.onCopyleaksExport('results', scan, id, headers, F.copyleaksResult({ starts: [], lengths: [] }), ctx);
+    await check.onCopyleaksExport('crawled', scan, null, headers, F.copyleaksCrawled(text), ctx);
+    await check.onCopyleaksExport('completed', scan, null, headers, F.copyleaksExportCompleted(true), ctx);
+    const doc = await full(s.mine._id);
+    expect(doc.external).toEqual({ state: 'completed' });
+    expect(doc.providerAudit.partial).toBe(false);
+    expect(fetch.calls.filter(c => c.url.endsWith('/v3.1/scans/delete')).map(c => JSON.parse(c.body))).toEqual([{ scans: [{ id: scan }], purge: true }]);
+  });
+  test('submits that timed out until the attempts ran out: failed, and the scan (which may exist) is deleted', async () => {
+    const s = await scene();
+    const abort = Object.assign(new Error('aborted'), { name: 'AbortError' });
+    const fetch = F.fakeFetch([
+      { match: url => url.endsWith('/v3/account/login/api'), reply: { body: { access_token: 't', '.expires': new Date(Date.now() + 48 * 3600e3).toISOString() } } },
+      { match: url => url.includes('/scans/submit/file/'), reply: abort },
+      { match: url => url.endsWith('/v3.1/scans/delete'), reply: { status: 202, body: {} } }]);
+    const ctx = ctxFor(CL_ENV, fetch);
+    await ask(s, ctx);
+    for (let i = 0; i < 3; i++) { await check.runQueued(ctx); clock = new Date(clock.getTime() + 60 * 60e3); }
+    const doc = await full(s.mine._id);
+    expect(doc).toMatchObject({ status: 'completed', external: { state: 'failed', reason: 'timeout' } });
+    expect(fetch.calls.filter(c => c.url.includes('/scans/submit/file/'))).toHaveLength(3);
+    expect(fetch.calls.filter(c => c.url.endsWith('/v3.1/scans/delete')).map(c => JSON.parse(c.body))).toEqual([{ scans: [{ id: doc.job.externalRef }], purge: true }]);
+  });
+  test('a submit refused outright (nothing was created there): no delete is asked for', async () => {
+    const s = await scene();
+    const fetch = F.fakeFetch([
+      { match: url => url.endsWith('/v3/account/login/api'), reply: { body: { access_token: 't', '.expires': new Date(Date.now() + 48 * 3600e3).toISOString() } } },
+      { match: url => url.includes('/scans/submit/file/'), reply: { status: 400, body: { error: { id: 'missing_parameter', code: 1 } } } }]);
+    const ctx = ctxFor(CL_ENV, fetch);
+    await ask(s, ctx);
+    await check.runQueued(ctx);
+    expect((await full(s.mine._id)).external).toMatchObject({ state: 'failed', reason: 'missing_parameter' });
+    expect(fetch.calls.filter(c => c.url.endsWith('/v3.1/scans/delete'))).toHaveLength(0);
+  });
+  test('the teacher sees partial_results as it is', () => {
+    expect(require('../src/services/similarity/views').genericReason('partial_results')).toBe('partial_results');
   });
   const WELL = 'rb0123456789abcdef01234567';
   const signed = { developerPayload: copyleaks.payloadFor(WELL, CL_ENV) };
@@ -568,12 +618,15 @@ describe('the job: an asynchronous provider', () => {
     await check.sweep(ctx);
     expect(fetch.calls.filter(c => c.url.endsWith('/webhooks/resend'))).toHaveLength(1);
     expect((await full(s.mine._id)).status).toBe('submitted');
+    expect(fetch.calls.filter(c => c.url.endsWith('/v3.1/scans/delete'))).toHaveLength(0);
     clock = new Date(clock.getTime() + 61 * 60e3);
     await check.sweep(ctx);
     const doc = await full(s.mine._id);
     expect(doc).toMatchObject({ status: 'expired', external: { state: 'expired' } });
     expect(doc.inQueue).toBeUndefined();
     expect(doc.sources.map(x => x.kind)).toEqual(['internal']);
+    // expired: the scan is deleted at Copyleaks too
+    expect(fetch.calls.filter(c => c.url.endsWith('/v3.1/scans/delete')).map(c => JSON.parse(c.body))).toEqual([{ scans: [{ id: doc.job.externalRef }], purge: true }]);
   });
   test('an asynchronous provider without webhooks is completed by polling (the async stub)', async () => {
     const s = await scene();

@@ -295,17 +295,22 @@ describe('Copyleaks adapter (documented contract; not verified against the live 
     expect(await copyleaks.onStatus('completed', F.copyleaksCompleted(SCAN), first.pending, SCAN, ctx)).toEqual({ state: 'ignored' });
     expect(fetch.calls.filter(c => c.url.includes('/v3/downloads/'))).toHaveLength(1);
   });
-  test('completed with no results: done at once, no export', async () => {
+  const deleteRoute = { match: url => url === 'https://api.copyleaks.com/v3.1/scans/delete', reply: { status: 202, body: {} } };
+  const deletesOf = fetch => fetch.calls.filter(c => c.url.endsWith('/v3.1/scans/delete')).map(c => JSON.parse(c.body));
+  test('completed with no results: done at once, no export, and the scan is deleted', async () => {
     const empty = F.copyleaksCompleted(SCAN);
     empty.results.internet = []; empty.results.database = []; empty.results.repositories = [];
-    const fetch = F.fakeFetch([login]);
+    const fetch = F.fakeFetch([login, deleteRoute]);
     const next = await copyleaks.onStatus('completed', empty, { stage: 'scanning' }, SCAN, { env: CL_ENV, settings: settings(CL_ENV), fetch });
-    expect(next).toEqual({ state: 'completed', result: { units: 1, costUsd: 0.05, queryWords: 60, resultCount: 0, sources: [], foreignText: null } });
+    expect(next).toEqual({ state: 'completed', result: { units: 1, costUsd: 0.05, queryWords: 60, resultCount: 0, sources: [], foreignText: null, partial: false } });
     expect(fetch.calls.filter(c => c.url.includes('/downloads/'))).toEqual([]);
+    expect(deletesOf(fetch)).toEqual([{ scans: [{ id: SCAN }], purge: true }]);
   });
-  test('an error event fails the job without a charge; other events are ignored', async () => {
-    const ctx = { env: CL_ENV, settings: settings(CL_ENV), fetch: F.fakeFetch([]) };
+  test('an error event fails the job without a charge and deletes the scan; other events are ignored', async () => {
+    const fetch = F.fakeFetch([login, deleteRoute]);
+    const ctx = { env: CL_ENV, settings: settings(CL_ENV), fetch };
     expect(await copyleaks.onStatus('error', F.copyleaksError(), { stage: 'scanning' }, SCAN, ctx)).toEqual({ state: 'failed', errorId: 'insufficient_credits', charged: false });
+    expect(deletesOf(fetch)).toEqual([{ scans: [{ id: SCAN }], purge: true }]);
     expect(await copyleaks.onStatus('creditschecked', {}, { stage: 'scanning' }, SCAN, ctx)).toEqual({ state: 'ignored' });
     expect(await copyleaks.onStatus('indexed', {}, { stage: 'scanning' }, SCAN, ctx)).toEqual({ state: 'ignored' });
   });
@@ -320,7 +325,7 @@ describe('Copyleaks adapter (documented contract; not verified against the live 
     expect(JSON.stringify(pending)).not.toMatch(/never store/);
     expect(pending.results).toEqual({ 'r-web-1': [{ start: 0, length: 20 }, { start: 40, length: 15 }] });
     const done = await copyleaks.onExportCompleted(F.copyleaksExportCompleted(true), pending, SCAN, ctx);
-    expect(done).toEqual({ state: 'completed', result: { units: 1, costUsd: 0.05, queryWords: 60, resultCount: 3, foreignText: 'the crawled text', sources: [
+    expect(done).toEqual({ state: 'completed', result: { units: 1, costUsd: 0.05, queryWords: 60, resultCount: 3, foreignText: 'the crawled text', partial: true, sources: [
       { kind: 'web', title: 'Example web page', url: 'https://example.test/web-1', viewUrl: null, compared: true, matchedWords: 12, fragments: null,
         passages: [{ start: 0, length: 20 }, { start: 40, length: 15 }] },
       { kind: 'repository', title: 'Journal article', url: null, viewUrl: null, compared: false, matchedWords: 10, fragments: null, passages: null },
@@ -329,12 +334,55 @@ describe('Copyleaks adapter (documented contract; not verified against the live 
     expect(del.method).toBe('PATCH');
     expect(JSON.parse(del.body)).toEqual({ scans: [{ id: SCAN }], purge: true });
   });
-  test('an export with a failed upload, or without the crawled text, fails (the scan may have been charged)', async () => {
-    const ctx = { env: CL_ENV, settings: settings(CL_ENV), fetch: F.fakeFetch([login, { match: () => true, reply: { status: 202, body: {} } }]) };
-    const pending = { stage: 'exporting', exportId: 'x1', summary: { totalWords: 60, credits: 1, results: [] }, results: {}, crawledText: 'text' };
-    expect(await copyleaks.onExportCompleted(F.copyleaksExportCompleted(false), pending, SCAN, ctx)).toEqual({ state: 'failed', errorId: 'export_failed', charged: true });
-    expect(await copyleaks.onExportCompleted(F.copyleaksExportCompleted(true), { ...pending, crawledText: undefined }, SCAN, ctx))
-      .toEqual({ state: 'failed', errorId: 'export_incomplete', charged: true });
+  describe('a partial export: the report completes with what arrived; the rest is found but not compared; the scan is deleted', () => {
+    const summary = { totalWords: 60, credits: 1, results: [
+      { id: 'r-web-1', kind: 'web', title: 'Page one', url: 'https://example.test/one', matchedWords: 12 },
+      { id: 'r-web-2', kind: 'web', title: 'Page two', url: 'https://example.test/two', matchedWords: 9 }] };
+    const pending = { stage: 'exporting', exportId: 'x1', summary, results: { 'r-web-1': [{ start: 0, length: 20 }] }, crawledText: 'the crawled text' };
+    const compared = done => done.result.sources.map(src => [src.url, src.compared, src.passages]);
+    const run = async (body, pend) => {
+      const fetch = F.fakeFetch([login, deleteRoute]);
+      const done = await copyleaks.onExportCompleted(body, pend, SCAN, { env: CL_ENV, settings: settings(CL_ENV), fetch });
+      expect(deletesOf(fetch)).toEqual([{ scans: [{ id: SCAN }], purge: true }]);
+      return done;
+    };
+    test('one upload failed: the uploaded result is compared, the other is not; partial', async () => {
+      const body = { completed: true, tasks: [{ endpoint: 'a', httpStatusCode: 200, isHealthy: true }, { endpoint: 'b', httpStatusCode: 500, isHealthy: false }] };
+      const done = await run(body, { ...pending, results: { ...pending.results, 'r-web-2': [] } });
+      expect(done.state).toBe('completed');
+      expect(done.result.partial).toBe(true);
+      expect(compared(done)).toEqual([['https://example.test/one', true, [{ start: 0, length: 20 }]], ['https://example.test/two', false, null]]);
+      expect(done.result.sources[1].matchedWords).toBe(9);
+    });
+    test('the export not completed on the Copyleaks side: the same', async () => {
+      const done = await run({ completed: false, tasks: [] }, { ...pending, results: { ...pending.results, 'r-web-2': [] } });
+      expect(done).toMatchObject({ state: 'completed', result: { partial: true } });
+      expect(compared(done)[0][1]).toBe(true);
+    });
+    test('healthy, but a result never arrived: partial', async () => {
+      const done = await run(F.copyleaksExportCompleted(true), pending);
+      expect(done.result.partial).toBe(true);
+      expect(compared(done).map(c => c[1])).toEqual([true, false]);
+    });
+    test('without the crawled text no position can be placed: every source is found but not compared; partial', async () => {
+      const done = await run(F.copyleaksExportCompleted(true), { ...pending, results: { ...pending.results, 'r-web-2': [] }, crawledText: undefined });
+      expect(done.result).toMatchObject({ partial: true, foreignText: null });
+      expect(compared(done)).toEqual([['https://example.test/one', false, null], ['https://example.test/two', false, null]]);
+    });
+    test('everything arrived: not partial', async () => {
+      const done = await run(F.copyleaksExportCompleted(true), { ...pending, results: { ...pending.results, 'r-web-2': [] } });
+      expect(done.result.partial).toBe(false);
+    });
+    test('the delete failing never changes the outcome', async () => {
+      const fetch = F.fakeFetch([login, { ...deleteRoute, reply: { status: 500, body: {} } }]);
+      const done = await copyleaks.onExportCompleted(F.copyleaksExportCompleted(true), pending, SCAN, { env: CL_ENV, settings: settings(CL_ENV), fetch });
+      expect(done.state).toBe('completed');
+    });
+  });
+  test('remove deletes the scan (purge) and never throws', async () => {
+    const fetch = F.fakeFetch([login, { ...deleteRoute, reply: { status: 404, body: {} } }]);
+    await expect(copyleaks.remove(SCAN, { env: CL_ENV, settings: settings(CL_ENV), fetch })).resolves.toBeUndefined();
+    expect(deletesOf(fetch)).toEqual([{ scans: [{ id: SCAN }], purge: true }]);
   });
   test('resend asks Copyleaks to send the status webhook again', async () => {
     const fetch = F.fakeFetch([login, { match: url => url.endsWith('/webhooks/resend'), reply: { status: 202, body: {} } }]);

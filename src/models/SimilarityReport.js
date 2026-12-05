@@ -110,6 +110,7 @@ const reportSchema = new Schema({
       resultCount: Number,
       queryWords: Number,
       errorId: { type: String, maxlength: 64 },
+      partial: Boolean,                                // some provider results never arrived (shown as found but not compared)
       at: Date,
       // How the provider's matches were placed on the essay (provider.js resolveSources): counts only, for scripts/similarityReportDiagnose.js.
       locate: {

@@ -142,22 +142,35 @@ function summaryOf(body) {
     credits: Math.max(0, Math.round(Number(body?.scannedDocument?.credits) || 0)), results: results.slice(0, MAX_EXPORT_RESULTS) };
 }
 
-const resultOf = (summary, results, foreignText, settings) => ({
+// partial: some of what was asked for never arrived; those sources stay "found but not compared" (no highlight, no percentage). Without the
+// crawled text no position can be placed, so no source is compared.
+const resultOf = (summary, results, foreignText, settings, partial = false) => ({
   units: summary.credits, costUsd: Math.round(summary.credits * (settings.copyleaksUsdPerCredit || 0) * 10000) / 10000, queryWords: summary.totalWords,
-  resultCount: summary.results.length, foreignText,
+  resultCount: summary.results.length, foreignText, partial,
   sources: summary.results.map(r => {
-    const passages = results?.[r.id]?.length ? results[r.id] : null;
+    const passages = typeof foreignText === 'string' && results?.[r.id]?.length ? results[r.id] : null;
     return { kind: r.kind, title: r.title, url: r.url, viewUrl: null, compared: Boolean(passages), matchedWords: r.matchedWords, fragments: null, passages };
   })
 });
 
+/** Deletes the scan at Copyleaks (purge) at every end of a check: completed, failed or expired. Never throws (the scan expires anyway). */
+async function remove(scanId, rawCtx) {
+  await api(withCtx(rawCtx), 'PATCH', '/v3.1/scans/delete', { scans: [{ id: scanId }], purge: true }).catch(() => {});
+}
+
 /** A status event. completed -> asks for the export (or completes when nothing matched); error -> failed, nothing charged. */
 async function onStatus(status, body, pending, scanId, rawCtx) {
   const ctx = withCtx(rawCtx);
-  if (status === 'error') return { state: 'failed', errorId: typeof body?.error?.id === 'string' ? body.error.id.slice(0, 64) : 'provider_error', charged: false };
+  if (status === 'error') {
+    await remove(scanId, ctx);
+    return { state: 'failed', errorId: typeof body?.error?.id === 'string' ? body.error.id.slice(0, 64) : 'provider_error', charged: false };
+  }
   if (status !== 'completed' || pending?.stage !== 'scanning') return { state: 'ignored' };
   const summary = summaryOf(body);
-  if (!summary.results.length) return { state: 'completed', result: resultOf(summary, {}, null, ctx.settings) };
+  if (!summary.results.length) {
+    await remove(scanId, ctx);
+    return { state: 'completed', result: resultOf(summary, {}, null, ctx.settings) };
+  }
   const config = webhookConfig(ctx.env);
   const exportId = `x${crypto.randomBytes(12).toString('hex')}`;
   const base = `${config.baseUrl}/api/similarity/webhooks/copyleaks/export/${scanId}`;
@@ -190,11 +203,13 @@ function onExportUpload(kind, resultId, body, pending) {
 async function onExportCompleted(body, pending, scanId, rawCtx) {
   const ctx = withCtx(rawCtx);
   if (pending?.stage !== 'exporting') return { state: 'ignored' };
+  // completed with whatever arrived (the scan is paid for): an unhealthy upload, an export Copyleaks did not complete, a result or the crawled
+  // text missing -> partial, and the sources without positions are "found but not compared"
   const healthy = body?.completed === true && (Array.isArray(body.tasks) ? body.tasks : []).every(t => t?.isHealthy === true);
-  if (!healthy) return { state: 'failed', errorId: 'export_failed', charged: true };
-  if (typeof pending.crawledText !== 'string') return { state: 'failed', errorId: 'export_incomplete', charged: true };
-  const result = resultOf(pending.summary, pending.results, pending.crawledText, ctx.settings);
-  await api(ctx, 'PATCH', '/v3.1/scans/delete', { scans: [{ id: scanId }], purge: true }).catch(() => {});
+  const crawled = typeof pending.crawledText === 'string' ? pending.crawledText : null;
+  const missing = pending.summary.results.some(r => !Array.isArray(pending.results?.[r.id]));
+  const result = resultOf(pending.summary, pending.results, crawled, ctx.settings, !healthy || crawled === null || missing);
+  await remove(scanId, ctx);
   return { state: 'completed', result };
 }
 
@@ -202,5 +217,5 @@ async function resend(scanId, rawCtx) {
   await api(withCtx(rawCtx), 'POST', `/v3/scans/${scanId}/webhooks/resend`);
 }
 
-module.exports = { name, modeFor, isConfigured, estimate, failureKind, submit, onStatus, onExportUpload, onExportCompleted, resend, verifyWebhook, payloadFor,
+module.exports = { name, modeFor, isConfigured, estimate, failureKind, submit, onStatus, onExportUpload, onExportCompleted, resend, remove, verifyWebhook, payloadFor,
   SECRET_HEADER, _resetTokenCache };
