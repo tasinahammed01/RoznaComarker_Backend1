@@ -53,6 +53,19 @@ async function checksLeftToday(teacherId, ctx) {
 }
 
 /**
+ * May a new check of this essay reuse the internet result its own report already holds (no new scan, no credit)? Only this submission's
+ * report (it is looked up by this submission's id: never another submission's, student's, assignment's or teacher's), only when its last
+ * internet check completed in full (not partial), by the provider in use now and not on its test mode, and the essay's text is unchanged
+ * since (same hash). The run checks the hash again.
+ */
+function reusableExternal(existing, essay, env) {
+  return Boolean(existing && String(existing.submissionId) === String(essay.submission._id) && existing.status === 'completed'
+    && existing.external?.state === 'completed' && existing.external?.reason !== 'partial_results'
+    && existing.providerAudit?.provider === providerName(env) && existing.providerAudit?.testMode !== true
+    && existing.text?.sha256 && existing.text.sha256 === sha256(essay.text));
+}
+
+/**
  * The owning teacher asks for a check. { ok: true, report } or { ok: false, code: not_found | not_eligible (reason) | in_progress |
  * submission_cap | daily_cap }. The same requestId again returns the same check.
  */
@@ -65,7 +78,7 @@ async function requestCheck({ userId, submissionId, requestId, confirmPermission
   if (!essay.tokens.length) return fail('not_eligible', { reason: 'no_text' });
   if (!essay.eligible) return fail('not_eligible', { reason: 'transcript_not_confirmed' });
   if (essay.tokens.length > settings.maxWords) return fail('not_eligible', { reason: 'too_long' });
-  const existing = await SimilarityReport.findOne({ submissionId: essay.submission._id }).lean();
+  const existing = await SimilarityReport.findOne({ submissionId: essay.submission._id }).select('+providerAudit').lean();
   if (existing && existing.lastRequestId === requestId) return { ok: true, report: existing };
   if (existing && ACTIVE.includes(existing.status)) return fail('in_progress', { report: existing });
   if ((existing?.checks?.length || 0) >= settings.checksPerSubmission) return fail('submission_cap');
@@ -73,6 +86,7 @@ async function requestCheck({ userId, submissionId, requestId, confirmPermission
   if (!await usage.reserveCheck(userId, settings.dailyChecksPerTeacher, at)) return fail('daily_cap');
   const permission = await externalPermission(essay.submission._id, confirmPermission);
   const permitted = permission !== 'none';
+  const reuseExternal = permitted && reusableExternal(existing, essay, env);
   try {
     const report = await SimilarityReport.findOneAndUpdate(
       { submissionId: essay.submission._id, status: { $nin: ACTIVE }, 'checks.requestId': { $ne: requestId } },
@@ -80,7 +94,7 @@ async function requestCheck({ userId, submissionId, requestId, confirmPermission
         inQueue: true, nextAttemptAt: at, lastRequestId: requestId, external: { state: permitted ? 'pending' : 'not_permitted' }, errorCode: null,
         'job.attempts': 0, 'job.charged': false, 'job.spendUsd': 0, 'job.spendDay': null, 'job.creditUnits': 0, 'job.creditMonth': null, 'job.creditProvider': null,
         'job.submittedAt': null, 'job.deadlineAt': null, 'job.resentAt': null,
-        'job.retried': false },
+        'job.retried': false, 'job.reuseExternal': reuseExternal },
       $unset: { 'job.externalRef': 1, providerPending: 1 }, $inc: { revision: 1 },
       $push: { checks: { at, by: userId, requestId, textSha256: sha256(essay.text), day: usage.dayOf(at), permitted, permission,
         ...(permission === 'teacher_confirmed' ? { permissionConfirmedBy: userId, permissionConfirmedAt: at } : {}) } } },
@@ -114,7 +128,7 @@ async function retryCheck({ userId, submissionId, requestId }, ctx) {
       'job.retried': { $ne: true } },
     { $set: { status: 'queued', inQueue: true, nextAttemptAt: at, lastRequestId: requestId, errorCode: null, 'job.attempts': 0, 'job.charged': false,
       'job.spendUsd': 0, 'job.spendDay': null, 'job.creditUnits': 0, 'job.creditMonth': null, 'job.creditProvider': null, 'job.deadlineAt': null,
-      'job.resentAt': null, 'job.retried': true },
+      'job.resentAt': null, 'job.retried': true, 'job.reuseExternal': false },
     $unset: { 'job.externalRef': 1, providerPending: 1 }, $inc: { revision: 1 } },
     { returnDocument: 'after', lean: true });
   if (!report) return fail('not_retryable');
@@ -209,6 +223,10 @@ async function runClaimed(report, ctx) {
   const done = (externalSources, external, audit) => finish(mine, { sources: numberSources(report.sources, externalSources, internalSources), external, essay,
     settings, audit }, ctx);
   if (report.external?.state !== 'pending') return done([], report.external || { state: 'skipped' });
+  // the essay is unchanged since its own last full internet check: that result again (the audit stays the one of that scan)
+  if (report.job.reuseExternal === true && report.text?.sha256 === sha256(essay.text)) {
+    return done((report.sources || []).filter(s => s.kind !== 'internal'), { state: 'completed', reason: 'reused_unchanged_text' });
+  }
   const provider = getProvider(env);
   if (!provider || !provider.isConfigured(env, settings)) return done([], { state: 'not_configured' });
   const paused = await usage.providerPause(provider.name, now(ctx));

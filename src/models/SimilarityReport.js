@@ -100,7 +100,8 @@ const reportSchema = new Schema({
     creditUnits: { type: Number, min: 0 },             // provider credits reserved by this check (settled to the real count)
     creditMonth: { type: String, maxlength: 7 },       // the UTC month they were counted in (YYYY-MM)
     creditProvider: { type: String, maxlength: 32 },
-    retried: { type: Boolean, default: false }         // the one retry of this check was used
+    retried: { type: Boolean, default: false },        // the one retry of this check was used
+    reuseExternal: Boolean                             // this check reuses the report's own internet result (unchanged essay)
   },
   // Teacher-only audit (never in a student or guest response): provider, scan id, units, estimated cost, counts. No raw payload.
   providerAudit: {

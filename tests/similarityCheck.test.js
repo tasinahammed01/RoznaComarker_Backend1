@@ -708,6 +708,147 @@ describe('the job: an asynchronous provider', () => {
       expect(genericReason('monthly_credits_reached')).toBe('monthly_credits_reached');
     });
   });
+  describe('an unchanged essay checked again: its own stored internet result is reused, never another submission\'s', () => {
+    const submitsOf = fetch => fetch.calls.filter(c => c.url.includes('/scans/submit/file/')).length;
+    const askFor = (s, sub, ctx, userId = s.teacherId) => check.requestCheck({ userId, submissionId: sub._id, requestId: `r-${sub._id}-${Math.random()}` }, ctx);
+    const changeText = (id, text) => Submission.updateOne({ _id: id }, { $set: { 'ocrPages.0.text': text, 'ocrPages.0.words': text.split(' ').map((w, i) => ({ id: `w${i}`, text: w, page: 1 })) } });
+    const webOf = doc => doc.sources.filter(x => x.kind !== 'internal');
+    /** Runs a queued Copyleaks check of sub to completion through its webhooks: one web source on its first 12 words. */
+    async function completeScan(sub, ctx, { partial = false } = {}) {
+      await check.runQueued(ctx);
+      const scan = (await full(sub._id)).job.externalRef;
+      const text = (await internal.loadEssay(sub._id)).text;
+      const first = text.split(' ').slice(0, 12).join(' ');
+      await check.onCopyleaksStatus('completed', scan, headers, { ...F.copyleaksCompleted(scan), developerPayload: copyleaks.payloadFor(scan, CL_ENV) }, ctx);
+      await check.onCopyleaksExport('results', scan, 'r-web-1', headers, F.copyleaksResult({ starts: [0], lengths: [first.length] }), ctx);
+      if (!partial) for (const id of ['r-repo-1', 'r-db-1']) await check.onCopyleaksExport('results', scan, id, headers, F.copyleaksResult({ starts: [], lengths: [] }), ctx);
+      await check.onCopyleaksExport('crawled', scan, null, headers, F.copyleaksCrawled(text), ctx);
+      await check.onCopyleaksExport('completed', scan, null, headers, F.copyleaksExportCompleted(true), ctx);
+      return full(sub._id);
+    }
+    test('same submission, same text: no new scan, no credit, the stored internet sources (and exclusions) kept; reason reused_unchanged_text', async () => {
+      const s = await scene();
+      const fetch = clFetch();
+      const ctx = ctxFor(CL_ENV, fetch);
+      await ask(s, ctx);
+      const first = await completeScan(s.mine, ctx);
+      expect(first.external).toEqual({ state: 'completed' });
+      expect(webOf(first).map(x => [x.url, x.spans.map(sp => [sp.wordStart, sp.wordEnd])])).toEqual([['https://example.test/web-1', [[0, 12]]], [undefined, []], [undefined, []]]);
+      await SimilarityReport.updateOne({ submissionId: s.mine._id }, { $set: { 'sources.0.excluded': true } });
+      const credits = (await SimilarityUsage.findOne({ scope: 'credits:copyleaks' }).lean()).credits;
+      await ask(s, ctx);
+      await check.runQueued(ctx);
+      const again = await full(s.mine._id);
+      expect(submitsOf(fetch)).toBe(1);
+      expect(again).toMatchObject({ status: 'completed', external: { state: 'completed', reason: 'reused_unchanged_text' } });
+      expect(webOf(again).map(x => [x.url, x.excluded, x.spans.map(sp => [sp.wordStart, sp.wordEnd])])).toEqual(webOf(first).map((x, i) => [x.url, i === 0, x.spans.map(sp => [sp.wordStart, sp.wordEnd])]));
+      expect(again.providerAudit).toMatchObject({ provider: 'copyleaks', externalRef: first.providerAudit.externalRef });
+      expect((await SimilarityUsage.findOne({ scope: 'credits:copyleaks' }).lean()).credits).toBe(credits);
+      expect(again.checks).toHaveLength(2);
+    });
+    test('two different submissions with identical text (another student, the same assignment): never shared; the second gets its own scan', async () => {
+      const s = await scene();
+      const fetch = clFetch();
+      const ctx = ctxFor(CL_ENV, fetch);
+      const text = (await internal.loadEssay(s.mine._id)).text;
+      await ask(s, ctx);
+      await completeScan(s.mine, ctx);
+      const st = await student(s.a.klass, 'twin');
+      const twin = await essay({ ...s.a, studentUser: st.user, text, extra: { similarityNotice: { version: NOTICE_VERSION, acceptedAt: clock } } });
+      expect((await internal.loadEssay(twin._id)).text).toBe(text);
+      await askFor(s, twin, ctx);
+      await check.runQueued(ctx);
+      const doc = await full(twin._id);
+      expect(submitsOf(fetch)).toBe(2);
+      expect(doc).toMatchObject({ status: 'submitted', external: { state: 'submitted' } });
+      expect(webOf(doc)).toEqual([]);
+      expect(doc.job.reuseExternal).not.toBe(true);
+      expect(doc.job.externalRef).not.toBe((await full(s.mine._id)).job.externalRef);
+    });
+    test('identical text in another teacher\'s class: never shared either', async () => {
+      const s = await scene();
+      const fetch = clFetch();
+      const ctx = ctxFor(CL_ENV, fetch);
+      const text = (await internal.loadEssay(s.mine._id)).text;
+      await ask(s, ctx);
+      await completeScan(s.mine, ctx);
+      const st = await student(s.b.klass, 'twin2');
+      const twin = await essay({ ...s.b, studentUser: st.user, text, extra: { similarityNotice: { version: NOTICE_VERSION, acceptedAt: clock } } });
+      await askFor(s, twin, ctx, s.b.teacher.user._id);
+      await check.runQueued(ctx);
+      const doc = await full(twin._id);
+      expect(submitsOf(fetch)).toBe(2);
+      expect(doc.external.state).toBe('submitted');
+      expect(webOf(doc)).toEqual([]);
+    });
+    test('the text changed since the last internet check: a new scan', async () => {
+      const s = await scene();
+      const fetch = clFetch();
+      const ctx = ctxFor(CL_ENV, fetch);
+      await ask(s, ctx);
+      await completeScan(s.mine, ctx);
+      await changeText(s.mine._id, words('changed', 70));
+      await ask(s, ctx);
+      expect((await full(s.mine._id)).job.reuseExternal).toBe(false);
+      await check.runQueued(ctx);
+      expect(submitsOf(fetch)).toBe(2);
+      expect((await full(s.mine._id)).external.state).toBe('submitted');
+    });
+    test('the last internet check was partial, failed, or by another provider: a new scan', async () => {
+      const s = await scene();
+      const fetch = clFetch();
+      const ctx = ctxFor(CL_ENV, fetch);
+      await ask(s, ctx);
+      expect((await completeScan(s.mine, ctx, { partial: true })).external.reason).toBe('partial_results');
+      await ask(s, ctx);
+      await check.runQueued(ctx);
+      expect(submitsOf(fetch)).toBe(2);
+      const scan = (await full(s.mine._id)).job.externalRef;
+      await check.onCopyleaksStatus('error', scan, headers, { ...F.copyleaksError('internal_server_error', 16), developerPayload: copyleaks.payloadFor(scan, CL_ENV) }, ctx);
+      expect((await full(s.mine._id)).external.state).toBe('failed');
+      await ask(s, ctx);
+      await check.runQueued(ctx);
+      expect(submitsOf(fetch)).toBe(3);
+    });
+    test('a result from another provider (e.g. Copyscape before the switch) is never reused', async () => {
+      const s = await scene();
+      const cs = ctxFor(CS_ENV, F.fakeFetch([{ match: () => true, reply: { body: F.copyscapeSearch(words('a', 12)) } }]));
+      await ask(s, cs);
+      await check.runQueued(cs);
+      expect((await full(s.mine._id)).external).toEqual({ state: 'completed' });
+      const fetch = clFetch();
+      const ctx = ctxFor(CL_ENV, fetch);
+      await ask(s, ctx);
+      await check.runQueued(ctx);
+      expect(submitsOf(fetch)).toBe(1);
+      expect((await full(s.mine._id)).external.state).toBe('submitted');
+    });
+    test('a result from the provider test mode (sandbox mock data) is never reused', async () => {
+      const s = await scene();
+      const sandbox = { ...CL_ENV, COPYLEAKS_SANDBOX: 'true', NODE_ENV: 'test' };   // changed on purpose: the sandbox needs NODE_ENV test
+      const ctx = ctxFor(sandbox, clFetch());
+      await ask(s, ctx);
+      expect((await completeScan(s.mine, ctx)).providerAudit.testMode).toBe(true);
+      const fetch = clFetch();
+      await ask(s, ctxFor(sandbox, fetch));
+      await check.runQueued(ctxFor(sandbox, fetch));
+      expect(submitsOf(fetch)).toBe(1);
+    });
+    test('the essay changed between the request and the run: no reuse', async () => {
+      const s = await scene();
+      const fetch = clFetch();
+      const ctx = ctxFor(CL_ENV, fetch);
+      await ask(s, ctx);
+      await completeScan(s.mine, ctx);
+      await ask(s, ctx);
+      await changeText(s.mine._id, words('late', 70));
+      await check.runQueued(ctx);
+      expect(submitsOf(fetch)).toBe(2);
+    });
+    test('the teacher sees reused_unchanged_text as it is', () => {
+      expect(require('../src/services/similarity/views').genericReason('reused_unchanged_text')).toBe('reused_unchanged_text');
+    });
+  });
   test('the audit says when a check ran on the provider test mode (Copyleaks sandbox, allowed only in development or test)', async () => {
     const s = await scene();
     const fetch = clFetch();
