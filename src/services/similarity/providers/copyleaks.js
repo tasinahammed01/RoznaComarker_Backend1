@@ -79,12 +79,14 @@ async function token({ env, settings, fetch }) {
   return tokenCache.value;
 }
 
-async function api(ctx, method, path, body) {
+/** allow: statuses that are an answer, not an error (409 on submit: this scan id was already accepted). */
+async function api(ctx, method, path, body, { allow = [] } = {}) {
   const bearer = await token(ctx);
   const response = await call(ctx.fetch, `${API_URL}${path}`, { method, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${bearer}` },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }) }, ctx.settings);
   if (response.status === 401) { _resetTokenCache(); throw new ProviderError('auth', { retryable: true }); }
   if (response.status === 429) throw new ProviderError('rate_limited', { retryable: true });
+  if (allow.includes(response.status)) return response;
   if (!response.ok) {
     const id = await errorIdOf(response);
     throw new ProviderError(id || `http_${response.status}`, { retryable: response.status >= 500 });
@@ -115,7 +117,7 @@ async function submit({ text, words, scanId }, rawCtx) {
       exclude: { quotes: Boolean(ctx.settings.excludeQuotes) },
       filters: { minCopiedWords: ctx.settings.minMatchWords }
     }
-  });
+  }, { allow: [409] });   // the same scan id again (a retry after a timeout): Copyleaks already has it, no second scan
   return { state: 'submitted', externalRef: scanId, pending: { stage: 'scanning' } };
 }
 

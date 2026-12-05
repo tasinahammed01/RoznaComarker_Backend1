@@ -143,7 +143,7 @@ async function claimNext(ctx) {
   return SimilarityReport.findOneAndUpdate(
     { inQueue: true, $or: [{ status: 'queued', nextAttemptAt: { $lte: at } }, { status: 'running', 'job.leaseUntil': { $lt: at } }] },
     { $set: { status: 'running', 'job.leaseUntil': new Date(at.getTime() + LEASE_MS), 'job.attemptKey': crypto.randomUUID() }, $inc: { 'job.attempts': 1 } },
-    { sort: { nextAttemptAt: 1 }, returnDocument: 'after', lean: true }).select('+job.attemptKey');
+    { sort: { nextAttemptAt: 1 }, returnDocument: 'after', lean: true }).select('+job.attemptKey +job.externalRef');
 }
 
 const textOf = essay => ({ sha256: sha256(essay.text), chars: essay.text.length, words: essay.tokens.length, origin: essay.origin });
@@ -196,7 +196,10 @@ async function runClaimed(report, ctx) {
     await SimilarityReport.updateOne(mine, { $set: { 'job.spendUsd': spendUsd, 'job.spendDay': spendDay } });
   }
   const testMode = testModeOn(provider.name, env);
-  const scanId = `rb${crypto.randomBytes(12).toString('hex')}`;
+  // One scan id per check, kept across retries: a submit that timed out may have been accepted (and charged), so a retry sends the same
+  // id and the provider does not start a second scan. A new check or the teacher's retry starts without one.
+  const scanId = report.job.externalRef || `rb${crypto.randomBytes(12).toString('hex')}`;
+  if (!report.job.externalRef) await SimilarityReport.updateOne(mine, { $set: { 'job.externalRef': scanId } });
   let out;
   try {
     out = await provider.submit({ text: essay.text, words: essay.tokens.length, scanId }, { env, settings, fetch: ctx.fetch });

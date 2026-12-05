@@ -247,6 +247,12 @@ describe('Copyleaks adapter (documented contract; not verified against the live 
     expect(e3).toMatchObject({ code: 'insufficient_credits', charged: false });
     expect(JSON.stringify([e1, e2, e3]) + e1.message + e3.message).not.toMatch(/00000000-0000|api@example/);
   });
+  test('409 on submit (this scan id was already submitted, e.g. a retry after a timeout): treated as submitted, no new scan', async () => {
+    const again = F.fakeFetch([login, { ...submitRoute, reply: { status: 409, body: { error: { id: 'conflict' } } } }]);
+    const out = await copyleaks.submit({ text: words('b', 20), words: 20, scanId: SCAN }, { env: CL_ENV, settings: settings(CL_ENV), fetch: again });
+    expect(out).toEqual({ state: 'submitted', externalRef: SCAN, pending: { stage: 'scanning' } });
+    expect(again.calls.filter(c => c.url.includes('/scans/submit/file/'))).toHaveLength(1);
+  });
   test('error 46 (the explicit "do not index" refused) keeps its own code: not retried, not charged', async () => {
     const refused = F.fakeFetch([login, { ...submitRoute, reply: { status: 400, body: { error: { type: 'invalid_request_error', id: 'no_repos_or_db_to_index', code: 46 } } } }]);
     const error = await copyleaks.submit({ text: words('b', 20), words: 20, scanId: SCAN }, { env: CL_ENV, settings: settings(CL_ENV), fetch: refused }).catch(e => e);

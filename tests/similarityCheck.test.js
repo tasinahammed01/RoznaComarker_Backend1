@@ -357,6 +357,47 @@ describe('the job: an asynchronous provider', () => {
     expect(doc).toMatchObject({ status: 'completed', external: { state: 'failed', reason: 'insufficient_credits' } });
     expect((await SimilarityUsage.findOne({ scope: 'global' }).lean()).spendUsd).toBe(0);
   });
+  test('a submit that timed out is retried with the SAME scan id (no second paid scan); 409 then means it was already accepted', async () => {
+    const s = await scene();
+    const abort = Object.assign(new Error('aborted'), { name: 'AbortError' });
+    const submits = [];
+    const fetch = F.fakeFetch([
+      { match: url => url.endsWith('/v3/account/login/api'), reply: { body: { access_token: 't', '.expires': new Date(Date.now() + 48 * 3600e3).toISOString() } } },
+      { match: url => url.includes('/scans/submit/file/'), reply: url => { submits.push(url); return submits.length === 1 ? abort : { status: 409, body: {} }; } },
+      { match: url => url.includes('/v3/downloads/'), reply: { status: 202, body: {} } }]);
+    const ctx = ctxFor(CL_ENV, fetch);
+    await ask(s, ctx);
+    await check.runQueued(ctx);
+    let doc = await full(s.mine._id);
+    expect(doc).toMatchObject({ status: 'queued', job: { attempts: 1, charged: true } });   // may have been charged: retried later
+    clock = new Date(clock.getTime() + 60 * 60e3);
+    await check.runQueued(ctx);
+    doc = await full(s.mine._id);
+    expect(submits).toHaveLength(2);
+    expect(submits[1]).toBe(submits[0]);
+    const scan = submits[0].split('/').pop();
+    expect(scan).toMatch(SCAN_RE);
+    expect(doc).toMatchObject({ status: 'submitted', external: { state: 'submitted' }, job: { externalRef: scan } });
+    // the scan's webhooks then complete the check as usual
+    const completed = { ...F.copyleaksCompleted(scan), developerPayload: copyleaks.payloadFor(scan, CL_ENV) };
+    expect(await check.onCopyleaksStatus('completed', scan, headers, completed, ctx)).toBe(200);
+    expect(fetch.calls.filter(c => c.url.includes(`/v3/downloads/${scan}/`))).toHaveLength(1);
+  });
+  test('a new check (not a retry of the same attempt) gets a new scan id', async () => {
+    const s = await scene();
+    const fetch = clFetch();
+    const ctx = ctxFor(CL_ENV, fetch);
+    await ask(s, ctx);
+    await check.runQueued(ctx);
+    const first = (await full(s.mine._id)).job.externalRef;
+    const scanFirst = { ...F.copyleaksError(), developerPayload: copyleaks.payloadFor(first, CL_ENV) };
+    await check.onCopyleaksStatus('error', first, headers, scanFirst, ctx);
+    expect((await check.retryCheck({ userId: s.teacherId, submissionId: s.mine._id, requestId: 'again' }, ctx)).ok).toBe(true);
+    await check.runQueued(ctx);
+    const second = (await full(s.mine._id)).job.externalRef;
+    expect(second).toMatch(SCAN_RE);
+    expect(second).not.toBe(first);
+  });
   test('the audit says when a check ran on the provider test mode (Copyleaks sandbox, allowed only in development or test)', async () => {
     const s = await scene();
     const fetch = clFetch();
