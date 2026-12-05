@@ -109,6 +109,25 @@ describe('the student', () => {
       expect({ state, shown: await shown() }).toEqual({ state, shown: true });
     }
   });
+  test('an internet provider is selected but not set up (not_configured): the percentage is internal only, so the student and the guest see nothing', async () => {
+    const s = await scene();
+    process.env.SIMILARITY_PROVIDER = 'copyleaks';                 // no Copyleaks settings in this test: the internet part cannot run
+    const view = await checked(s, s.mine);
+    const guestView = await checked(s, s.guest);
+    expect((await SimilarityReport.findOne({ submissionId: s.mine._id }).lean()).external.state).toBe('not_configured');
+    expect(view.overallPercent).toBeGreaterThan(0);               // the teacher still sees it
+    expect(guestView.overallPercent).toBeGreaterThan(0);
+    expect((await asStudent(s, s.mine)).body).toEqual({ success: true, data: { shown: false } });
+    expect((await asGuest(s.guest)).body).toEqual({ success: true, data: { shown: false } });
+    // the internet part was not asked for (not_permitted) is unchanged: shown
+    await SimilarityReport.updateOne({ submissionId: s.mine._id }, { $set: { 'external.state': 'not_permitted' } });
+    expect((await asStudent(s, s.mine)).body.data.shown).toBe(true);
+    // internal comparison only (provider none): not_configured is the normal state, shown as before
+    await SimilarityReport.updateOne({ submissionId: s.mine._id }, { $set: { 'external.state': 'not_configured' } });
+    process.env.SIMILARITY_PROVIDER = 'none';
+    expect((await asStudent(s, s.mine)).body).toEqual({ success: true, data: { shown: true, percent: view.overallPercent } });
+    expect((await asGuest(s.guest)).body.data).toEqual({ shown: true, percent: guestView.overallPercent });
+  });
   test('the essay changed after the check (outdated): nothing until the teacher checks again', async () => {
     const s = await scene();
     await checked(s, s.mine);
