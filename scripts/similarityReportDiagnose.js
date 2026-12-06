@@ -10,6 +10,9 @@
  * or any id other than the submission id given. How:
  *  - the database is asked only for metadata fields (findOne with an inclusion projection; no write of any kind);
  *  - the essay text is loaded (as the check loads it) only to count its words and compare its hash with the one stored at check time;
+ *  - `exclusions` works out NOW, as the check does, how many of the essay's words each exclusion covers (inside quotation marks, the
+ *    teacher's material, phrasing common to the task) and how many other essays the task has: counts only. It reads the other essays'
+ *    fingerprints (hashes only) and the reference files through their hash-only bridge (numbers only, never their text);
  *  - every value is checked again before printing: a code must look like a code, a number must be a bounded number, else null.
  * The percentages are computed exactly as the teacher page computes them (exclusions and the teacher's minimum words applied on read).
  * Errors print the error name only. The connection string is read from MONGO_URI (the environment, or backend/.env), never printed.
@@ -28,7 +31,8 @@ const SOURCE_ID = /^s\d{1,4}$/u;
 const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/u;
 const USAGE = 'Usage: node scripts/similarityReportDiagnose.js --submission <submissionId>   (the id is 24 hexadecimal characters)\n'
   + '       node scripts/similarityReportDiagnose.js --copyleaks-balance\n';
-const LOCATE_KEYS = Object.freeze(['returned', 'withText', 'fragments', 'runsLocated', 'runsBelowMin', 'wordsLocated', 'fuzzyWords', 'passagesKept', 'passagesDropped']);
+const LOCATE_KEYS = Object.freeze(['returned', 'withText', 'fragments', 'runsLocated', 'runsBelowMin', 'wordsLocated', 'fuzzyWords', 'passagesKept', 'passagesDropped',
+  'passagesDirect', 'passagesSearched', 'wordsMarked', 'wordsBlocked', 'blockedQuote', 'blockedBrief', 'blockedCommon']);
 const CRAWLED = Object.freeze(['missing', 'empty']);
 
 const code = value => (typeof value === 'string' && CODE.test(value) ? value : null);
@@ -104,11 +108,24 @@ function hintsOf({ externalState, externalReason, audit, stored, summary, essay 
   return hints;
 }
 
+/** The words each exclusion covers now (counts only), or 'not_available'. The quote setting is the one the check ran with. */
+async function exclusionsOf(live, blockedOf, env, report) {
+  if (!live || !blockedOf) return 'not_available';
+  try {
+    const { settings } = readSettings(env);
+    const quotes = flag(report.settings?.excludeQuotes);
+    const reasons = await blockedOf(live, { ...settings, ...(quotes === null ? {} : { excludeQuotes: quotes }) });
+    const words = mask => (Array.isArray(mask) ? count(mask.filter(Boolean).length) : null);
+    return { essayWords: count(live.tokens.length), quoteWords: words(reasons?.quote), briefWords: words(reasons?.brief), commonWords: words(reasons?.common),
+      anyWords: words(reasons?.mask), otherEssaysInAssignment: count(reasons?.otherEssays), commonApplies: flag(reasons?.commonApplied) };
+  } catch { return 'not_available'; }
+}
+
 /**
- * db: a connected MongoDB database (read only). opts: { env, loadEssay(submissionId) -> { text, tokens } | null }.
- * Returns the printable diagnostic object.
+ * db: a connected MongoDB database (read only). opts: { env, loadEssay(submissionId) -> { text, tokens } | null,
+ * blockedOf(essay, settings) -> blockedReasons (exclusions; absent: 'not_available') }. Returns the printable diagnostic object.
  */
-async function diagnose(db, submissionId, { env = process.env, loadEssay } = {}) {
+async function diagnose(db, submissionId, { env = process.env, loadEssay, blockedOf } = {}) {
   const { Types } = require('mongoose');
   const _id = new Types.ObjectId(submissionId);
   const submission = await db.collection('submissions').findOne({ _id }, { projection: { ...SUBMISSION_FIELDS } });
@@ -184,6 +201,7 @@ async function diagnose(db, submissionId, { env = process.env, loadEssay } = {})
     perSource,
     percent: { overall: computed.overallPercent, external: external.overallPercent, matchedWords: computed.matchedWords, totalWords: computed.totalWords },
     locate,
+    exclusions: await exclusionsOf(live, blockedOf, env, report),
     timing: { requestToProviderMs: between(requestedAt, time(rawAudit?.at)), requestToCompletedMs: between(requestedAt, time(report.completedAt)) },
     hints: hintsOf({ externalState, externalReason: code(report.external?.reason), audit, stored, summary, essay }) };
 }
@@ -198,6 +216,7 @@ async function defaultConnect() {
 }
 
 const defaultLoadEssay = submissionId => require('../src/services/similarity/internal.service').loadEssay(submissionId);
+const defaultBlockedOf = (essay, settings) => require('../src/services/similarity/internal.service').blockedReasons(essay, settings);
 
 /** --copyleaks-balance: the number only, or the error's code only. No database. */
 async function balance({ stdout, stderr, env, fetch }) {
@@ -225,7 +244,8 @@ async function main(argv, io = {}) {
   let connection;
   try {
     connection = await connect();
-    const result = await diagnose(connection.db, argv[1].toLowerCase(), { env: io.env || process.env, loadEssay: io.loadEssay || defaultLoadEssay });
+    const result = await diagnose(connection.db, argv[1].toLowerCase(), { env: io.env || process.env, loadEssay: io.loadEssay || defaultLoadEssay,
+      blockedOf: io.blockedOf || defaultBlockedOf });
     stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     return result.found ? 0 : 1;
   } catch (error) {

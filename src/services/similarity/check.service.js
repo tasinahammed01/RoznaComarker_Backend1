@@ -219,7 +219,8 @@ async function runClaimed(report, ctx) {
   }
   const { settings } = readSettings(env);
   await internal.indexSubmission(essay.submission._id);
-  const blocked = await internal.blockedMask(essay, settings);
+  const reasons = await internal.blockedReasons(essay, settings);
+  const blocked = reasons.mask;
   const internalSources = internalAsSources(await internal.compareInternal(essay, blocked, settings));
   const done = (externalSources, external, audit) => finish(mine, { sources: numberSources(report.sources, externalSources, internalSources), external, essay,
     settings, audit }, ctx);
@@ -286,7 +287,7 @@ async function runClaimed(report, ctx) {
   const result = out.result;
   if (Number.isFinite(result.costUsd) && result.costUsd !== spendUsd) await usage.adjustSpend(result.costUsd - spendUsd, spendDay);
   const locate = {};
-  const externalSources = resolveSources(result, { text: essay.text, tokens: essay.tokens, blocked, settings, stats: locate });
+  const externalSources = resolveSources(result, { text: essay.text, tokens: essay.tokens, blocked, reasons, settings, stats: locate });
   return done(externalSources, { state: 'completed' }, auditOf(provider, result, null, ctx, locate, testMode));
 }
 
@@ -330,14 +331,15 @@ async function applyOutcome(report, outcome, ctx) {
   const essay = await internal.loadEssay(report.submissionId);
   if (!essay) { await finish(filter, { sources: internalSources, external: { state: 'failed', reason: 'submission_unavailable' } }, ctx); return; }
   const { settings } = readSettings(env);
-  const blocked = await internal.blockedMask(essay, settings);
+  const reasons = await internal.blockedReasons(essay, settings);
+  const blocked = reasons.mask;
   const result = outcome.result;
   if (Number.isFinite(result.costUsd) && report.job.spendDay && result.costUsd !== report.job.spendUsd) {
     await usage.adjustSpend(result.costUsd - (report.job.spendUsd || 0), report.job.spendDay);
   }
   await settleCredits(filter, report.job, result.units);
   const locate = {};
-  const externalSources = resolveSources(result, { text: essay.text, tokens: essay.tokens, blocked, settings, stats: locate });
+  const externalSources = resolveSources(result, { text: essay.text, tokens: essay.tokens, blocked, reasons, settings, stats: locate });
   const provider = providerByName(audit.provider) || { name: audit.provider };
   await finish(filter, { sources: numberSources(report.sources, externalSources, internalSources),
     external: { state: 'completed', ...(result.partial ? { reason: 'partial_results' } : {}) },

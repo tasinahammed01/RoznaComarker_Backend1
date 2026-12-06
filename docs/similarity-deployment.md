@@ -180,7 +180,12 @@ set up, students and guests see no percentage (it would cover Rubrilo only); the
 
 `--copyleaks-balance` is limited by Copyleaks to 10 calls per 15 minutes. Diagnose lists the **names** of missing Copyleaks settings
 (`environment.missingSettings`), never their values. Its `locate.passagesKept` / `locate.passagesDropped` count the Copyleaks passages
-inside and outside the crawled text (checks run before these counters existed show `null`).
+inside and outside the crawled text (checks run before these counters existed show `null`). Then, by stage: `passagesDirect` /
+`passagesSearched` (the crawled text is ours, or the passages were searched for), `wordsMarked` (summed over sources), `wordsBlocked` and why
+(`blockedQuote`, `blockedBrief` = the teacher's instructions and reference files, `blockedCommon` = phrasing shared by the task's essays),
+then `runsBelowMin` / `runsLocated`. `exclusions` works the exclusions out now for the essay (counts only): `quoteWords`, `briefWords`,
+`commonWords`, `anyWords`, `otherEssaysInAssignment`, `commonApplies` (the task has 5 or more essays). Every marked word blocked
+(`wordsBlocked` = `wordsMarked`, no run) means the matches were excluded, not lost.
 
 **Temporary export shape log (`SIMILARITY_COPYLEAKS_SHAPE_LOG=true`, off by default; to be removed).** Each Copyleaks export upload and
 the export-completed webhook write one warning line, event `similarity.copyleaks.export_shape`: the shape of what arrived (every text as
