@@ -45,6 +45,9 @@ function providerByName(name) {
 /** Copyleaks' positions on our own text: runs split by up to this many words it did not mark count together against the minimum (locate.js). */
 const POSITION_GAP_WORDS = 2;
 
+/** Why a found source was not compared, when exclusions removed its matched words (the more words of the two; as many: the material). */
+const NOT_COMPARED_REASONS = Object.freeze(['excluded_quotes', 'excluded_assignment_material']);
+
 /** Generic labels shown to the teacher (provider names never appear). */
 const SOURCE_LABELS = Object.freeze({ web: 'Internet source', repository: 'Published or institutional source', internal: 'Another submission in Rubrilo' });
 
@@ -62,22 +65,28 @@ const safeUrl = value => {
  */
 function resolveSources(result, { text, tokens, blocked, reasons = null, settings, stats = null }) {
   const list = Array.isArray(result?.sources) ? result.sources : [];
-  if (stats) Object.assign(stats, { returned: list.length, withText: 0, fragments: 0, runsLocated: 0, runsBelowMin: 0, wordsLocated: 0, fuzzyWords: 0,
+  // counted always (each source's exclusions decide its reason); returned through stats when given
+  stats = stats || {};
+  Object.assign(stats, { returned: list.length, withText: 0, fragments: 0, runsLocated: 0, runsBelowMin: 0, wordsLocated: 0, fuzzyWords: 0,
     passagesKept: 0, passagesDropped: 0, passagesDirect: 0, passagesSearched: 0, wordsMarked: 0, wordsBlocked: 0, blockedQuote: 0, blockedBrief: 0, blockedCommon: 0 });
   const opts = { minWords: settings.minMatchWords, blocked, reasons, fuzzy: true, stats };
   return list.map(source => {
+    const before = { blocked: stats.wordsBlocked, quote: stats.blockedQuote, brief: stats.blockedBrief };
     let spans = [];
     const passages = source.compared && Array.isArray(source.passages) ? source.passages : null;
     const fragments = !passages && source.compared && Array.isArray(source.fragments) ? source.fragments : null;
-    if (stats && (passages || fragments)) { stats.withText++; stats.fragments += (passages || fragments).length; }
+    if (passages || fragments) { stats.withText++; stats.fragments += (passages || fragments).length; }
     if (passages) spans = mapForeignSpans(result.foreignText, passages, text, tokens, { ...opts, bridge: POSITION_GAP_WORDS });
     else if (fragments) spans = locateFragments(fragments, text, tokens, opts);
     const kind = source.kind === 'repository' ? 'repository' : 'web';
     const out = { kind, label: SOURCE_LABELS[kind], title: String(source.title || '').slice(0, 300) || undefined, url: safeUrl(source.url),
       viewUrl: source.viewUrl ? safeUrl(source.viewUrl) : undefined, compared: spans.length > 0, spans };
     if (!out.compared) out.approxWords = Math.max(0, Math.round(Number(source.matchedWords) || 0));
+    if (!out.compared && stats.wordsBlocked > before.blocked) {
+      out.notComparedReason = stats.blockedQuote - before.quote > stats.blockedBrief - before.brief ? 'excluded_quotes' : 'excluded_assignment_material';
+    }
     return out;
   });
 }
 
-module.exports = { getProvider, providerByName, resolveSources, ProviderError, SOURCE_LABELS };
+module.exports = { getProvider, providerByName, resolveSources, ProviderError, SOURCE_LABELS, NOT_COMPARED_REASONS };

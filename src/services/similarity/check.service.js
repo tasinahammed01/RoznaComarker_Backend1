@@ -204,6 +204,10 @@ async function settleCredits(filter, job, units) {
   await SimilarityReport.updateOne(filter, { $set: { 'job.creditUnits': units } });
 }
 
+// Internet sources: words inside quotation marks and the teacher's material are excluded; phrasing common to the task is not (it stays excluded
+// from the class comparison only).
+const externalBlocking = reasons => ({ blocked: reasons.external, reasons: { quote: reasons.quote, brief: reasons.brief } });
+
 /** Runs one claimed report. */
 async function runClaimed(report, ctx) {
   const env = envOf(ctx);
@@ -287,7 +291,7 @@ async function runClaimed(report, ctx) {
   const result = out.result;
   if (Number.isFinite(result.costUsd) && result.costUsd !== spendUsd) await usage.adjustSpend(result.costUsd - spendUsd, spendDay);
   const locate = {};
-  const externalSources = resolveSources(result, { text: essay.text, tokens: essay.tokens, blocked, reasons, settings, stats: locate });
+  const externalSources = resolveSources(result, { text: essay.text, tokens: essay.tokens, ...externalBlocking(reasons), settings, stats: locate });
   return done(externalSources, { state: 'completed' }, auditOf(provider, result, null, ctx, locate, testMode));
 }
 
@@ -332,14 +336,13 @@ async function applyOutcome(report, outcome, ctx) {
   if (!essay) { await finish(filter, { sources: internalSources, external: { state: 'failed', reason: 'submission_unavailable' } }, ctx); return; }
   const { settings } = readSettings(env);
   const reasons = await internal.blockedReasons(essay, settings);
-  const blocked = reasons.mask;
   const result = outcome.result;
   if (Number.isFinite(result.costUsd) && report.job.spendDay && result.costUsd !== report.job.spendUsd) {
     await usage.adjustSpend(result.costUsd - (report.job.spendUsd || 0), report.job.spendDay);
   }
   await settleCredits(filter, report.job, result.units);
   const locate = {};
-  const externalSources = resolveSources(result, { text: essay.text, tokens: essay.tokens, blocked, reasons, settings, stats: locate });
+  const externalSources = resolveSources(result, { text: essay.text, tokens: essay.tokens, ...externalBlocking(reasons), settings, stats: locate });
   const provider = providerByName(audit.provider) || { name: audit.provider };
   await finish(filter, { sources: numberSources(report.sources, externalSources, internalSources),
     external: { state: 'completed', ...(result.partial ? { reason: 'partial_results' } : {}) },

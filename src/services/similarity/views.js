@@ -10,7 +10,7 @@ const crypto = require('crypto');
 const Submission = require('../../models/Submission');
 const Class = require('../../models/class.model');
 const { readSettings } = require('./policy');
-const { getProvider } = require('./provider');
+const { getProvider, NOT_COMPARED_REASONS } = require('./provider');
 const { computeView, withMinWords } = require('./overall');
 
 const REMOVED = 'A submission that was removed';
@@ -84,6 +84,7 @@ async function teacherView({ report, essay, viewerId, checksLeftToday, noticeSho
       percent: row.ownPercent, words: row.rank ? row.ownWords : 0, excluded: row.excluded, compared: row.compared };
     if (row.rank) { out.sameAs = row.sameAs; out.alsoIn = row.alsoIn; }
     if (!row.compared && Number.isFinite(source.approxWords)) out.approxWords = source.approxWords;
+    if (!row.compared && NOT_COMPARED_REASONS.includes(source.notComparedReason)) out.notComparedReason = source.notComparedReason;
     const spans = (source.spans || []).map(sp => ({ start: sp.start, end: sp.end }));
     if (source.kind !== 'internal') {
       if (source.title) out.title = source.title;
