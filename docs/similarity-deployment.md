@@ -154,7 +154,9 @@ set up, students and guests see no percentage (it would cover Rubrilo only); the
 - **One scan id per check,** kept across retries: a submit that timed out and is sent again is never scanned (or charged) twice.
 - **The scan is deleted** at Copyleaks (purge) at every end: export done, error, no results, retries used up, expired.
 - **Partial results:** when part of the export did not arrive, the report completes with what did; the teacher sees `partial_results`, the
-  student sees no percentage.
+  student sees no percentage. The crawled text (Copyleaks' copy of the essay, which every position points into) never arriving, or
+  arriving without a word, counts the same: no source is compared, and diagnose shows `provider.crawled` `missing` or `empty` (hint
+  `CRAWLED_TEXT_EMPTY` for empty).
 - **Out of credits** (`insufficient_credits`, `no_credits`, `institution_subscription_expired`, `msg_team_error`): the check shows
   `out_of_credits` and Copyleaks is paused until the next UTC day. **Sign-in refused:** `service_unavailable`, paused 15 minutes. The pause
   is stored in the database (`similarityusages`, scope `pause:copyleaks`), so a PM2 restart does not clear it: lift it with the limits
@@ -177,7 +179,14 @@ set up, students and guests see no percentage (it would cover Rubrilo only); the
     node scripts/similarityCopyleaksLimits.js --set-credits <n>   sets this month's counter (asks you to type: set credits <n>)
 
 `--copyleaks-balance` is limited by Copyleaks to 10 calls per 15 minutes. Diagnose lists the **names** of missing Copyleaks settings
-(`environment.missingSettings`), never their values.
+(`environment.missingSettings`), never their values. Its `locate.passagesKept` / `locate.passagesDropped` count the Copyleaks passages
+inside and outside the crawled text (checks run before these counters existed show `null`).
+
+**Temporary export shape log (`SIMILARITY_COPYLEAKS_SHAPE_LOG=true`, off by default; to be removed).** Each Copyleaks export upload and
+the export-completed webhook write one warning line, event `similarity.copyleaks.export_shape`: the shape of what arrived (every text as
+`{ type, length }`, numbers as they are), how many times each upload arrived, whether the crawled text was there, and at completion how each
+passage falls on the crawled text. No essay text, matched text, title, URL, secret or key. Turn it on for one check, then off again
+(`pm2 restart <app> --update-env` after each change).
 
 **Copyleaks sandbox check (once the webhook is public; on a development server, `NODE_ENV=development`):** set `COPYLEAKS_SANDBOX=true`, `SIMILARITY_PROVIDER=copyleaks`, run one check on a
 synthetic essay, and confirm the report completes. Sandbox results are mock data; then one real check on a synthetic essay to confirm

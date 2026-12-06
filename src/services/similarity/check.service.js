@@ -13,6 +13,7 @@ const { similarityEnabled, providerName, testModeOn, blockedTestMode, readSettin
 const { getProvider, providerByName, resolveSources, ProviderError, SOURCE_LABELS } = require('./provider');
 const internal = require('./internal.service');
 const usage = require('./usage');
+const exportShape = require('./providers/copyleaksShape');
 const logger = require('../../utils/logger');
 
 const ACTIVE = Object.freeze(['queued', 'running', 'submitted']);
@@ -175,7 +176,7 @@ async function finish(filter, { sources, external, essay, settings, audit }, ctx
 // testMode: the check ran on the provider's test mode (Copyleaks sandbox, Copyscape example text, the stub): its result is not a real check.
 const auditOf = (provider, result, ref, ctx, locate, testMode) => ({ provider: provider.name, testMode: Boolean(testMode), externalRef: ref || undefined, units: result?.units, costUsd: result?.costUsd,
   resultCount: result?.resultCount, queryWords: result?.queryWords, at: now(ctx), ...(locate ? { locate } : {}),
-  ...(typeof result?.partial === 'boolean' ? { partial: result.partial } : {}) });
+  ...(typeof result?.partial === 'boolean' ? { partial: result.partial } : {}), ...(result?.crawled ? { crawled: result.crawled } : {}) });
 
 // A provider failure that says the account cannot scan now: a clear reason for the teacher, and a pause so nothing more is sent meanwhile.
 // Out of credits: until the next UTC day. Sign-in refused: 15 minutes. Any other code is kept as it is, without a pause.
@@ -359,14 +360,38 @@ async function onCopyleaksStatus(status, scanId, headers, body, ctx) {
   return 200;
 }
 
+// TEMPORARY (SIMILARITY_COPYLEAKS_SHAPE_LOG=true): one warn line per export upload with its shape and numbers only (providers/copyleaksShape.js).
+// Counts each upload's arrivals in providerPending.arrivals (deleted with providerPending at the end). Never throws: the webhook goes on.
+async function logExportShape(kind, scanId, resultId, headers, body, report) {
+  try {
+    let arrival = null;
+    if (kind !== 'completed' && report?.providerPending?.stage === 'exporting') {
+      const path = kind === 'crawled' ? 'providerPending.arrivals.crawled' : `providerPending.arrivals.results.${resultId}`;
+      const after = await SimilarityReport.findOneAndUpdate({ ...submittedFilter(scanId), 'providerPending.stage': 'exporting' }, { $inc: { [path]: 1 } },
+        { returnDocument: 'after', lean: true }).select('+providerPending');
+      const arrivals = after?.providerPending?.arrivals;
+      arrival = Number(kind === 'crawled' ? arrivals?.crawled : arrivals?.results?.[resultId]) || null;
+    }
+    const line = kind === 'completed'
+      ? exportShape.completedLine({ scanId, body, report, essay: report ? await internal.loadEssay(report.submissionId) : null })
+      : exportShape.uploadLine({ kind, scanId, resultId, headers, body, report, arrival });
+    logger.warn?.(line);
+  } catch {
+    logger.warn?.({ event: exportShape.EVENT, stage: 'log_failed', kind });
+  }
+}
+
 /** The Copyleaks export uploads (results/:resultId, crawled) and the export-completed webhook. Same answers as onCopyleaksStatus. */
 async function onCopyleaksExport(kind, scanId, resultId, headers, body, ctx) {
   const env = envOf(ctx);
   if (!copyleaksReady(env) || !EXPORT_KINDS.includes(kind) || !SCAN_ID.test(String(scanId))) return 404;
-  if (kind === 'results' && !RESULT_ID.test(String(resultId))) return 404;
+  const shapeLog = exportShape.shapeLogOn(env);
+  const rejected = () => { if (shapeLog) logger.warn?.({ event: exportShape.EVENT, stage: 'rejected', kind }); return 404; };
+  if (kind === 'results' && !RESULT_ID.test(String(resultId))) return rejected();
   const copyleaks = providerByName('copyleaks');
-  if (!copyleaks.verifyWebhook(lowerHeaders(headers), body, scanId, env, { status: false })) return 404;
+  if (!copyleaks.verifyWebhook(lowerHeaders(headers), body, scanId, env, { status: false })) return rejected();
   const report = await loadSubmitted(scanId);
+  if (shapeLog) await logExportShape(kind, scanId, resultId, lowerHeaders(headers), body, report);
   if (!report) return 200;
   const { settings } = readSettings(env);
   if (kind === 'completed') {

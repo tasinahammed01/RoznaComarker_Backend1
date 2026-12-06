@@ -205,18 +205,23 @@ function onExportUpload(kind, resultId, body, pending) {
   return { ...pending, results: { ...pending.results, [resultId]: spans } };
 }
 
-/** The export-completed event: every upload healthy and the crawled text present -> the normalised result; then the scan is deleted. */
+/**
+ * The export-completed event: every upload healthy and the crawled text present -> the normalised result; then the scan is deleted. The
+ * crawled version carries its text in text.value (documented): never uploaded -> crawled 'missing'; uploaded without a word in it (no
+ * text.value, '', white space only) -> crawled 'empty'. Either way no position can be placed: partial, no source compared.
+ */
 async function onExportCompleted(body, pending, scanId, rawCtx) {
   const ctx = withCtx(rawCtx);
   if (pending?.stage !== 'exporting') return { state: 'ignored' };
   // completed with whatever arrived (the scan is paid for): an unhealthy upload, an export Copyleaks did not complete, a result or the crawled
   // text missing -> partial, and the sources without positions are "found but not compared"
   const healthy = body?.completed === true && (Array.isArray(body.tasks) ? body.tasks : []).every(t => t?.isHealthy === true);
-  const crawled = typeof pending.crawledText === 'string' ? pending.crawledText : null;
+  const crawledState = typeof pending.crawledText !== 'string' ? 'missing' : pending.crawledText.trim() ? null : 'empty';
+  const crawled = crawledState ? null : pending.crawledText;
   const missing = pending.summary.results.some(r => !Array.isArray(pending.results?.[r.id]));
   const result = resultOf(pending.summary, pending.results, crawled, ctx.settings, !healthy || crawled === null || missing);
   await remove(scanId, ctx);
-  return { state: 'completed', result };
+  return { state: 'completed', result: crawledState ? { ...result, crawled: crawledState } : result };
 }
 
 /** The account's credit balance (GET /v3/scans/credits -> { Amount }; limited to 10 calls per 15 minutes): a number, else a ProviderError. */
