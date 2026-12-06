@@ -176,7 +176,7 @@ async function finish(filter, { sources, external, essay, settings, audit }, ctx
 // testMode: the check ran on the provider's test mode (Copyleaks sandbox, Copyscape example text, the stub): its result is not a real check.
 const auditOf = (provider, result, ref, ctx, locate, testMode) => ({ provider: provider.name, testMode: Boolean(testMode), externalRef: ref || undefined, units: result?.units, costUsd: result?.costUsd,
   resultCount: result?.resultCount, queryWords: result?.queryWords, at: now(ctx), ...(locate ? { locate } : {}),
-  ...(typeof result?.partial === 'boolean' ? { partial: result.partial } : {}) });
+  ...(typeof result?.partial === 'boolean' ? { partial: result.partial } : {}), ...(result?.crawled ? { crawled: result.crawled } : {}) });
 
 // A provider failure that says the account cannot scan now: a clear reason for the teacher, and a pause so nothing more is sent meanwhile.
 // Out of credits: until the next UTC day. Sign-in refused: 15 minutes. Any other code is kept as it is, without a pause.

@@ -344,6 +344,7 @@ describe('the job: an asynchronous provider', () => {
     const doc = await full(s.mine._id);
     expect(doc.external).toEqual({ state: 'completed' });
     expect(doc.providerAudit.partial).toBe(false);
+    expect(doc.providerAudit.crawled).toBeUndefined();
     expect(fetch.calls.filter(c => c.url.endsWith('/v3.1/scans/delete')).map(c => JSON.parse(c.body))).toEqual([{ scans: [{ id: scan }], purge: true }]);
   });
   test('submits that timed out until the attempts ran out: failed, and the scan (which may exist) is deleted', async () => {
@@ -707,6 +708,28 @@ describe('the job: an asynchronous provider', () => {
       expect(genericReason('too_long_for_internet')).toBe('too_long_for_internet');
       expect(genericReason('monthly_credits_reached')).toBe('monthly_credits_reached');
     });
+  });
+  test.each([
+    ['without text.value', text => { const body = F.copyleaksCrawled(text); delete body.text.value; return body; }],
+    ['with an empty text.value', () => F.copyleaksCrawled('')]
+  ])('every result uploaded but the crawled version %s: partial_results, the audit says the crawled text was empty, no source compared', async (_, crawledOf) => {
+    const s = await scene();
+    const ctx = ctxFor(CL_ENV, clFetch());
+    await ask(s, ctx);
+    await check.runQueued(ctx);
+    const scan = (await full(s.mine._id)).job.externalRef;
+    const text = (await internal.loadEssay(s.mine._id)).text;
+    await check.onCopyleaksStatus('completed', scan, headers, { ...F.copyleaksCompleted(scan), developerPayload: copyleaks.payloadFor(scan, CL_ENV) }, ctx);
+    const start = text.indexOf('qa0');
+    await check.onCopyleaksExport('results', scan, 'r-web-1', headers, F.copyleaksResult({ starts: [start], lengths: [text.indexOf('qa11') + 4 - start] }), ctx);
+    for (const id of ['r-repo-1', 'r-db-1']) await check.onCopyleaksExport('results', scan, id, headers, F.copyleaksResult({ starts: [], lengths: [] }), ctx);
+    expect(await check.onCopyleaksExport('crawled', scan, null, headers, crawledOf(text), ctx)).toBe(200);
+    await check.onCopyleaksExport('completed', scan, null, headers, F.copyleaksExportCompleted(true), ctx);
+    const doc = await full(s.mine._id);
+    expect(doc).toMatchObject({ status: 'completed', external: { state: 'completed', reason: 'partial_results' } });
+    expect(doc.providerAudit).toMatchObject({ partial: true, crawled: 'empty' });
+    expect(doc.sources.filter(x => x.kind !== 'internal').map(x => [x.compared, x.spans.length, x.approxWords])).toEqual([[false, 0, 12], [false, 0, 10], [false, 0, 8]]);
+    expect(doc.providerPending).toBeUndefined();
   });
   test('Copyleaks marks 6 words, skips 1, marks 7: both runs stored (with their group), 13 words counted, and a teacher minimum of 10 keeps them', async () => {
     const s = await scene();

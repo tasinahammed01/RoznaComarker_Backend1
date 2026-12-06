@@ -378,6 +378,23 @@ describe('Copyleaks adapter (documented contract; not verified against the live 
     test('everything arrived: not partial', async () => {
       const done = await run(F.copyleaksExportCompleted(true), { ...pending, results: { ...pending.results, 'r-web-2': [] } });
       expect(done.result.partial).toBe(false);
+      expect(done.result.crawled).toBeUndefined();
+    });
+    test('the crawled version never uploaded: said as missing', async () => {
+      const done = await run(F.copyleaksExportCompleted(true), { ...pending, results: { ...pending.results, 'r-web-2': [] }, crawledText: undefined });
+      expect(done.result).toMatchObject({ partial: true, foreignText: null, crawled: 'missing' });
+    });
+    // the documented crawled version carries its text in text.value; an upload without it (or with no word in it) places nothing
+    test.each([
+      ['without text.value', { metadata: { words: 0, excluded: 0 }, text: { exclude: { starts: [], lengths: [], reasons: [] }, pages: { startPosition: [0] } } }],
+      ['with an empty text.value', F.copyleaksCrawled('')],
+      ['with white space only', F.copyleaksCrawled(' \t\n ')],
+      ['with text.value not a string', F.copyleaksCrawled(42)]
+    ])('a crawled version uploaded %s counts as missing: partial, every source found but not compared, said as empty', async (_, body) => {
+      const uploaded = copyleaks.onExportUpload('crawled', null, body, { ...pending, results: { ...pending.results, 'r-web-2': [] }, crawledText: undefined });
+      const done = await run(F.copyleaksExportCompleted(true), uploaded);
+      expect(done.result).toMatchObject({ partial: true, foreignText: null, crawled: 'empty' });
+      expect(compared(done)).toEqual([['https://example.test/one', false, null], ['https://example.test/two', false, null]]);
     });
     test('the delete failing never changes the outcome', async () => {
       const fetch = F.fakeFetch([login, { ...deleteRoute, reply: { status: 500, body: {} } }]);

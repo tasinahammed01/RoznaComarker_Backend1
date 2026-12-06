@@ -116,6 +116,7 @@ const reportSchema = new Schema({
       queryWords: Number,
       errorId: { type: String, maxlength: 64 },
       partial: Boolean,                                // some provider results never arrived (shown as found but not compared)
+      crawled: { type: String, enum: ['missing', 'empty'] },   // Copyleaks' crawled text never arrived, or arrived without a word: nothing placed
       at: Date,
       // How the provider's matches were placed on the essay (provider.js resolveSources): counts only, for scripts/similarityReportDiagnose.js.
       locate: {
