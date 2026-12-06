@@ -28,7 +28,8 @@ const SOURCE_ID = /^s\d{1,4}$/u;
 const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/u;
 const USAGE = 'Usage: node scripts/similarityReportDiagnose.js --submission <submissionId>   (the id is 24 hexadecimal characters)\n'
   + '       node scripts/similarityReportDiagnose.js --copyleaks-balance\n';
-const LOCATE_KEYS = Object.freeze(['returned', 'withText', 'fragments', 'runsLocated', 'runsBelowMin', 'wordsLocated', 'fuzzyWords']);
+const LOCATE_KEYS = Object.freeze(['returned', 'withText', 'fragments', 'runsLocated', 'runsBelowMin', 'wordsLocated', 'fuzzyWords', 'passagesKept', 'passagesDropped']);
+const CRAWLED = Object.freeze(['missing', 'empty']);
 
 const code = value => (typeof value === 'string' && CODE.test(value) ? value : null);
 const count = (value, max = 10000000) => (Number.isInteger(value) && value >= 0 && value <= max ? value : null);
@@ -46,7 +47,8 @@ const REPORT_FIELDS = Object.freeze(Object.fromEntries([
   'sources.sourceId', 'sources.kind', 'sources.compared', 'sources.approxWords', 'sources.excluded', 'sources.spans.wordStart', 'sources.spans.wordEnd',
   'sources.spans.groupWords', 'job.attempts', 'job.charged', 'job.retried', 'job.spendUsd', 'job.creditUnits', 'job.creditMonth',
   'providerAudit.provider', 'providerAudit.units', 'providerAudit.costUsd', 'providerAudit.resultCount', 'providerAudit.queryWords',
-  'providerAudit.errorId', 'providerAudit.at', 'providerAudit.locate', 'providerAudit.testMode', 'providerAudit.partial'
+  'providerAudit.errorId', 'providerAudit.at', 'providerAudit.locate', 'providerAudit.testMode', 'providerAudit.partial',
+  'providerAudit.crawled'
 ].map(field => [field, 1])));
 
 /** The names (never the values) of the settings the provider still needs: missing, or set but not valid. */
@@ -85,6 +87,7 @@ function hintsOf({ externalState, externalReason, audit, stored, summary, essay 
   if (['failed', 'expired'].includes(externalState)) hints.push('EXTERNAL_FAILED');
   if (['pending', 'submitted'].includes(externalState)) hints.push('EXTERNAL_PENDING');
   if (externalReason === 'partial_results') hints.push('EXTERNAL_PARTIAL');
+  if (audit?.crawled === 'empty') hints.push('CRAWLED_TEXT_EMPTY');
   if (externalReason === 'reused_unchanged_text') hints.push('RESULT_REUSED');
   if (audit?.testMode === true) hints.push('TEST_MODE_RESULT');
   if (externalState === 'completed' && audit) {
@@ -120,7 +123,8 @@ async function diagnose(db, submissionId, { env = process.env, loadEssay } = {})
   const last = checks[checks.length - 1] || {};
   const rawAudit = report.providerAudit && typeof report.providerAudit === 'object' ? report.providerAudit : null;
   const audit = rawAudit ? { used: code(rawAudit.provider), queryWords: count(rawAudit.queryWords), resultCount: count(rawAudit.resultCount),
-    units: count(rawAudit.units), costUsd: usd(rawAudit.costUsd), errorId: code(rawAudit.errorId), testMode: flag(rawAudit.testMode), partial: flag(rawAudit.partial) } : null;
+    units: count(rawAudit.units), costUsd: usd(rawAudit.costUsd), errorId: code(rawAudit.errorId), testMode: flag(rawAudit.testMode), partial: flag(rawAudit.partial),
+    crawled: CRAWLED.includes(rawAudit.crawled) ? rawAudit.crawled : null } : null;
   const job = report.job || {};
   const stored = { sha256: typeof report.text?.sha256 === 'string' ? report.text.sha256 : null, words: count(report.text?.words), origin: code(report.text?.origin) };
 
@@ -172,7 +176,7 @@ async function diagnose(db, submissionId, { env = process.env, loadEssay } = {})
       teacherConfirmed: last.permission === 'teacher_confirmed' && Boolean(last.permissionConfirmedAt), checks: checks.length },
     provider: { used: audit ? audit.used : null, queryWords: audit ? audit.queryWords : null, resultCount: audit ? audit.resultCount : null,
       units: audit ? audit.units : null, costUsd: audit ? audit.costUsd : null, estimatedUsd: usd(job.spendUsd), errorId: audit ? audit.errorId : null,
-      testMode: audit ? audit.testMode : null, partial: audit ? audit.partial : null, credits: count(job.creditUnits, 1000),
+      testMode: audit ? audit.testMode : null, partial: audit ? audit.partial : null, crawled: audit ? audit.crawled : null, credits: count(job.creditUnits, 1000),
       creditMonth: typeof job.creditMonth === 'string' && MONTH.test(job.creditMonth) ? job.creditMonth : null },
     settings: { checkMinMatchWords: checkMin, viewMinMatchWords: viewMin, excludeQuotes: flag(report.settings?.excludeQuotes) },
     essay,

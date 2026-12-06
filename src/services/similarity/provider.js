@@ -60,7 +60,8 @@ const safeUrl = value => {
  */
 function resolveSources(result, { text, tokens, blocked, settings, stats = null }) {
   const list = Array.isArray(result?.sources) ? result.sources : [];
-  if (stats) Object.assign(stats, { returned: list.length, withText: 0, fragments: 0, runsLocated: 0, runsBelowMin: 0, wordsLocated: 0, fuzzyWords: 0 });
+  if (stats) Object.assign(stats, { returned: list.length, withText: 0, fragments: 0, runsLocated: 0, runsBelowMin: 0, wordsLocated: 0, fuzzyWords: 0,
+    passagesKept: 0, passagesDropped: 0 });
   const opts = { minWords: settings.minMatchWords, blocked, fuzzy: true, stats };
   return list.map(source => {
     let spans = [];

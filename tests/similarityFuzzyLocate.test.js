@@ -127,7 +127,8 @@ describe('only external sources use it, and the counters', () => {
     expect(out[0].compared).toBe(true);
     expect(covered(out[0].spans)).toBe(words(ESSAY));
     expect(out[1].compared).toBe(false);
-    expect(stats).toEqual({ returned: 2, withText: 1, fragments: 1, runsLocated: 1, runsBelowMin: 0, wordsLocated: words(ESSAY), fuzzyWords: expect.any(Number) });
+    expect(stats).toEqual({ returned: 2, withText: 1, fragments: 1, runsLocated: 1, runsBelowMin: 0, wordsLocated: words(ESSAY), fuzzyWords: expect.any(Number),
+      passagesKept: 0, passagesDropped: 0 });
     expect(stats.fuzzyWords).toBeGreaterThan(0);
     expect(stats.fuzzyWords).toBeLessThan(words(ESSAY));
   });
@@ -142,6 +143,27 @@ describe('only external sources use it, and the counters', () => {
     const tk = tokenize(exact);
     expect(locateFragments([exact], exact, tk, { minWords: 8 })).toEqual([{ wordStart: 0, wordEnd: 10, start: 0, end: exact.length }]);
     expect(mapForeignSpans(PAGE, [{ start: 0, length: PAGE.length }], ESSAY, tokenize(ESSAY), { minWords: 8 })).toEqual([]);
+  });
+  test('positions (Copyleaks): the passages kept and dropped by the bounds check on the crawled text are counted, across sources', () => {
+    const stats = {};
+    const inside = { start: 0, length: PAGE.length };
+    const out = resolveSources({ foreignText: PAGE, sources: [
+      { kind: 'web', title: 'P', url: 'https://example.test/p', compared: true, matchedWords: 34, fragments: null,
+        passages: [inside, { start: PAGE.length - 3, length: 4 }, { start: -1, length: 3 }, { start: 2, length: 0 }, { start: 1.5, length: 2 }] },
+      { kind: 'web', title: 'Q', url: 'https://example.test/q', compared: true, matchedWords: 9, fragments: null,
+        passages: [{ start: PAGE.length, length: 1 }, { start: 0, length: PAGE.length }] }] },
+    { text: ESSAY, tokens: tokenize(ESSAY), blocked: null, settings, stats });
+    expect(stats).toMatchObject({ withText: 2, fragments: 7, passagesKept: 2, passagesDropped: 5 });
+    expect(covered(out[0].spans)).toBe(words(ESSAY));
+    // every passage outside the text (e.g. an empty crawled text): all dropped, nothing placed
+    const none = {};
+    resolveSources({ foreignText: '', sources: [{ kind: 'web', title: 'P', url: 'https://example.test/p', compared: true, matchedWords: 34, fragments: null,
+      passages: [inside, inside] }] }, { text: ESSAY, tokens: tokenize(ESSAY), blocked: null, settings, stats: none });
+    expect(none).toMatchObject({ passagesKept: 0, passagesDropped: 2, runsLocated: 0, runsBelowMin: 0 });
+    // the same text as ours (direct snapping) counts the same way
+    const same = {};
+    mapForeignSpans(ESSAY, [{ start: 0, length: ESSAY.length }, { start: 0, length: ESSAY.length + 1 }], ESSAY, tokenize(ESSAY), { minWords: 8, stats: same });
+    expect(same).toMatchObject({ passagesKept: 1, passagesDropped: 1, runsLocated: 1 });
   });
   test('a different copy with positions (Copyleaks) also gets the fuzzy alignment from resolveSources', () => {
     const out = resolveSources({ foreignText: PAGE, sources: [{ kind: 'web', title: 'P', url: 'https://example.test/p', compared: true, matchedWords: 34,

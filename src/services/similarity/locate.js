@@ -190,8 +190,14 @@ function mergeRuns(runs) {
  * the canonical text.
  */
 function mapForeignSpans(foreignText, foreignSpans, text, tokens, { minWords, blocked = null, fuzzy = false, stats = null, bridge = 0 }) {
-  const valid = (Array.isArray(foreignSpans) ? foreignSpans : []).filter(s => Number.isInteger(s?.start) && Number.isInteger(s?.length)
+  const list = Array.isArray(foreignSpans) ? foreignSpans : [];
+  const valid = list.filter(s => Number.isInteger(s?.start) && Number.isInteger(s?.length)
     && s.start >= 0 && s.length > 0 && typeof foreignText === 'string' && s.start + s.length <= foreignText.length);
+  // the passages this bounds check keeps and drops (a passage outside the foreign text, e.g. an empty one, places nothing)
+  if (stats) {
+    stats.passagesKept = (stats.passagesKept || 0) + valid.length;
+    stats.passagesDropped = (stats.passagesDropped || 0) + list.length - valid.length;
+  }
   if (!valid.length) return [];
   if (foreignText !== text) {
     return locateFragments(valid.map(s => foreignText.slice(s.start, s.start + s.length)), text, tokens, { minWords, blocked, fuzzy, stats });

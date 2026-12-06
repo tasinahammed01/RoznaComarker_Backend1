@@ -71,6 +71,12 @@ beforeAll(async () => {
   await seed('clReused', { external: { state: 'completed', reason: 'reused_unchanged_text' },
     job: { attempts: 0, charged: false, retried: false, spendUsd: 0, spendDay: '2026-11-29', creditUnits: 7, creditMonth: '2026-11<b>' },
     providerAudit: { provider: 'copyleaks', units: 1, costUsd: 0.05, resultCount: 0, queryWords: 107, at: at(4), testMode: 'yes', partial: false } });
+  // Copyleaks: the crawled text arrived without a word; never arrived; and a report whose passages all fell outside the crawled text
+  const clAudit = { provider: 'copyleaks', units: 1, costUsd: 0.05, resultCount: 6, queryWords: 107, at: at(4), testMode: false };
+  await seed('clEmpty', { external: { state: 'completed', reason: 'partial_results' }, providerAudit: { ...clAudit, partial: true, crawled: 'empty' } });
+  await seed('clMissing', { external: { state: 'completed', reason: 'partial_results' }, providerAudit: { ...clAudit, partial: true, crawled: 'missing' } });
+  await seed('clDropped', { external: { state: 'completed' }, providerAudit: { ...clAudit, partial: false, crawled: 'empty <b>',
+    locate: { returned: 6, withText: 6, fragments: 15, runsLocated: 0, runsBelowMin: 0, wordsLocated: 0, fuzzyWords: 0, passagesKept: 0, passagesDropped: 15 } } });
   await seed('noReport', null);
 });
 afterAll(() => disconnectInMemoryMongo());
@@ -113,7 +119,8 @@ test('located passages, the view minimum and sources that could not be placed ar
   ]);
   expect(out.percent).toEqual({ overall: 21, external: 11, matchedWords: 22, totalWords: 107 });
   // counters stored by the check (when present): numbers only, anything else printed as null
-  expect(out.locate).toEqual({ returned: 3, withText: 2, fragments: null, runsLocated: 2, runsBelowMin: 5, wordsLocated: 18, fuzzyWords: null });
+  expect(out.locate).toEqual({ returned: 3, withText: 2, fragments: null, runsLocated: 2, runsBelowMin: 5, wordsLocated: 18, fuzzyWords: null,
+    passagesKept: null, passagesDropped: null });
   expect(out.hints).toEqual(expect.arrayContaining(['SOURCES_NOT_LOCATED', 'SPANS_BELOW_VIEW_MIN']));
 });
 
@@ -191,6 +198,23 @@ describe('Copyleaks', () => {
     expect(reused.hints).not.toEqual(expect.arrayContaining(['EXTERNAL_PARTIAL']));
     expect(reused.hints).not.toContain('TEST_MODE_RESULT');
     expect((await run('nothing')).provider).toMatchObject({ testMode: null, partial: null, credits: null, creditMonth: null });
+  });
+
+  test('the crawled text: empty -> CRAWLED_TEXT_EMPTY; missing said as missing; anything else withheld; passages kept and dropped by the bounds check', async () => {
+    const empty = await run('clEmpty', { env: CL });
+    expect(empty.provider).toMatchObject({ crawled: 'empty', partial: true });
+    expect(empty.hints).toEqual(expect.arrayContaining(['CRAWLED_TEXT_EMPTY', 'EXTERNAL_PARTIAL']));
+    const missing = await run('clMissing', { env: CL });
+    expect(missing.provider).toMatchObject({ crawled: 'missing', partial: true });
+    expect(missing.hints).toContain('EXTERNAL_PARTIAL');
+    expect(missing.hints).not.toContain('CRAWLED_TEXT_EMPTY');
+    const dropped = await run('clDropped', { env: CL });
+    expect(dropped.provider.crawled).toBeNull();
+    expect(dropped.hints).not.toContain('CRAWLED_TEXT_EMPTY');
+    expect(dropped.locate).toEqual({ returned: 6, withText: 6, fragments: 15, runsLocated: 0, runsBelowMin: 0, wordsLocated: 0, fuzzyWords: 0,
+      passagesKept: 0, passagesDropped: 15 });
+    expect((await run('clPartial', { env: CL })).provider.crawled).toBeNull();
+    expect((await run('nothing')).provider.crawled).toBeNull();
   });
 
   test('runs kept together across a short gap count as the teacher page counts them: the group against the minimum, the gap word never', async () => {
