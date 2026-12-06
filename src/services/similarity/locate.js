@@ -123,8 +123,21 @@ function markFuzzy(E, F, marked) {
  * minWords. The runs stay separate (the gap words are never part of a run, so never highlighted or counted); a group of several runs puts
  * its marked word count on each of them (groupWords), so the teacher's own minimum later keeps or drops them together.
  */
-function keptRuns(marked, { minWords, blocked = null, stats = null, exact = null, bridge = 0 }) {
-  if (stats) for (const key of ['runsLocated', 'runsBelowMin', 'wordsLocated', 'fuzzyWords']) stats[key] = stats[key] || 0;
+function keptRuns(marked, { minWords, blocked = null, reasons = null, stats = null, exact = null, bridge = 0 }) {
+  if (stats) {
+    for (const key of ['runsLocated', 'runsBelowMin', 'wordsLocated', 'fuzzyWords', 'wordsMarked', 'wordsBlocked', 'blockedQuote', 'blockedBrief', 'blockedCommon']) {
+      stats[key] = stats[key] || 0;
+    }
+    // before the runs: the words marked, and those an exclusion removes (once in all, and under each of its reasons)
+    for (let k = 0; k < marked.length; k++) {
+      if (!marked[k]) continue;
+      stats.wordsMarked++;
+      if (blocked?.[k]) stats.wordsBlocked++;
+      if (reasons?.quote?.[k]) stats.blockedQuote++;
+      if (reasons?.brief?.[k]) stats.blockedBrief++;
+      if (reasons?.common?.[k]) stats.blockedCommon++;
+    }
+  }
   const groups = [];
   for (let i = 0; i < marked.length;) {
     if (!marked[i] || blocked?.[i]) { i++; continue; }
@@ -157,7 +170,7 @@ function keptRuns(marked, { minWords, blocked = null, stats = null, exact = null
  * Spans of the canonical text matching any of the fragments (pieces joined by an ellipsis need no split: a sequence across the joint is not in
  * the essay). fuzzy: also the conservative word alignment above (external sources). stats: counters added to (numbers only).
  */
-function locateFragments(fragments, text, tokens, { minWords, blocked = null, fuzzy = false, stats = null }) {
+function locateFragments(fragments, text, tokens, { minWords, blocked = null, reasons = null, fuzzy = false, stats = null }) {
   const list = (Array.isArray(fragments) ? fragments : []).map(fragment => tokenize(String(fragment || ''))).filter(f => f.length);
   const shared = new Set();
   for (const fragment of list) for (const hash of shingleHashes(fragment)) if (hash !== null) shared.add(hash);
@@ -169,7 +182,7 @@ function locateFragments(fragments, text, tokens, { minWords, blocked = null, fu
   if (shared.size) for (const run of matchRuns(shingleHashes(tokens), shared, { minWords: 1 })) for (let k = run.wordStart; k < run.wordEnd; k++) exact[k] = true;
   const marked = [...exact];
   if (fuzzy) for (const fragment of list) markFuzzy(tokens, fragment, marked);
-  return toSpans(keptRuns(marked, { minWords, blocked, stats, exact: fuzzy ? exact : null }), tokens);
+  return toSpans(keptRuns(marked, { minWords, blocked, reasons, stats, exact: fuzzy ? exact : null }), tokens);
 }
 
 /** Merges overlapping or touching word runs. */
@@ -189,7 +202,7 @@ function mergeRuns(runs) {
  * copy: the passages are cut from foreignText and located (fuzzy when asked; never bridged). Spans outside the text are ignored. Returns spans on
  * the canonical text.
  */
-function mapForeignSpans(foreignText, foreignSpans, text, tokens, { minWords, blocked = null, fuzzy = false, stats = null, bridge = 0 }) {
+function mapForeignSpans(foreignText, foreignSpans, text, tokens, { minWords, blocked = null, reasons = null, fuzzy = false, stats = null, bridge = 0 }) {
   const list = Array.isArray(foreignSpans) ? foreignSpans : [];
   const valid = list.filter(s => Number.isInteger(s?.start) && Number.isInteger(s?.length)
     && s.start >= 0 && s.length > 0 && typeof foreignText === 'string' && s.start + s.length <= foreignText.length);
@@ -199,8 +212,14 @@ function mapForeignSpans(foreignText, foreignSpans, text, tokens, { minWords, bl
     stats.passagesDropped = (stats.passagesDropped || 0) + list.length - valid.length;
   }
   if (!valid.length) return [];
-  if (foreignText !== text) {
-    return locateFragments(valid.map(s => foreignText.slice(s.start, s.start + s.length)), text, tokens, { minWords, blocked, fuzzy, stats });
+  // the branch the kept passages take: direct (the foreign text is ours) or searched for in our text
+  const direct = foreignText === text;
+  if (stats) {
+    stats.passagesDirect = (stats.passagesDirect || 0) + (direct ? valid.length : 0);
+    stats.passagesSearched = (stats.passagesSearched || 0) + (direct ? 0 : valid.length);
+  }
+  if (!direct) {
+    return locateFragments(valid.map(s => foreignText.slice(s.start, s.start + s.length)), text, tokens, { minWords, blocked, reasons, fuzzy, stats });
   }
   const runs = [];
   for (const s of valid) {
@@ -213,7 +232,7 @@ function mapForeignSpans(foreignText, foreignSpans, text, tokens, { minWords, bl
   const marked = new Array(tokens.length).fill(false);
   for (const run of mergeRuns(runs)) for (let k = run.wordStart; k < run.wordEnd; k++) marked[k] = true;
   // blocked words split a run; each part (or its group of runs across a short unmarked gap, bridge) must still reach the minimum
-  return toSpans(keptRuns(marked, { minWords, blocked, stats, bridge }), tokens);
+  return toSpans(keptRuns(marked, { minWords, blocked, reasons, stats, bridge }), tokens);
 }
 
 module.exports = { locateFragments, mapForeignSpans, mergeRuns, nearWord };

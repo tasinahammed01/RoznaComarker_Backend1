@@ -147,7 +147,7 @@ describe('the job: internal only, and a synchronous provider', () => {
     expect(doc.providerAudit).toMatchObject({ provider: 'copyscape', costUsd: 0.04, resultCount: 2, queryWords: 240, testMode: false });
     // the locate counters (numbers only): 2 results read, 1 with matched text (1 fragment), one 12-word run located exactly
     expect(doc.providerAudit.locate).toEqual({ returned: 2, withText: 1, fragments: 1, runsLocated: 1, runsBelowMin: 0, wordsLocated: 12, fuzzyWords: 0,
-      passagesKept: 0, passagesDropped: 0 });
+      passagesKept: 0, passagesDropped: 0, passagesDirect: 0, passagesSearched: 0, wordsMarked: 12, wordsBlocked: 0, blockedQuote: 0, blockedBrief: 0, blockedCommon: 0 });
     expect((await SimilarityUsage.findOne({ scope: 'global' }).lean()).spendUsd).toBeCloseTo(0.04);
     const plain = await SimilarityReport.findOne({ submissionId: s.mine._id }).lean();
     expect(plain.providerAudit).toBeUndefined();

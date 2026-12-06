@@ -80,26 +80,40 @@ const markSequences = (mask, hashes, set) => hashes.forEach((hash, i) => {
   if (hash !== null && set.has(hash)) for (let j = i; j < i + K && j < mask.length; j++) mask[j] = true;
 });
 
-/** The words that never count as a match for this essay: quotes (setting), the brief, the task's active reference files, common phrasing. */
-async function blockedMask(essay, settings) {
-  const mask = settings.excludeQuotes ? quoteMask(essay.text, essay.tokens) : new Array(essay.tokens.length).fill(false);
+/**
+ * The words that never count as a match for this essay, by reason (one boolean per word each): quote (inside quotation marks, when the
+ * setting is on), brief (the task's instructions and active reference files), common (phrasing shared by enough essays of the task, once the
+ * task has commonMinEssays essays). mask: any of them. otherEssays: the task's other indexed essays; commonApplied: the common rule ran.
+ */
+async function blockedReasons(essay, settings) {
+  const none = () => new Array(essay.tokens.length).fill(false);
+  const quote = settings.excludeQuotes ? quoteMask(essay.text, essay.tokens) : none();
   // the teacher's material: hashes only, through the one bridge into reference files (never their text)
-  const brief = new Set(await referenceSequenceHashes({ classId: essay.submission.class, assignmentId: essay.submission.assignment }));
-  for (const hash of shingleHashes(tokenize(String(essay.assignment.instructions || '')))) if (hash !== null) brief.add(hash);
-  markSequences(mask, essay.hashes, brief);
+  const briefHashes = new Set(await referenceSequenceHashes({ classId: essay.submission.class, assignmentId: essay.submission.assignment }));
+  for (const hash of shingleHashes(tokenize(String(essay.assignment.instructions || '')))) if (hash !== null) briefHashes.add(hash);
+  const brief = none();
+  markSequences(brief, essay.hashes, briefHashes);
+  const common = none();
   const others = await SimilarityFingerprint.find({ assignmentId: essay.submission.assignment, submissionId: { $ne: essay.submission._id } })
     .select('allHashes').limit(MAX_TASK_ESSAYS).lean();
   const essays = others.length + 1;
-  if (essays >= settings.commonMinEssays) {
+  const commonApplied = essays >= settings.commonMinEssays;
+  if (commonApplied) {
     const counts = new Map();
     for (const other of others) for (const hash of new Set(other.allHashes)) if (hash !== null) counts.set(hash, (counts.get(hash) || 0) + 1);
-    const common = new Set();
+    const commonHashes = new Set();
     for (const hash of essay.hashes) {
-      if (hash !== null && ((counts.get(hash) || 0) + 1) * 100 >= settings.commonSharePercent * essays) common.add(hash);
+      if (hash !== null && ((counts.get(hash) || 0) + 1) * 100 >= settings.commonSharePercent * essays) commonHashes.add(hash);
     }
-    markSequences(mask, essay.hashes, common);
+    markSequences(common, essay.hashes, commonHashes);
   }
-  return mask;
+  const mask = quote.map((q, i) => q || brief[i] || common[i]);
+  return { mask, quote, brief, common, otherEssays: others.length, commonApplied };
+}
+
+/** The words that never count as a match for this essay (any reason of blockedReasons). */
+async function blockedMask(essay, settings) {
+  return (await blockedReasons(essay, settings)).mask;
 }
 
 const scopeFilter = (essay, scope) => {
@@ -137,4 +151,4 @@ async function compareInternal(essay, blocked, settings) {
   return [];
 }
 
-module.exports = { loadEssay, indexSubmission, onAssessmentComplete, blockedMask, compareInternal, ownerKeyOf, MAX_INTERNAL_SOURCES, MAX_CANDIDATES };
+module.exports = { loadEssay, indexSubmission, onAssessmentComplete, blockedMask, blockedReasons, compareInternal, ownerKeyOf, MAX_INTERNAL_SOURCES, MAX_CANDIDATES };

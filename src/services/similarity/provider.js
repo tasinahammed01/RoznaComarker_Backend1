@@ -56,13 +56,15 @@ const safeUrl = value => {
  * The normalised result's sources as report sources (no sourceId yet): spans on the canonical text from the provider's positions or by
  * locating its matched text (fuzzy: a transcribed essay's reading errors must not hide a copied passage; locate.js). A compared source that
  * cannot be placed on the essay is kept as "not compared" (no highlight, no percentage). stats (optional, filled in): numbers only, for the
- * teacher-only audit: returned, withText, fragments, runsLocated, runsBelowMin, wordsLocated, fuzzyWords.
+ * teacher-only audit: returned, withText, fragments, runsLocated, runsBelowMin, wordsLocated, fuzzyWords, and by stage (locate.js): passages
+ * kept/dropped by the bounds check and per branch (direct/searched), words marked, words blocked (in all and by reason: quote, brief, common).
+ * reasons: blockedReasons' { quote, brief, common } masks (the counters by reason; blocked is what removes words).
  */
-function resolveSources(result, { text, tokens, blocked, settings, stats = null }) {
+function resolveSources(result, { text, tokens, blocked, reasons = null, settings, stats = null }) {
   const list = Array.isArray(result?.sources) ? result.sources : [];
   if (stats) Object.assign(stats, { returned: list.length, withText: 0, fragments: 0, runsLocated: 0, runsBelowMin: 0, wordsLocated: 0, fuzzyWords: 0,
-    passagesKept: 0, passagesDropped: 0 });
-  const opts = { minWords: settings.minMatchWords, blocked, fuzzy: true, stats };
+    passagesKept: 0, passagesDropped: 0, passagesDirect: 0, passagesSearched: 0, wordsMarked: 0, wordsBlocked: 0, blockedQuote: 0, blockedBrief: 0, blockedCommon: 0 });
+  const opts = { minWords: settings.minMatchWords, blocked, reasons, fuzzy: true, stats };
   return list.map(source => {
     let spans = [];
     const passages = source.compared && Array.isArray(source.passages) ? source.passages : null;

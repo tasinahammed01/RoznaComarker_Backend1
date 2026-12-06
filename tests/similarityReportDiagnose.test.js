@@ -120,7 +120,8 @@ test('located passages, the view minimum and sources that could not be placed ar
   expect(out.percent).toEqual({ overall: 21, external: 11, matchedWords: 22, totalWords: 107 });
   // counters stored by the check (when present): numbers only, anything else printed as null
   expect(out.locate).toEqual({ returned: 3, withText: 2, fragments: null, runsLocated: 2, runsBelowMin: 5, wordsLocated: 18, fuzzyWords: null,
-    passagesKept: null, passagesDropped: null });
+    passagesKept: null, passagesDropped: null, passagesDirect: null, passagesSearched: null, wordsMarked: null, wordsBlocked: null, blockedQuote: null,
+    blockedBrief: null, blockedCommon: null });
   expect(out.hints).toEqual(expect.arrayContaining(['SOURCES_NOT_LOCATED', 'SPANS_BELOW_VIEW_MIN']));
 });
 
@@ -212,7 +213,8 @@ describe('Copyleaks', () => {
     expect(dropped.provider.crawled).toBeNull();
     expect(dropped.hints).not.toContain('CRAWLED_TEXT_EMPTY');
     expect(dropped.locate).toEqual({ returned: 6, withText: 6, fragments: 15, runsLocated: 0, runsBelowMin: 0, wordsLocated: 0, fuzzyWords: 0,
-      passagesKept: 0, passagesDropped: 15 });
+      passagesKept: 0, passagesDropped: 15, passagesDirect: null, passagesSearched: null, wordsMarked: null, wordsBlocked: null, blockedQuote: null,
+      blockedBrief: null, blockedCommon: null });
     expect((await run('clPartial', { env: CL })).provider.crawled).toBeNull();
     expect((await run('nothing')).provider.crawled).toBeNull();
   });
@@ -296,11 +298,16 @@ test('the database is only read: every collection is byte-identical afterwards',
   expect(await snapshot()).toEqual(before);
 });
 
-test('the queries ask only for metadata fields (no text, title, url, name, email, scan id)', async () => {
+test('the queries ask only for metadata fields (no text, title, url, name, email, scan id); the exclusions only through blockedOf', async () => {
   const seen = [];
   const spy = { collection: name => ({ findOne: async (filter, options) => { seen.push({ name, projection: options?.projection });
-    return name === 'submissions' ? { _id: new mongoose.Types.ObjectId(ids.located) } : null; } }) };
-  await script().diagnose(spy, ids.located, { env: ENV, loadEssay: fakeEssay(ESSAY) });
+    return name === 'submissions' ? { _id: new mongoose.Types.ObjectId(ids.located) } : { _id: oid(), settings: { excludeQuotes: true } }; } }) };
+  const asked = [];
+  // blockedOf (internal.blockedReasons by default) reads fingerprints by allHashes only: tests/similarityBlockedReasons.test.js
+  const blockedOf = async (essay, settings) => { asked.push(settings.excludeQuotes); return { mask: [true], quote: [], brief: [true], common: [], otherEssays: 2, commonApplied: false }; };
+  const out = await script().diagnose(spy, ids.located, { env: ENV, loadEssay: fakeEssay(ESSAY), blockedOf });
+  expect(asked).toEqual([true]);
+  expect(out.exclusions).toEqual({ essayWords: 107, quoteWords: 0, briefWords: 1, commonWords: 0, anyWords: 1, otherEssaysInAssignment: 2, commonApplies: false });
   expect(seen.map(s => s.name).sort()).toEqual(['similarityreports', 'submissions']);
   for (const { projection } of seen) {
     expect(projection).toBeTruthy();

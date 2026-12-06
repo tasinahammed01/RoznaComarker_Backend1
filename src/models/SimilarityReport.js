@@ -121,7 +121,9 @@ const reportSchema = new Schema({
       // How the provider's matches were placed on the essay (provider.js resolveSources): counts only, for scripts/similarityReportDiagnose.js.
       locate: {
         type: new Schema({ returned: Number, withText: Number, fragments: Number, runsLocated: Number, runsBelowMin: Number, wordsLocated: Number,
-          fuzzyWords: Number, passagesKept: Number, passagesDropped: Number }, { _id: false }),
+          fuzzyWords: Number, passagesKept: Number, passagesDropped: Number,
+          passagesDirect: Number, passagesSearched: Number, wordsMarked: Number, wordsBlocked: Number, blockedQuote: Number, blockedBrief: Number,
+          blockedCommon: Number }, { _id: false }),
         default: undefined
       }
     }, { _id: false }),
