@@ -390,6 +390,37 @@ describe('Copyleaks adapter (documented contract; not verified against the live 
     await expect(copyleaks.remove(SCAN, { env: CL_ENV, settings: settings(CL_ENV), fetch })).resolves.toBeUndefined();
     expect(deletesOf(fetch)).toEqual([{ scans: [{ id: SCAN }], purge: true }]);
   });
+  test('a delete that fails is logged as a warning with the scan id only (no text, key, email or token); a delete that works logs nothing', async () => {
+    const logger = require('../src/utils/logger');
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      const ok = F.fakeFetch([login, { ...deleteRoute, reply: { status: 202, body: {} } }]);
+      await copyleaks.remove(SCAN, { env: CL_ENV, settings: settings(CL_ENV), fetch: ok });
+      expect(deletesOf(ok)).toHaveLength(1);
+      expect(warn).not.toHaveBeenCalled();
+      const failures = [
+        F.fakeFetch([login, { ...deleteRoute, reply: { status: 404, body: { error: 'scan text here' } } }]),
+        F.fakeFetch([login, { ...deleteRoute, reply: { status: 500, body: {} } }]),
+        F.fakeFetch([login, { ...deleteRoute, reply: new Error('socket hang up') }])];
+      for (const fetch of failures) {
+        warn.mockClear();
+        await expect(copyleaks.remove(SCAN, { env: CL_ENV, settings: settings(CL_ENV), fetch })).resolves.toBeUndefined();
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn.mock.calls[0]).toEqual([{ event: 'similarity.copyleaks.delete_failed', scanId: SCAN }]);
+      }
+      // the sign-in itself refused: no delete was sent, still logged
+      warn.mockClear();
+      copyleaks._resetTokenCache();
+      const refused = F.fakeFetch([{ match: url => url.endsWith('/v3/account/login/api'), reply: { status: 401, body: {} } }]);
+      await expect(copyleaks.remove(SCAN, { env: CL_ENV, settings: settings(CL_ENV), fetch: refused })).resolves.toBeUndefined();
+      expect(warn.mock.calls).toEqual([[{ event: 'similarity.copyleaks.delete_failed', scanId: SCAN }]]);
+      const logged = JSON.stringify(warn.mock.calls);
+      for (const secret of [CL_ENV.COPYLEAKS_API_KEY, CL_ENV.COPYLEAKS_EMAIL, CL_ENV.SIMILARITY_WEBHOOK_SECRET, 'scan text here', 'socket hang up']) expect(logged).not.toContain(secret);
+    } finally {
+      warn.mockRestore();
+      copyleaks._resetTokenCache();
+    }
+  });
   test('resend asks Copyleaks to send the status webhook again', async () => {
     const fetch = F.fakeFetch([login, { match: url => url.endsWith('/webhooks/resend'), reply: { status: 202, body: {} } }]);
     await copyleaks.resend(SCAN, { env: CL_ENV, settings: settings(CL_ENV), fetch });

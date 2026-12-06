@@ -20,6 +20,7 @@ const crypto = require('crypto');
 const { ProviderError } = require('../provider');
 const { webhookConfig, testModeOn, blockedTestMode } = require('../policy');
 const { fetchCompat } = require('../../httpClient.service');
+const logger = require('../../../utils/logger');
 
 const name = 'copyleaks';
 const ID_URL = 'https://id.copyleaks.com';
@@ -158,7 +159,9 @@ const resultOf = (summary, results, foreignText, settings, partial = false) => (
 
 /** Deletes the scan at Copyleaks (purge) at every end of a check: completed, failed or expired. Never throws (the scan expires anyway). */
 async function remove(scanId, rawCtx) {
-  await api(withCtx(rawCtx), 'PATCH', '/v3.1/scans/delete', { scans: [{ id: scanId }], purge: true }).catch(() => {});
+  // never throws; a failure is logged with the scan id only (Copyleaks still deletes the scan when its retention ends)
+  await api(withCtx(rawCtx), 'PATCH', '/v3.1/scans/delete', { scans: [{ id: scanId }], purge: true })
+    .catch(() => { logger.warn?.({ event: 'similarity.copyleaks.delete_failed', scanId }); });
 }
 
 /** A status event. completed -> asks for the export (or completes when nothing matched); error -> failed, nothing charged. */
