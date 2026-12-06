@@ -42,6 +42,9 @@ function providerByName(name) {
   return Object.prototype.hasOwnProperty.call(ADAPTERS, name) ? ADAPTERS[name]() : null;
 }
 
+/** Copyleaks' positions on our own text: runs split by up to this many words it did not mark count together against the minimum (locate.js). */
+const POSITION_GAP_WORDS = 2;
+
 /** Generic labels shown to the teacher (provider names never appear). */
 const SOURCE_LABELS = Object.freeze({ web: 'Internet source', repository: 'Published or institutional source', internal: 'Another submission in Rubrilo' });
 
@@ -64,7 +67,7 @@ function resolveSources(result, { text, tokens, blocked, settings, stats = null 
     const passages = source.compared && Array.isArray(source.passages) ? source.passages : null;
     const fragments = !passages && source.compared && Array.isArray(source.fragments) ? source.fragments : null;
     if (stats && (passages || fragments)) { stats.withText++; stats.fragments += (passages || fragments).length; }
-    if (passages) spans = mapForeignSpans(result.foreignText, passages, text, tokens, opts);
+    if (passages) spans = mapForeignSpans(result.foreignText, passages, text, tokens, { ...opts, bridge: POSITION_GAP_WORDS });
     else if (fragments) spans = locateFragments(fragments, text, tokens, opts);
     const kind = source.kind === 'repository' ? 'repository' : 'web';
     const out = { kind, label: SOURCE_LABELS[kind], title: String(source.title || '').slice(0, 300) || undefined, url: safeUrl(source.url),

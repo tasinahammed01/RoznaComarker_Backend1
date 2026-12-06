@@ -12,7 +12,7 @@ const { tokenize } = require('./normalize');
 const { shingleHashes, matchRuns } = require('./fingerprints');
 
 const toSpans = (runs, tokens) => runs.map(run => ({ wordStart: run.wordStart, wordEnd: run.wordEnd,
-  start: tokens[run.wordStart].start, end: tokens[run.wordEnd - 1].end }));
+  start: tokens[run.wordStart].start, end: tokens[run.wordEnd - 1].end, ...(run.groupWords ? { groupWords: run.groupWords } : {}) }));
 
 const LETTERS = /^\p{L}+$/u;
 const ANCHOR = 3;
@@ -117,17 +117,31 @@ function markFuzzy(E, F, marked) {
   }
 }
 
-/** Word runs of marked words (blocked words split a run); each kept run reaches minWords. Counts go to stats when given. */
-function keptRuns(marked, { minWords, blocked = null, stats = null, exact = null }) {
+/**
+ * Word runs of marked words (blocked words split a run); each kept run reaches minWords. Counts go to stats when given. bridge (Copyleaks'
+ * own positions only): runs separated by up to that many unmarked, unblocked words form a group, kept when the group's MARKED words reach
+ * minWords. The runs stay separate (the gap words are never part of a run, so never highlighted or counted); a group of several runs puts
+ * its marked word count on each of them (groupWords), so the teacher's own minimum later keeps or drops them together.
+ */
+function keptRuns(marked, { minWords, blocked = null, stats = null, exact = null, bridge = 0 }) {
   if (stats) for (const key of ['runsLocated', 'runsBelowMin', 'wordsLocated', 'fuzzyWords']) stats[key] = stats[key] || 0;
-  const runs = [];
+  const groups = [];
   for (let i = 0; i < marked.length;) {
     if (!marked[i] || blocked?.[i]) { i++; continue; }
     let j = i;
     while (j < marked.length && marked[j] && !blocked?.[j]) j++;
-    if (j - i >= minWords) runs.push({ wordStart: i, wordEnd: j });
-    else if (stats) stats.runsBelowMin = (stats.runsBelowMin || 0) + 1;
+    const last = groups[groups.length - 1]?.[groups[groups.length - 1].length - 1];
+    let joins = Boolean(last) && i - last.wordEnd <= bridge;
+    for (let k = last ? last.wordEnd : i; joins && k < i; k++) if (blocked?.[k]) joins = false;
+    if (joins) groups[groups.length - 1].push({ wordStart: i, wordEnd: j });
+    else groups.push([{ wordStart: i, wordEnd: j }]);
     i = j;
+  }
+  const runs = [];
+  for (const group of groups) {
+    const words = group.reduce((sum, run) => sum + run.wordEnd - run.wordStart, 0);
+    if (words >= minWords) runs.push(...(group.length > 1 ? group.map(run => ({ ...run, groupWords: words })) : group));
+    else if (stats) stats.runsBelowMin = (stats.runsBelowMin || 0) + group.length;
   }
   if (stats) {
     stats.runsLocated = (stats.runsLocated || 0) + runs.length;
@@ -172,9 +186,10 @@ function mergeRuns(runs) {
 
 /**
  * foreignSpans: [{ start, length }] in characters on foreignText. Same text as ours: each span is snapped to the words it touches. A different
- * copy: the passages are cut from foreignText and located (fuzzy when asked). Spans outside the text are ignored. Returns spans on the canonical text.
+ * copy: the passages are cut from foreignText and located (fuzzy when asked; never bridged). Spans outside the text are ignored. Returns spans on
+ * the canonical text.
  */
-function mapForeignSpans(foreignText, foreignSpans, text, tokens, { minWords, blocked = null, fuzzy = false, stats = null }) {
+function mapForeignSpans(foreignText, foreignSpans, text, tokens, { minWords, blocked = null, fuzzy = false, stats = null, bridge = 0 }) {
   const valid = (Array.isArray(foreignSpans) ? foreignSpans : []).filter(s => Number.isInteger(s?.start) && Number.isInteger(s?.length)
     && s.start >= 0 && s.length > 0 && typeof foreignText === 'string' && s.start + s.length <= foreignText.length);
   if (!valid.length) return [];
@@ -191,8 +206,8 @@ function mapForeignSpans(foreignText, foreignSpans, text, tokens, { minWords, bl
   }
   const marked = new Array(tokens.length).fill(false);
   for (const run of mergeRuns(runs)) for (let k = run.wordStart; k < run.wordEnd; k++) marked[k] = true;
-  // blocked words split a run; each part must still reach the minimum
-  return toSpans(keptRuns(marked, { minWords, blocked, stats }), tokens);
+  // blocked words split a run; each part (or its group of runs across a short unmarked gap, bridge) must still reach the minimum
+  return toSpans(keptRuns(marked, { minWords, blocked, stats, bridge }), tokens);
 }
 
 module.exports = { locateFragments, mapForeignSpans, mergeRuns, nearWord };

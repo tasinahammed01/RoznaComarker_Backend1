@@ -9,6 +9,7 @@ const copyleaks = require('../src/services/similarity/providers/copyleaks');
 const stub = require('../src/services/similarity/providers/stub');
 const { readSettings, blockedTestMode } = require('../src/services/similarity/policy');
 const { tokenize } = require('../src/services/similarity/normalize');
+const { computeView } = require('../src/services/similarity/overall');
 const F = require('./helpers/similarityProviderFixtures');
 
 const words = (seed, n) => Array.from({ length: n }, (_, i) => `q${seed}${i}`).join(' ');
@@ -187,6 +188,11 @@ describe('Copyleaks adapter (documented contract; not verified against the live 
       expect(copyleaks.isConfigured(env, settings(env))).toBe(false);
     }
   });
+  test('budget: the per-check maximum and the monthly stop in credits (Copyscape has none)', () => {
+    expect(copyleaks.budget(settings(CL_ENV))).toEqual({ perCheck: 4, monthly: 90 });
+    expect(copyleaks.budget(settings({ SIMILARITY_COPYLEAKS_MONTHLY_CREDITS: '12', SIMILARITY_COPYLEAKS_MAX_CREDITS_PER_CHECK: '2' }))).toEqual({ perCheck: 2, monthly: 12 });
+    expect(copyscape.budget).toBeUndefined();
+  });
   test('estimate: 1 credit per 250 words or part, times the configured price', () => {
     const s = settings(CL_ENV);
     expect(copyleaks.estimate(1, s)).toEqual({ units: 1, usd: 0.05 });
@@ -211,9 +217,18 @@ describe('Copyleaks adapter (documented contract; not verified against the live 
       developerPayload: crypto.createHmac('sha256', SECRET).update(`copyleaks:${SCAN}`).digest('hex'),
       webhooks: { status: `https://api.example.test/api/similarity/webhooks/copyleaks/{STATUS}/${SCAN}`,
         statusHeaders: [['X-Similarity-Webhook-Secret', SECRET]] },
-      scanning: { internet: true }, exclude: { quotes: true }, filters: { minCopiedWords: 8 } });
-    expect(body.properties.indexing).toBeUndefined();
-    expect(body.properties.scanning.copyleaksDb).toBeUndefined();
+      scanning: { internet: true, copyleaksDb: { includeMySubmissions: false, includeOthersSubmissions: false } },
+      indexing: { copyleaksDb: false }, exclude: { quotes: true }, filters: { minCopiedWords: 8 } });
+  });
+  test('privacy: the essay is never added to, or compared with, the Shared Data Hub or a Private Cloud Hub (explicit, not by default)', async () => {
+    const fetch = F.fakeFetch([login, submitRoute]);
+    await copyleaks.submit({ text: words('b', 20), words: 20, scanId: SCAN }, { env: CL_ENV, settings: settings(CL_ENV), fetch });
+    const { properties } = JSON.parse(fetch.calls[1].body);
+    expect(properties.action).toBe(0);                                    // 2 would be "index only"
+    expect(properties.indexing).toEqual({ copyleaksDb: false });          // never indexed into the Shared Data Hub, no repository
+    expect(properties.scanning.copyleaksDb).toEqual({ includeMySubmissions: false, includeOthersSubmissions: false });
+    expect(properties.scanning.repositories).toBeUndefined();
+    expect(properties.sandbox).toBe(false);
   });
   test('sandbox when COPYLEAKS_SANDBOX=true; a token close to expiry is renewed', async () => {
     const expiring = { ...login, reply: { body: { access_token: 'tok-old', '.expires': new Date(Date.now() + 60e3).toISOString() } } };
@@ -237,6 +252,18 @@ describe('Copyleaks adapter (documented contract; not verified against the live 
     const e3 = await copyleaks.submit({ text: words('b', 20), words: 20, scanId: SCAN }, { env: CL_ENV, settings: settings(CL_ENV), fetch: noCredits }).catch(e => e);
     expect(e3).toMatchObject({ code: 'insufficient_credits', charged: false });
     expect(JSON.stringify([e1, e2, e3]) + e1.message + e3.message).not.toMatch(/00000000-0000|api@example/);
+  });
+  test('409 on submit (this scan id was already submitted, e.g. a retry after a timeout): treated as submitted, no new scan', async () => {
+    const again = F.fakeFetch([login, { ...submitRoute, reply: { status: 409, body: { error: { id: 'conflict' } } } }]);
+    const out = await copyleaks.submit({ text: words('b', 20), words: 20, scanId: SCAN }, { env: CL_ENV, settings: settings(CL_ENV), fetch: again });
+    expect(out).toEqual({ state: 'submitted', externalRef: SCAN, pending: { stage: 'scanning' } });
+    expect(again.calls.filter(c => c.url.includes('/scans/submit/file/'))).toHaveLength(1);
+  });
+  test('error 46 (the explicit "do not index" refused) keeps its own code: not retried, not charged', async () => {
+    const refused = F.fakeFetch([login, { ...submitRoute, reply: { status: 400, body: { error: { type: 'invalid_request_error', id: 'no_repos_or_db_to_index', code: 46 } } } }]);
+    const error = await copyleaks.submit({ text: words('b', 20), words: 20, scanId: SCAN }, { env: CL_ENV, settings: settings(CL_ENV), fetch: refused }).catch(e => e);
+    expect(error).toBeInstanceOf(ProviderError);
+    expect(error).toMatchObject({ code: 'no_repos_or_db_to_index', retryable: false, charged: false });
   });
   test('webhook verification: the secret header (constant time) and the signed payload for status events', () => {
     const payload = copyleaks.payloadFor(SCAN, CL_ENV);
@@ -274,17 +301,22 @@ describe('Copyleaks adapter (documented contract; not verified against the live 
     expect(await copyleaks.onStatus('completed', F.copyleaksCompleted(SCAN), first.pending, SCAN, ctx)).toEqual({ state: 'ignored' });
     expect(fetch.calls.filter(c => c.url.includes('/v3/downloads/'))).toHaveLength(1);
   });
-  test('completed with no results: done at once, no export', async () => {
+  const deleteRoute = { match: url => url === 'https://api.copyleaks.com/v3.1/scans/delete', reply: { status: 202, body: {} } };
+  const deletesOf = fetch => fetch.calls.filter(c => c.url.endsWith('/v3.1/scans/delete')).map(c => JSON.parse(c.body));
+  test('completed with no results: done at once, no export, and the scan is deleted', async () => {
     const empty = F.copyleaksCompleted(SCAN);
     empty.results.internet = []; empty.results.database = []; empty.results.repositories = [];
-    const fetch = F.fakeFetch([login]);
+    const fetch = F.fakeFetch([login, deleteRoute]);
     const next = await copyleaks.onStatus('completed', empty, { stage: 'scanning' }, SCAN, { env: CL_ENV, settings: settings(CL_ENV), fetch });
-    expect(next).toEqual({ state: 'completed', result: { units: 1, costUsd: 0.05, queryWords: 60, resultCount: 0, sources: [], foreignText: null } });
+    expect(next).toEqual({ state: 'completed', result: { units: 1, costUsd: 0.05, queryWords: 60, resultCount: 0, sources: [], foreignText: null, partial: false } });
     expect(fetch.calls.filter(c => c.url.includes('/downloads/'))).toEqual([]);
+    expect(deletesOf(fetch)).toEqual([{ scans: [{ id: SCAN }], purge: true }]);
   });
-  test('an error event fails the job without a charge; other events are ignored', async () => {
-    const ctx = { env: CL_ENV, settings: settings(CL_ENV), fetch: F.fakeFetch([]) };
+  test('an error event fails the job without a charge and deletes the scan; other events are ignored', async () => {
+    const fetch = F.fakeFetch([login, deleteRoute]);
+    const ctx = { env: CL_ENV, settings: settings(CL_ENV), fetch };
     expect(await copyleaks.onStatus('error', F.copyleaksError(), { stage: 'scanning' }, SCAN, ctx)).toEqual({ state: 'failed', errorId: 'insufficient_credits', charged: false });
+    expect(deletesOf(fetch)).toEqual([{ scans: [{ id: SCAN }], purge: true }]);
     expect(await copyleaks.onStatus('creditschecked', {}, { stage: 'scanning' }, SCAN, ctx)).toEqual({ state: 'ignored' });
     expect(await copyleaks.onStatus('indexed', {}, { stage: 'scanning' }, SCAN, ctx)).toEqual({ state: 'ignored' });
   });
@@ -299,7 +331,7 @@ describe('Copyleaks adapter (documented contract; not verified against the live 
     expect(JSON.stringify(pending)).not.toMatch(/never store/);
     expect(pending.results).toEqual({ 'r-web-1': [{ start: 0, length: 20 }, { start: 40, length: 15 }] });
     const done = await copyleaks.onExportCompleted(F.copyleaksExportCompleted(true), pending, SCAN, ctx);
-    expect(done).toEqual({ state: 'completed', result: { units: 1, costUsd: 0.05, queryWords: 60, resultCount: 3, foreignText: 'the crawled text', sources: [
+    expect(done).toEqual({ state: 'completed', result: { units: 1, costUsd: 0.05, queryWords: 60, resultCount: 3, foreignText: 'the crawled text', partial: true, sources: [
       { kind: 'web', title: 'Example web page', url: 'https://example.test/web-1', viewUrl: null, compared: true, matchedWords: 12, fragments: null,
         passages: [{ start: 0, length: 20 }, { start: 40, length: 15 }] },
       { kind: 'repository', title: 'Journal article', url: null, viewUrl: null, compared: false, matchedWords: 10, fragments: null, passages: null },
@@ -308,12 +340,86 @@ describe('Copyleaks adapter (documented contract; not verified against the live 
     expect(del.method).toBe('PATCH');
     expect(JSON.parse(del.body)).toEqual({ scans: [{ id: SCAN }], purge: true });
   });
-  test('an export with a failed upload, or without the crawled text, fails (the scan may have been charged)', async () => {
-    const ctx = { env: CL_ENV, settings: settings(CL_ENV), fetch: F.fakeFetch([login, { match: () => true, reply: { status: 202, body: {} } }]) };
-    const pending = { stage: 'exporting', exportId: 'x1', summary: { totalWords: 60, credits: 1, results: [] }, results: {}, crawledText: 'text' };
-    expect(await copyleaks.onExportCompleted(F.copyleaksExportCompleted(false), pending, SCAN, ctx)).toEqual({ state: 'failed', errorId: 'export_failed', charged: true });
-    expect(await copyleaks.onExportCompleted(F.copyleaksExportCompleted(true), { ...pending, crawledText: undefined }, SCAN, ctx))
-      .toEqual({ state: 'failed', errorId: 'export_incomplete', charged: true });
+  describe('a partial export: the report completes with what arrived; the rest is found but not compared; the scan is deleted', () => {
+    const summary = { totalWords: 60, credits: 1, results: [
+      { id: 'r-web-1', kind: 'web', title: 'Page one', url: 'https://example.test/one', matchedWords: 12 },
+      { id: 'r-web-2', kind: 'web', title: 'Page two', url: 'https://example.test/two', matchedWords: 9 }] };
+    const pending = { stage: 'exporting', exportId: 'x1', summary, results: { 'r-web-1': [{ start: 0, length: 20 }] }, crawledText: 'the crawled text' };
+    const compared = done => done.result.sources.map(src => [src.url, src.compared, src.passages]);
+    const run = async (body, pend) => {
+      const fetch = F.fakeFetch([login, deleteRoute]);
+      const done = await copyleaks.onExportCompleted(body, pend, SCAN, { env: CL_ENV, settings: settings(CL_ENV), fetch });
+      expect(deletesOf(fetch)).toEqual([{ scans: [{ id: SCAN }], purge: true }]);
+      return done;
+    };
+    test('one upload failed: the uploaded result is compared, the other is not; partial', async () => {
+      const body = { completed: true, tasks: [{ endpoint: 'a', httpStatusCode: 200, isHealthy: true }, { endpoint: 'b', httpStatusCode: 500, isHealthy: false }] };
+      const done = await run(body, { ...pending, results: { ...pending.results, 'r-web-2': [] } });
+      expect(done.state).toBe('completed');
+      expect(done.result.partial).toBe(true);
+      expect(compared(done)).toEqual([['https://example.test/one', true, [{ start: 0, length: 20 }]], ['https://example.test/two', false, null]]);
+      expect(done.result.sources[1].matchedWords).toBe(9);
+    });
+    test('the export not completed on the Copyleaks side: the same', async () => {
+      const done = await run({ completed: false, tasks: [] }, { ...pending, results: { ...pending.results, 'r-web-2': [] } });
+      expect(done).toMatchObject({ state: 'completed', result: { partial: true } });
+      expect(compared(done)[0][1]).toBe(true);
+    });
+    test('healthy, but a result never arrived: partial', async () => {
+      const done = await run(F.copyleaksExportCompleted(true), pending);
+      expect(done.result.partial).toBe(true);
+      expect(compared(done).map(c => c[1])).toEqual([true, false]);
+    });
+    test('without the crawled text no position can be placed: every source is found but not compared; partial', async () => {
+      const done = await run(F.copyleaksExportCompleted(true), { ...pending, results: { ...pending.results, 'r-web-2': [] }, crawledText: undefined });
+      expect(done.result).toMatchObject({ partial: true, foreignText: null });
+      expect(compared(done)).toEqual([['https://example.test/one', false, null], ['https://example.test/two', false, null]]);
+    });
+    test('everything arrived: not partial', async () => {
+      const done = await run(F.copyleaksExportCompleted(true), { ...pending, results: { ...pending.results, 'r-web-2': [] } });
+      expect(done.result.partial).toBe(false);
+    });
+    test('the delete failing never changes the outcome', async () => {
+      const fetch = F.fakeFetch([login, { ...deleteRoute, reply: { status: 500, body: {} } }]);
+      const done = await copyleaks.onExportCompleted(F.copyleaksExportCompleted(true), pending, SCAN, { env: CL_ENV, settings: settings(CL_ENV), fetch });
+      expect(done.state).toBe('completed');
+    });
+  });
+  test('remove deletes the scan (purge) and never throws', async () => {
+    const fetch = F.fakeFetch([login, { ...deleteRoute, reply: { status: 404, body: {} } }]);
+    await expect(copyleaks.remove(SCAN, { env: CL_ENV, settings: settings(CL_ENV), fetch })).resolves.toBeUndefined();
+    expect(deletesOf(fetch)).toEqual([{ scans: [{ id: SCAN }], purge: true }]);
+  });
+  test('a delete that fails is logged as a warning with the scan id only (no text, key, email or token); a delete that works logs nothing', async () => {
+    const logger = require('../src/utils/logger');
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      const ok = F.fakeFetch([login, { ...deleteRoute, reply: { status: 202, body: {} } }]);
+      await copyleaks.remove(SCAN, { env: CL_ENV, settings: settings(CL_ENV), fetch: ok });
+      expect(deletesOf(ok)).toHaveLength(1);
+      expect(warn).not.toHaveBeenCalled();
+      const failures = [
+        F.fakeFetch([login, { ...deleteRoute, reply: { status: 404, body: { error: 'scan text here' } } }]),
+        F.fakeFetch([login, { ...deleteRoute, reply: { status: 500, body: {} } }]),
+        F.fakeFetch([login, { ...deleteRoute, reply: new Error('socket hang up') }])];
+      for (const fetch of failures) {
+        warn.mockClear();
+        await expect(copyleaks.remove(SCAN, { env: CL_ENV, settings: settings(CL_ENV), fetch })).resolves.toBeUndefined();
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn.mock.calls[0]).toEqual([{ event: 'similarity.copyleaks.delete_failed', scanId: SCAN }]);
+      }
+      // the sign-in itself refused: no delete was sent, still logged
+      warn.mockClear();
+      copyleaks._resetTokenCache();
+      const refused = F.fakeFetch([{ match: url => url.endsWith('/v3/account/login/api'), reply: { status: 401, body: {} } }]);
+      await expect(copyleaks.remove(SCAN, { env: CL_ENV, settings: settings(CL_ENV), fetch: refused })).resolves.toBeUndefined();
+      expect(warn.mock.calls).toEqual([[{ event: 'similarity.copyleaks.delete_failed', scanId: SCAN }]]);
+      const logged = JSON.stringify(warn.mock.calls);
+      for (const secret of [CL_ENV.COPYLEAKS_API_KEY, CL_ENV.COPYLEAKS_EMAIL, CL_ENV.SIMILARITY_WEBHOOK_SECRET, 'scan text here', 'socket hang up']) expect(logged).not.toContain(secret);
+    } finally {
+      warn.mockRestore();
+      copyleaks._resetTokenCache();
+    }
   });
   test('resend asks Copyleaks to send the status webhook again', async () => {
     const fetch = F.fakeFetch([login, { match: url => url.endsWith('/webhooks/resend'), reply: { status: 202, body: {} } }]);
@@ -364,6 +470,54 @@ describe('resolveSources: the normalised result onto the canonical text', () => 
     const out = resolveSources({ foreignText: null, sources: [{ kind: 'web', title: 'P', url: 'https://example.test/p', viewUrl: null, compared: true,
       matchedWords: 9, fragments: ['nothing like the essay at all here today'], passages: null }] }, { text, tokens, blocked, settings: s });
     expect(out[0]).toMatchObject({ compared: false, approxWords: 9, spans: [] });
+  });
+  describe('Copyleaks positions: short runs split by up to 2 unmarked words are kept together against the minimum (8); the gap words never count', () => {
+    const gtext = words('g', 40);
+    const gt = tokenize(gtext);
+    const none = new Array(gt.length).fill(false);
+    const pos = (a, b) => ({ start: gt[a].start, length: gt[b - 1].end - gt[a].start });   // words a..b-1
+    const cl = (passages, foreignText = gtext) => ({ foreignText, sources: [{ kind: 'web', title: 'P', url: 'https://example.test/p', viewUrl: null,
+      compared: true, matchedWords: 13, fragments: null, passages }] });
+    const runsOf = out => out[0].spans.map(sp => [sp.wordStart, sp.wordEnd, sp.groupWords]);
+    test('6 marked words, 1 unmarked, 7 marked: both runs kept as two spans (13 marked words); the gap word is not highlighted or counted', () => {
+      const out = resolveSources(cl([pos(2, 8), pos(9, 16)]), { text: gtext, tokens: gt, blocked: none, settings: s });
+      expect(out[0].compared).toBe(true);
+      expect(runsOf(out)).toEqual([[2, 8, 13], [9, 16, 13]]);
+      expect(out[0].spans[0]).toMatchObject({ start: gt[2].start, end: gt[7].end });
+      expect(out[0].spans[1]).toMatchObject({ start: gt[9].start, end: gt[15].end });
+      const v = computeView([{ sourceId: 's1', ...out[0], excluded: false }], gt);
+      expect(v).toMatchObject({ matchedWords: 13, overallPercent: Math.round(1300 / 40) });
+      expect(v.highlights.some(h => h.start <= gt[8].start && h.end >= gt[8].end)).toBe(false);
+    });
+    test('a gap of exactly 2 words still joins; a gap of 3 does not', () => {
+      expect(runsOf(resolveSources(cl([pos(2, 8), pos(10, 17)]), { text: gtext, tokens: gt, blocked: none, settings: s }))).toEqual([[2, 8, 13], [10, 17, 13]]);
+      const far = resolveSources(cl([pos(2, 8), pos(11, 18)]), { text: gtext, tokens: gt, blocked: none, settings: s });
+      expect(far[0]).toMatchObject({ compared: false, spans: [] });
+    });
+    test('the group must still reach the minimum with its marked words only (3 + gap + 4 = 7 < 8): dropped', () => {
+      const out = resolveSources(cl([pos(2, 5), pos(6, 10)]), { text: gtext, tokens: gt, blocked: none, settings: s });
+      expect(out[0]).toMatchObject({ compared: false, spans: [] });
+    });
+    test('a quoted (blocked) word in the gap is never bridged', () => {
+      const blocked = none.map((_, i) => i === 8);
+      const out = resolveSources(cl([pos(2, 8), pos(9, 16)]), { text: gtext, tokens: gt, blocked, settings: s });
+      expect(out[0]).toMatchObject({ compared: false, spans: [] });
+    });
+    test('a run that reaches the minimum alone has no group mark; a short neighbour across a 1-word gap joins it', () => {
+      const out = resolveSources(cl([pos(2, 12), pos(20, 30)]), { text: gtext, tokens: gt, blocked: none, settings: s });
+      expect(runsOf(out)).toEqual([[2, 12, undefined], [20, 30, undefined]]);
+      expect(runsOf(resolveSources(cl([pos(2, 12), pos(13, 15)]), { text: gtext, tokens: gt, blocked: none, settings: s }))).toEqual([[2, 12, 12], [13, 15, 12]]);
+    });
+    test('Copyleaks positions on a different copy of the text (located by words), and Copyscape matched text: never bridged', () => {
+      const foreign = gtext.replace(/ /g, '  ');
+      const fpos = (a, b) => { const st = foreign.indexOf(`qg${a} `); const en = foreign.indexOf(`qg${b - 1}`) + `qg${b - 1}`.length; return { start: st, length: en - st }; };
+      const moved = resolveSources(cl([fpos(2, 8), fpos(9, 16)], foreign), { text: gtext, tokens: gt, blocked: none, settings: s });
+      expect(moved[0]).toMatchObject({ compared: false, spans: [] });
+      const cs = resolveSources({ sources: [{ kind: 'web', title: 'P', url: 'https://example.test/p', viewUrl: null, compared: true, matchedWords: 13,
+        fragments: [gt.slice(2, 8).map(x => x.w).join(' '), gt.slice(9, 16).map(x => x.w).join(' ')], passages: null }] },
+      { text: gtext, tokens: gt, blocked: none, settings: s });
+      expect(cs[0]).toMatchObject({ compared: false, spans: [] });
+    });
   });
   test('a url that is not http(s) is dropped', () => {
     const out = resolveSources({ sources: [{ kind: 'web', title: 'P', url: 'javascript:alert(1)', viewUrl: 'ftp://x', compared: false, matchedWords: 1 }] },

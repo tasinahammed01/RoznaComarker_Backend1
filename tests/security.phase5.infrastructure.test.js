@@ -27,6 +27,12 @@ describe('Phase 5 production infrastructure contracts', () => {
     expect(nginx).toContain('proxy_set_header X-Forwarded-For $remote_addr');
     expect(nginx).toContain('Content-Security-Policy-Report-Only');
     expect(nginx).not.toMatch(/add_header Content-Security-Policy\s+"/);
+    // Copyleaks webhooks: 10 MB bodies, proxied like location / with the overwritten X-Forwarded-For
+    const webhooks = (nginx.match(/location \/api\/similarity\/webhooks\/ \{[^}]*\}/u) || [''])[0];
+    expect(webhooks).toContain('client_max_body_size 10m;');
+    expect(webhooks).toContain('proxy_pass http://127.0.0.1:5000;');
+    expect(webhooks).toContain('proxy_set_header X-Forwarded-For $remote_addr;');
+    expect(webhooks).toContain('proxy_set_header X-Forwarded-Proto $scheme;');
   });
 
   test('external verifier is opt-in and package verification stays offline', () => {

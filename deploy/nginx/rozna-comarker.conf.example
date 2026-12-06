@@ -39,6 +39,23 @@ client_max_body_size 52m; # Express still enforces 10 MB/file and 50 MB aggregat
 proxy_hide_header Strict-Transport-Security;
 add_header Strict-Transport-Security "max-age=15552000; includeSubDomains" always;
 
+# Copyleaks webhooks (similarity): export files can reach 10 MB; same proxy settings as location / below.
+location /api/similarity/webhooks/ {
+    client_max_body_size 10m;
+    proxy_pass http://127.0.0.1:5000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Host $host;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+    proxy_connect_timeout 10s;
+    proxy_send_timeout 300s;
+    proxy_read_timeout 300s;
+}
+
 location = /api/notifications/stream {
     proxy_pass http://127.0.0.1:5000;
     proxy_http_version 1.1;

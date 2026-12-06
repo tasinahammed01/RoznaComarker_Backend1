@@ -4,6 +4,7 @@
  * READ-ONLY diagnostic of one essay's similarity report. Prints metadata only: counts, codes, timings and cost.
  *
  *   node scripts/similarityReportDiagnose.js --submission <submissionId>
+ *   node scripts/similarityReportDiagnose.js --copyleaks-balance     (the Copyleaks account's credit balance: the number only)
  *
  * Never printed: the essay text, a matched passage, a source title or URL, a name, an email, the provider username or key, the scan id,
  * or any id other than the submission id given. How:
@@ -12,17 +13,21 @@
  *  - every value is checked again before printing: a code must look like a code, a number must be a bounded number, else null.
  * The percentages are computed exactly as the teacher page computes them (exclusions and the teacher's minimum words applied on read).
  * Errors print the error name only. The connection string is read from MONGO_URI (the environment, or backend/.env), never printed.
+ * --copyleaks-balance signs in to Copyleaks (COPYLEAKS_EMAIL, COPYLEAKS_API_KEY) and asks for the balance (limited by Copyleaks to 10 calls per
+ * 15 minutes). It prints the number only; an error prints its code only; the database is not used.
  * Exit code: 0 found, 1 not found or error, 2 usage.
  */
 const path = require('path');
 const crypto = require('crypto');
-const { readSettings, providerName, similarityEnabled } = require('../src/services/similarity/policy');
+const { readSettings, providerName, similarityEnabled, testModeOn, blockedTestMode, webhookConfig } = require('../src/services/similarity/policy');
 const { computeView, withMinWords } = require('../src/services/similarity/overall');
 
 const ID = /^[a-f0-9]{24}$/iu;
 const CODE = /^[a-z][a-z0-9_]{0,63}$/iu;
 const SOURCE_ID = /^s\d{1,4}$/u;
-const USAGE = 'Usage: node scripts/similarityReportDiagnose.js --submission <submissionId>   (the id is 24 hexadecimal characters)\n';
+const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/u;
+const USAGE = 'Usage: node scripts/similarityReportDiagnose.js --submission <submissionId>   (the id is 24 hexadecimal characters)\n'
+  + '       node scripts/similarityReportDiagnose.js --copyleaks-balance\n';
 const LOCATE_KEYS = Object.freeze(['returned', 'withText', 'fragments', 'runsLocated', 'runsBelowMin', 'wordsLocated', 'fuzzyWords']);
 
 const code = value => (typeof value === 'string' && CODE.test(value) ? value : null);
@@ -39,10 +44,22 @@ const REPORT_FIELDS = Object.freeze(Object.fromEntries([
   'checks.at', 'checks.permitted', 'checks.permission', 'checks.permissionConfirmedAt', 'checks.refunded',
   'settings.excludeQuotes', 'settings.minMatchWords', 'text.sha256', 'text.words', 'text.origin',
   'sources.sourceId', 'sources.kind', 'sources.compared', 'sources.approxWords', 'sources.excluded', 'sources.spans.wordStart', 'sources.spans.wordEnd',
-  'job.attempts', 'job.charged', 'job.retried', 'job.spendUsd',
+  'sources.spans.groupWords', 'job.attempts', 'job.charged', 'job.retried', 'job.spendUsd', 'job.creditUnits', 'job.creditMonth',
   'providerAudit.provider', 'providerAudit.units', 'providerAudit.costUsd', 'providerAudit.resultCount', 'providerAudit.queryWords',
-  'providerAudit.errorId', 'providerAudit.at', 'providerAudit.locate'
+  'providerAudit.errorId', 'providerAudit.at', 'providerAudit.locate', 'providerAudit.testMode', 'providerAudit.partial'
 ].map(field => [field, 1])));
+
+/** The names (never the values) of the settings the provider still needs: missing, or set but not valid. */
+const present = (env, key) => Boolean(String(env[key] || '').trim());
+function missingSettings(name, env, settings) {
+  if (name === 'copyscape') return ['COPYSCAPE_USERNAME', 'COPYSCAPE_API_KEY'].filter(key => !present(env, key));
+  if (name !== 'copyleaks') return [];
+  const missing = ['COPYLEAKS_EMAIL', 'COPYLEAKS_API_KEY'].filter(key => !present(env, key));
+  if (!webhookConfig({ ...env, SIMILARITY_WEBHOOK_SECRET: 'x'.repeat(32) })) missing.push('SIMILARITY_WEBHOOK_BASE_URL');
+  if (String(env.SIMILARITY_WEBHOOK_SECRET || '').length < 32) missing.push('SIMILARITY_WEBHOOK_SECRET');
+  if (!settings.copyleaksUsdPerCredit) missing.push('SIMILARITY_COPYLEAKS_USD_PER_CREDIT');
+  return missing;
+}
 
 function environmentOf(env) {
   const { settings } = readSettings(env);
@@ -52,20 +69,24 @@ function environmentOf(env) {
     const adapter = name === 'none' ? null : require('../src/services/similarity/provider').providerByName(name);
     configured = Boolean(adapter && adapter.isConfigured(env, settings));
   } catch { configured = null; }
-  return { similarityEnabled: similarityEnabled(env), provider: name, configured, testMode: String(env.COPYSCAPE_TEST_MODE || '').trim().toLowerCase() === 'true',
-    fullComparisons: settings.fullComparisons, minMatchWords: settings.minMatchWords, maxWords: settings.maxWords, providerTimeoutMs: settings.providerTimeoutMs };
+  return { similarityEnabled: similarityEnabled(env), provider: name, configured, testMode: testModeOn(name, env), testModeBlockedBy: blockedTestMode(name, env),
+    missingSettings: missingSettings(name, env, settings), copyleaksMonthlyCredits: settings.copyleaksMonthlyCredits,
+    copyleaksMaxCreditsPerCheck: settings.copyleaksMaxCreditsPerCheck, fullComparisons: settings.fullComparisons, minMatchWords: settings.minMatchWords, maxWords: settings.maxWords, providerTimeoutMs: settings.providerTimeoutMs };
 }
 
-/** Spans as word runs only; anything malformed is skipped. */
+/** Spans as word runs only (with the group's word count of runs kept together, as the teacher page uses it); anything malformed is skipped. */
 const runsOf = source => (Array.isArray(source?.spans) ? source.spans : [])
   .filter(s => count(s?.wordStart) !== null && count(s?.wordEnd) !== null && s.wordEnd > s.wordStart)
-  .map(s => ({ wordStart: s.wordStart, wordEnd: s.wordEnd }));
+  .map(s => ({ wordStart: s.wordStart, wordEnd: s.wordEnd, ...(count(s.groupWords) ? { groupWords: s.groupWords } : {}) }));
 
-function hintsOf({ externalState, audit, stored, summary, essay }) {
+function hintsOf({ externalState, externalReason, audit, stored, summary, essay }) {
   const hints = [];
   if (['not_permitted', 'not_configured', 'skipped'].includes(externalState)) hints.push('EXTERNAL_NOT_RUN');
   if (['failed', 'expired'].includes(externalState)) hints.push('EXTERNAL_FAILED');
   if (['pending', 'submitted'].includes(externalState)) hints.push('EXTERNAL_PENDING');
+  if (externalReason === 'partial_results') hints.push('EXTERNAL_PARTIAL');
+  if (externalReason === 'reused_unchanged_text') hints.push('RESULT_REUSED');
+  if (audit?.testMode === true) hints.push('TEST_MODE_RESULT');
   if (externalState === 'completed' && audit) {
     const externalStored = summary.webStored + summary.repositoryStored;
     if (audit.resultCount === 0) hints.push('PROVIDER_RETURNED_NO_RESULTS');
@@ -99,7 +120,7 @@ async function diagnose(db, submissionId, { env = process.env, loadEssay } = {})
   const last = checks[checks.length - 1] || {};
   const rawAudit = report.providerAudit && typeof report.providerAudit === 'object' ? report.providerAudit : null;
   const audit = rawAudit ? { used: code(rawAudit.provider), queryWords: count(rawAudit.queryWords), resultCount: count(rawAudit.resultCount),
-    units: count(rawAudit.units), costUsd: usd(rawAudit.costUsd), errorId: code(rawAudit.errorId) } : null;
+    units: count(rawAudit.units), costUsd: usd(rawAudit.costUsd), errorId: code(rawAudit.errorId), testMode: flag(rawAudit.testMode), partial: flag(rawAudit.partial) } : null;
   const job = report.job || {};
   const stored = { sha256: typeof report.text?.sha256 === 'string' ? report.text.sha256 : null, words: count(report.text?.words), origin: code(report.text?.origin) };
 
@@ -123,7 +144,7 @@ async function diagnose(db, submissionId, { env = process.env, loadEssay } = {})
   const perSource = sources.map(s => {
     const row = rowOf.get(s.sourceId);
     const out = { sourceId: s.sourceId, kind: s.kind, compared: s.compared, excluded: s.excluded, spans: s.spans.length,
-      spanWords: s.spans.map(r => r.wordEnd - r.wordStart), spansBelowViewMin: s.spans.filter(r => r.wordEnd - r.wordStart < viewMin).length,
+      spanWords: s.spans.map(r => r.wordEnd - r.wordStart), spansBelowViewMin: s.spans.filter(r => (r.groupWords ?? r.wordEnd - r.wordStart) < viewMin).length,
       ownWords: row ? row.ownWords : 0, ownPercent: row ? row.ownPercent : null };
     if (!s.compared && s.approxWords !== null) out.approxWords = s.approxWords;
     return out;
@@ -150,7 +171,9 @@ async function diagnose(db, submissionId, { env = process.env, loadEssay } = {})
     permission: { lastCheck: code(last.permission), permitted: flag(last.permitted), noticeRecorded,
       teacherConfirmed: last.permission === 'teacher_confirmed' && Boolean(last.permissionConfirmedAt), checks: checks.length },
     provider: { used: audit ? audit.used : null, queryWords: audit ? audit.queryWords : null, resultCount: audit ? audit.resultCount : null,
-      units: audit ? audit.units : null, costUsd: audit ? audit.costUsd : null, estimatedUsd: usd(job.spendUsd), errorId: audit ? audit.errorId : null },
+      units: audit ? audit.units : null, costUsd: audit ? audit.costUsd : null, estimatedUsd: usd(job.spendUsd), errorId: audit ? audit.errorId : null,
+      testMode: audit ? audit.testMode : null, partial: audit ? audit.partial : null, credits: count(job.creditUnits, 1000),
+      creditMonth: typeof job.creditMonth === 'string' && MONTH.test(job.creditMonth) ? job.creditMonth : null },
     settings: { checkMinMatchWords: checkMin, viewMinMatchWords: viewMin, excludeQuotes: flag(report.settings?.excludeQuotes) },
     essay,
     sources: summary,
@@ -158,7 +181,7 @@ async function diagnose(db, submissionId, { env = process.env, loadEssay } = {})
     percent: { overall: computed.overallPercent, external: external.overallPercent, matchedWords: computed.matchedWords, totalWords: computed.totalWords },
     locate,
     timing: { requestToProviderMs: between(requestedAt, time(rawAudit?.at)), requestToCompletedMs: between(requestedAt, time(report.completedAt)) },
-    hints: hintsOf({ externalState, audit, stored, summary, essay }) };
+    hints: hintsOf({ externalState, externalReason: code(report.external?.reason), audit, stored, summary, essay }) };
 }
 
 async function defaultConnect() {
@@ -172,8 +195,28 @@ async function defaultConnect() {
 
 const defaultLoadEssay = submissionId => require('../src/services/similarity/internal.service').loadEssay(submissionId);
 
+/** --copyleaks-balance: the number only, or the error's code only. No database. */
+async function balance({ stdout, stderr, env, fetch }) {
+  const copyleaks = require('../src/services/similarity/providers/copyleaks');
+  const missing = ['COPYLEAKS_EMAIL', 'COPYLEAKS_API_KEY'].filter(key => !present(env, key));
+  if (missing.length) { stderr.write(`Copyleaks is not configured (missing: ${missing.join(', ')}).\n`); return 1; }
+  try {
+    const amount = await copyleaks.creditBalance({ env, settings: readSettings(env).settings, ...(fetch ? { fetch } : {}) });
+    stdout.write(`${amount}\n`);
+    return 0;
+  } catch (error) {
+    stderr.write(`Could not read the Copyleaks balance (${code(error?.code) || 'error'}).\n`);
+    return 1;
+  }
+}
+
 async function main(argv, io = {}) {
   const stdout = io.stdout || process.stdout, stderr = io.stderr || process.stderr, connect = io.connect || defaultConnect;
+  if (Array.isArray(argv) && argv[0] === '--copyleaks-balance') {
+    if (argv.length !== 1) { stderr.write(USAGE); return 2; }
+    if (!io.env) require('dotenv').config({ path: path.join(__dirname, '..', '.env'), quiet: true });   // does not override variables already set
+    return balance({ stdout, stderr, env: io.env || process.env, fetch: io.fetch });
+  }
   if (!Array.isArray(argv) || argv.length !== 2 || argv[0] !== '--submission' || !ID.test(argv[1])) { stderr.write(USAGE); return 2; }
   let connection;
   try {

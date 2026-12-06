@@ -41,6 +41,8 @@ and an Open link; any other submission shows only that label and its percentage.
 | `COPYLEAKS_SANDBOX` | false | `true`: Copyleaks sandbox (mock results, no credits). Only with `NODE_ENV` `development` or `test`. |
 | `SIMILARITY_COPYLEAKS_USD_PER_CREDIT` | none | Your plan's price per credit (1 credit = 250 words). Copyleaks does not run without it. |
 | `SIMILARITY_COPYLEAKS_RETENTION_HOURS` | 24 | Copyleaks keeps a scan this long (we also delete it after its export). |
+| `SIMILARITY_COPYLEAKS_MONTHLY_CREDITS` | 90 | The app's own stop on Copyleaks credits per UTC calendar month; past it the internet check is skipped (`monthly_credits_reached`). |
+| `SIMILARITY_COPYLEAKS_MAX_CREDITS_PER_CHECK` | 4 | An essay that needs more credits (more than 4 x 250 = 1,000 words) gets no internet check (`too_long_for_internet`). |
 | `SIMILARITY_WEBHOOK_BASE_URL` | none | Public HTTPS base of this API, e.g. `https://api.example.com` (Copyleaks only). |
 | `SIMILARITY_WEBHOOK_SECRET` | none | 32+ random characters (Copyleaks only). |
 | `SIMILARITY_WEBHOOK_BODY_LIMIT` | 10mb | JSON limit of the webhook routes (export files can be large). |
@@ -116,15 +118,66 @@ export-completed webhook -> the report is completed and the scan deleted (`PATCH
 What it needs before it can run:
 
 - A **public HTTPS endpoint** reaching this API: `SIMILARITY_WEBHOOK_BASE_URL` + `/api/similarity/webhooks/copyleaks/...`.
-  Nginx: allow request bodies up to 10 MB on that location, for example
-  `location /api/similarity/webhooks/ { client_max_body_size 10m; proxy_pass ...; }` (the default 1 MB would refuse large export files).
+  Nginx (backend vhost, before `location /`; the same block is in `deploy/nginx/rozna-comarker.conf.example`): bodies up to 10 MB, the
+  same proxy settings as `location /`. The route itself parses JSON up to `SIMILARITY_WEBHOOK_BODY_LIMIT` (10mb).
+
+      location /api/similarity/webhooks/ {
+          client_max_body_size 10m;
+          proxy_pass http://127.0.0.1:5000;
+          proxy_http_version 1.1;
+          proxy_set_header Host $host;
+          proxy_set_header X-Real-IP $remote_addr;
+          proxy_set_header X-Forwarded-For $remote_addr;
+          proxy_set_header X-Forwarded-Proto $scheme;
+          proxy_set_header X-Forwarded-Host $host;
+          proxy_set_header Upgrade $http_upgrade;
+          proxy_set_header Connection $connection_upgrade;
+          proxy_connect_timeout 10s;
+          proxy_send_timeout 300s;
+          proxy_read_timeout 300s;
+      }
+
 - A **shared secret** `SIMILARITY_WEBHOOK_SECRET` (32+ characters). Every callback must carry it in `X-Similarity-Webhook-Secret`
   (we set it on the status webhook, every export upload and the export-completed webhook); status events must also carry the signed
   `developerPayload` (HMAC of the scan id). Anything else gets 404. Optional extra hardening: Copyleaks client certificates or, on
   Enterprise, its static IP list in the firewall.
 - `SIMILARITY_COPYLEAKS_USD_PER_CREDIT` from your plan.
 
-Until all of these are set, the provider reports "not configured" and the webhook routes answer 404.
+Until all of these are set, the provider reports "not configured" and the webhook routes answer 404. While a provider is selected but not
+set up, students and guests see no percentage (it would cover Rubrilo only); the teacher still sees it.
+
+### How a Copyleaks check behaves
+
+- **Privacy:** every submit says explicitly `scanning.copyleaksDb: { includeMySubmissions: false, includeOthersSubmissions: false }` and
+  `indexing.copyleaksDb: false`: the essay is never compared with, or added to, the Shared Data Hub. If the account refuses that (error 46
+  `no_repos_or_db_to_index`), the check fails with that code.
+- **One scan id per check,** kept across retries: a submit that timed out and is sent again is never scanned (or charged) twice.
+- **The scan is deleted** at Copyleaks (purge) at every end: export done, error, no results, retries used up, expired.
+- **Partial results:** when part of the export did not arrive, the report completes with what did; the teacher sees `partial_results`, the
+  student sees no percentage.
+- **Out of credits** (`insufficient_credits`, `no_credits`, `institution_subscription_expired`, `msg_team_error`): the check shows
+  `out_of_credits` and Copyleaks is paused until the next UTC day. **Sign-in refused:** `service_unavailable`, paused 15 minutes. The pause
+  is stored in the database (`similarityusages`, scope `pause:copyleaks`), so a PM2 restart does not clear it: lift it with the limits
+  script below once credits are bought.
+- **Credits:** a check reserves `ceil(words / 250)` credits (at least 1) in this UTC month's counter before it is sent, and the counter is
+  settled to the credits Copyleaks reports for the scan; nothing charged, nothing counted. The counter is the app's safety stop by UTC
+  calendar month: the Copyleaks billing month may start on another day, and **the balance at Copyleaks is the source of truth**.
+- **Unchanged essay checked again:** the same submission's own last full internet result is reused (no scan, no credit; reason
+  `reused_unchanged_text`) when the text is unchanged, the provider is the same and it was not a sandbox result. Never another
+  submission's result, even with identical text. A retry always scans again.
+- **Short matches:** Copyleaks positions on the essay are joined across up to 2 words Copyleaks did not mark to decide whether a match
+  reaches `SIMILARITY_MIN_MATCH_WORDS` (counting only marked words); the gap words are never highlighted or counted.
+
+### Tools (read only unless stated)
+
+    node scripts/similarityReportDiagnose.js --submission <id>    one report: state, reason, provider, test mode, partial, credits, hints
+    node scripts/similarityReportDiagnose.js --copyleaks-balance  the Copyleaks account's credit balance, the number only
+    node scripts/similarityCopyleaksLimits.js                     the pause, this month's counter and the two limits
+    node scripts/similarityCopyleaksLimits.js --lift-pause        removes the pause (asks you to type: lift pause)
+    node scripts/similarityCopyleaksLimits.js --set-credits <n>   sets this month's counter (asks you to type: set credits <n>)
+
+`--copyleaks-balance` is limited by Copyleaks to 10 calls per 15 minutes. Diagnose lists the **names** of missing Copyleaks settings
+(`environment.missingSettings`), never their values.
 
 **Copyleaks sandbox check (once the webhook is public; on a development server, `NODE_ENV=development`):** set `COPYLEAKS_SANDBOX=true`, `SIMILARITY_PROVIDER=copyleaks`, run one check on a
 synthetic essay, and confirm the report completes. Sandbox results are mock data; then one real check on a synthetic essay to confirm
@@ -142,4 +195,5 @@ Copyleaks and need a separate consent decision.
 ## Caps and costs per check (estimates)
 
 Copyscape: 300 words 4 cents, 500 words 6 cents, 1,000 words 11 cents. Copyleaks: 1 credit per 250 words at your plan's price. The daily
-caps bound one teacher to `SIMILARITY_DAILY_CHECKS_PER_TEACHER` checks; the global stop bounds everyone together.
+caps bound one teacher to `SIMILARITY_DAILY_CHECKS_PER_TEACHER` checks; the global stop bounds everyone together. For Copyleaks the
+monthly stop (`SIMILARITY_COPYLEAKS_MONTHLY_CREDITS`) and the per-check maximum (`SIMILARITY_COPYLEAKS_MAX_CREDITS_PER_CHECK`) apply too.

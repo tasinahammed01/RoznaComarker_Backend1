@@ -14,7 +14,8 @@ const spanSchema = new Schema({
   start: { type: Number, min: 0, required: true },   // characters on the canonical text, end exclusive
   end: { type: Number, min: 0, required: true },
   wordStart: { type: Number, min: 0, required: true }, // word indexes on the canonical text, end exclusive
-  wordEnd: { type: Number, min: 0, required: true }
+  wordEnd: { type: Number, min: 0, required: true },
+  groupWords: { type: Number, min: 1 }               // Copyleaks runs kept together across a short gap: the group's marked words
 }, { _id: false });
 
 const sourceSchema = new Schema({
@@ -97,18 +98,24 @@ const reportSchema = new Schema({
     charged: { type: Boolean, default: false },        // the provider may have charged: the daily check is not given back
     spendUsd: { type: Number, min: 0 },                // the estimated spend reserved in that day's global total
     spendDay: { type: String, maxlength: 10 },
-    retried: { type: Boolean, default: false }         // the one retry of this check was used
+    creditUnits: { type: Number, min: 0 },             // provider credits reserved by this check (settled to the real count)
+    creditMonth: { type: String, maxlength: 7 },       // the UTC month they were counted in (YYYY-MM)
+    creditProvider: { type: String, maxlength: 32 },
+    retried: { type: Boolean, default: false },        // the one retry of this check was used
+    reuseExternal: Boolean                             // this check reuses the report's own internet result (unchanged essay)
   },
   // Teacher-only audit (never in a student or guest response): provider, scan id, units, estimated cost, counts. No raw payload.
   providerAudit: {
     type: new Schema({
       provider: { type: String, maxlength: 32 },
+      testMode: Boolean,                               // the provider's test mode (Copyleaks sandbox): not a real check
       externalRef: { type: String, maxlength: 64 },
       units: Number,
       costUsd: Number,
       resultCount: Number,
       queryWords: Number,
       errorId: { type: String, maxlength: 64 },
+      partial: Boolean,                                // some provider results never arrived (shown as found but not compared)
       at: Date,
       // How the provider's matches were placed on the essay (provider.js resolveSources): counts only, for scripts/similarityReportDiagnose.js.
       locate: {

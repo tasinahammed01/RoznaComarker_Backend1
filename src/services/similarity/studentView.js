@@ -5,7 +5,7 @@
 // (views.js liveFigures: the teacher's exclusions and minimum words applied on read).
 const crypto = require('crypto');
 const SimilarityReport = require('../../models/SimilarityReport');
-const { similarityEnabled, readSettings } = require('./policy');
+const { similarityEnabled, readSettings, providerName } = require('./policy');
 const { liveFigures } = require('./views');
 const internal = require('./internal.service');
 
@@ -20,6 +20,11 @@ async function studentSimilarity(submissionId, env = process.env) {
   const report = await SimilarityReport.findOne({ submissionId }).select('status studentVisible external sources settings viewMinMatchWords text').lean();
   if (!report || report.status !== 'completed' || report.studentVisible !== true) return { ...HIDDEN };
   if (INCOMPLETE_EXTERNAL.includes(report.external?.state)) return { ...HIDDEN };
+  // an internet provider is selected but was not set up for this check: the percentage covers Rubrilo only (with no provider, none, that
+  // is the normal state and it stays shown)
+  if (report.external?.state === 'not_configured' && providerName(env) !== 'none') return { ...HIDDEN };
+  // completed with only part of the provider's results: the percentage would be incomplete too
+  if (report.external?.reason === 'partial_results') return { ...HIDDEN };
   const essay = await internal.loadEssay(submissionId);
   if (!essay || !essay.tokens.length) return { ...HIDDEN };
   // the essay changed after the check: the stored matches no longer describe it

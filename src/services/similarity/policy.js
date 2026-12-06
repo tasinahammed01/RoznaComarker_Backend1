@@ -45,6 +45,10 @@ const INTEGERS = Object.freeze([
   ['SIMILARITY_PROVIDER_DEADLINE_MINUTES', 'providerDeadlineMinutes', 60, 5, 1440],
   // Copyleaks keeps a scan this many hours after it completes (the API allows 1-2880); we also delete it once its export arrives.
   ['SIMILARITY_COPYLEAKS_RETENTION_HOURS', 'copyleaksRetentionHours', 24, 1, 2880],
+  // Copyleaks credits (1 credit = 250 words or part): a stop per UTC calendar month for all checks together (the account's own billing month
+  // may differ; its balance is the truth), and the most one check may use (4 = 1,000 words; a longer essay gets no internet check).
+  ['SIMILARITY_COPYLEAKS_MONTHLY_CREDITS', 'copyleaksMonthlyCredits', 90, 1, 100000],
+  ['SIMILARITY_COPYLEAKS_MAX_CREDITS_PER_CHECK', 'copyleaksMaxCreditsPerCheck', 4, 1, 80],
   // Common phrasing for one task: a 5-word sequence found in this share of the assignment's essays (with at least this many essays) is ignored.
   ['SIMILARITY_COMMON_SHARE_PERCENT', 'commonSharePercent', 30, 5, 100],
   ['SIMILARITY_COMMON_MIN_ESSAYS', 'commonMinEssays', 5, 2, 1000]

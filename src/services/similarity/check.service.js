@@ -9,7 +9,7 @@ const crypto = require('crypto');
 const mongoose = require('mongoose');
 const SimilarityReport = require('../../models/SimilarityReport');
 const Submission = require('../../models/Submission');
-const { similarityEnabled, providerName, blockedTestMode, readSettings, webhookConfig } = require('./policy');
+const { similarityEnabled, providerName, testModeOn, blockedTestMode, readSettings, webhookConfig } = require('./policy');
 const { getProvider, providerByName, resolveSources, ProviderError, SOURCE_LABELS } = require('./provider');
 const internal = require('./internal.service');
 const usage = require('./usage');
@@ -53,6 +53,19 @@ async function checksLeftToday(teacherId, ctx) {
 }
 
 /**
+ * May a new check of this essay reuse the internet result its own report already holds (no new scan, no credit)? Only this submission's
+ * report (it is looked up by this submission's id: never another submission's, student's, assignment's or teacher's), only when its last
+ * internet check completed in full (not partial), by the provider in use now and not on its test mode, and the essay's text is unchanged
+ * since (same hash). The run checks the hash again.
+ */
+function reusableExternal(existing, essay, env) {
+  return Boolean(existing && String(existing.submissionId) === String(essay.submission._id) && existing.status === 'completed'
+    && existing.external?.state === 'completed' && existing.external?.reason !== 'partial_results'
+    && existing.providerAudit?.provider === providerName(env) && existing.providerAudit?.testMode !== true
+    && existing.text?.sha256 && existing.text.sha256 === sha256(essay.text));
+}
+
+/**
  * The owning teacher asks for a check. { ok: true, report } or { ok: false, code: not_found | not_eligible (reason) | in_progress |
  * submission_cap | daily_cap }. The same requestId again returns the same check.
  */
@@ -65,7 +78,7 @@ async function requestCheck({ userId, submissionId, requestId, confirmPermission
   if (!essay.tokens.length) return fail('not_eligible', { reason: 'no_text' });
   if (!essay.eligible) return fail('not_eligible', { reason: 'transcript_not_confirmed' });
   if (essay.tokens.length > settings.maxWords) return fail('not_eligible', { reason: 'too_long' });
-  const existing = await SimilarityReport.findOne({ submissionId: essay.submission._id }).lean();
+  const existing = await SimilarityReport.findOne({ submissionId: essay.submission._id }).select('+providerAudit').lean();
   if (existing && existing.lastRequestId === requestId) return { ok: true, report: existing };
   if (existing && ACTIVE.includes(existing.status)) return fail('in_progress', { report: existing });
   if ((existing?.checks?.length || 0) >= settings.checksPerSubmission) return fail('submission_cap');
@@ -73,13 +86,15 @@ async function requestCheck({ userId, submissionId, requestId, confirmPermission
   if (!await usage.reserveCheck(userId, settings.dailyChecksPerTeacher, at)) return fail('daily_cap');
   const permission = await externalPermission(essay.submission._id, confirmPermission);
   const permitted = permission !== 'none';
+  const reuseExternal = permitted && reusableExternal(existing, essay, env);
   try {
     const report = await SimilarityReport.findOneAndUpdate(
       { submissionId: essay.submission._id, status: { $nin: ACTIVE }, 'checks.requestId': { $ne: requestId } },
       { $set: { assignmentId: essay.submission.assignment, classId: essay.submission.class, teacherId: essay.klass.teacher, status: 'queued',
         inQueue: true, nextAttemptAt: at, lastRequestId: requestId, external: { state: permitted ? 'pending' : 'not_permitted' }, errorCode: null,
-        'job.attempts': 0, 'job.charged': false, 'job.spendUsd': 0, 'job.spendDay': null, 'job.submittedAt': null, 'job.deadlineAt': null, 'job.resentAt': null,
-        'job.retried': false },
+        'job.attempts': 0, 'job.charged': false, 'job.spendUsd': 0, 'job.spendDay': null, 'job.creditUnits': 0, 'job.creditMonth': null, 'job.creditProvider': null,
+        'job.submittedAt': null, 'job.deadlineAt': null, 'job.resentAt': null,
+        'job.retried': false, 'job.reuseExternal': reuseExternal },
       $unset: { 'job.externalRef': 1, providerPending: 1 }, $inc: { revision: 1 },
       $push: { checks: { at, by: userId, requestId, textSha256: sha256(essay.text), day: usage.dayOf(at), permitted, permission,
         ...(permission === 'teacher_confirmed' ? { permissionConfirmedBy: userId, permissionConfirmedAt: at } : {}) } } },
@@ -112,7 +127,8 @@ async function retryCheck({ userId, submissionId, requestId }, ctx) {
     { submissionId: essay.submission._id, $or: [{ status: { $in: ['failed', 'expired'] } }, { status: 'completed', 'external.state': { $in: ['failed', 'expired'] } }],
       'job.retried': { $ne: true } },
     { $set: { status: 'queued', inQueue: true, nextAttemptAt: at, lastRequestId: requestId, errorCode: null, 'job.attempts': 0, 'job.charged': false,
-      'job.spendUsd': 0, 'job.spendDay': null, 'job.deadlineAt': null, 'job.resentAt': null, 'job.retried': true },
+      'job.spendUsd': 0, 'job.spendDay': null, 'job.creditUnits': 0, 'job.creditMonth': null, 'job.creditProvider': null, 'job.deadlineAt': null,
+      'job.resentAt': null, 'job.retried': true, 'job.reuseExternal': false },
     $unset: { 'job.externalRef': 1, providerPending: 1 }, $inc: { revision: 1 } },
     { returnDocument: 'after', lean: true });
   if (!report) return fail('not_retryable');
@@ -143,7 +159,7 @@ async function claimNext(ctx) {
   return SimilarityReport.findOneAndUpdate(
     { inQueue: true, $or: [{ status: 'queued', nextAttemptAt: { $lte: at } }, { status: 'running', 'job.leaseUntil': { $lt: at } }] },
     { $set: { status: 'running', 'job.leaseUntil': new Date(at.getTime() + LEASE_MS), 'job.attemptKey': crypto.randomUUID() }, $inc: { 'job.attempts': 1 } },
-    { sort: { nextAttemptAt: 1 }, returnDocument: 'after', lean: true }).select('+job.attemptKey');
+    { sort: { nextAttemptAt: 1 }, returnDocument: 'after', lean: true }).select('+job.attemptKey +job.externalRef');
 }
 
 const textOf = essay => ({ sha256: sha256(essay.text), chars: essay.text.length, words: essay.tokens.length, origin: essay.origin });
@@ -156,11 +172,35 @@ async function finish(filter, { sources, external, essay, settings, audit }, ctx
   return SimilarityReport.updateOne(filter, { $set: set, $unset: { inQueue: 1, nextAttemptAt: 1, providerPending: 1, 'job.leaseUntil': 1 }, $inc: { revision: 1 } });
 }
 
-const auditOf = (provider, result, ref, ctx, locate) => ({ provider: provider.name, externalRef: ref || undefined, units: result?.units, costUsd: result?.costUsd,
-  resultCount: result?.resultCount, queryWords: result?.queryWords, at: now(ctx), ...(locate ? { locate } : {}) });
+// testMode: the check ran on the provider's test mode (Copyleaks sandbox, Copyscape example text, the stub): its result is not a real check.
+const auditOf = (provider, result, ref, ctx, locate, testMode) => ({ provider: provider.name, testMode: Boolean(testMode), externalRef: ref || undefined, units: result?.units, costUsd: result?.costUsd,
+  resultCount: result?.resultCount, queryWords: result?.queryWords, at: now(ctx), ...(locate ? { locate } : {}),
+  ...(typeof result?.partial === 'boolean' ? { partial: result.partial } : {}) });
 
+// A provider failure that says the account cannot scan now: a clear reason for the teacher, and a pause so nothing more is sent meanwhile.
+// Out of credits: until the next UTC day. Sign-in refused: 15 minutes. Any other code is kept as it is, without a pause.
+const AUTH_PAUSE_MS = 15 * 60 * 1000;
+const nextUtcDay = at => new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate() + 1));
+async function classifyFailure(provider, code, at) {
+  const kind = provider?.failureKind?.(code);
+  const failure = kind === 'out_of_credits' ? { reason: 'out_of_credits', until: nextUtcDay(at) }
+    : kind === 'auth' ? { reason: 'service_unavailable', until: new Date(at.getTime() + AUTH_PAUSE_MS) } : { reason: code, until: null };
+  if (failure.until) await usage.pauseProvider(provider.name, failure.reason, failure.until);
+  return failure.reason;
+}
+
+// The spend and the provider credits a check reserved, given back (nothing was charged).
+const releaseCreditsOf = job => (job?.creditUnits > 0 && job.creditMonth && job.creditProvider
+  ? usage.adjustCredits(job.creditProvider, -job.creditUnits, job.creditMonth) : null);
 async function releaseSpendOf(report) {
   if (report.job?.spendUsd > 0 && report.job?.spendDay) await usage.adjustSpend(-report.job.spendUsd, report.job.spendDay);
+  await releaseCreditsOf(report.job);
+}
+/** The credits reserved, settled to the provider's real count (e.g. scannedDocument.credits). */
+async function settleCredits(filter, job, units) {
+  if (!Number.isFinite(units) || !job?.creditMonth || !job.creditProvider || units === job.creditUnits) return;
+  await usage.adjustCredits(job.creditProvider, units - (job.creditUnits || 0), job.creditMonth);
+  await SimilarityReport.updateOne(filter, { $set: { 'job.creditUnits': units } });
 }
 
 /** Runs one claimed report. */
@@ -183,18 +223,39 @@ async function runClaimed(report, ctx) {
   const done = (externalSources, external, audit) => finish(mine, { sources: numberSources(report.sources, externalSources, internalSources), external, essay,
     settings, audit }, ctx);
   if (report.external?.state !== 'pending') return done([], report.external || { state: 'skipped' });
+  // the essay is unchanged since its own last full internet check: that result again (the audit stays the one of that scan)
+  if (report.job.reuseExternal === true && report.text?.sha256 === sha256(essay.text)) {
+    return done((report.sources || []).filter(s => s.kind !== 'internal'), { state: 'completed', reason: 'reused_unchanged_text' });
+  }
   const provider = getProvider(env);
   if (!provider || !provider.isConfigured(env, settings)) return done([], { state: 'not_configured' });
+  const paused = await usage.providerPause(provider.name, now(ctx));
+  if (paused) return done([], { state: 'skipped', reason: paused });
   const at = now(ctx);
+  // a provider billed in credits (Copyleaks): the most one check may use, and the stop per UTC month, counted in the database
+  const budget = provider.budget?.(settings) || null;
+  const { units, usd } = provider.estimate(essay.tokens.length, settings);
+  if (budget && units > budget.perCheck) return done([], { state: 'skipped', reason: 'too_long_for_internet' });
   let spendUsd = report.job.spendUsd || 0;
   let spendDay = report.job.spendDay;
+  const job = { ...report.job };
   if (!spendDay) {
-    const estimate = provider.estimate(essay.tokens.length, settings).usd;
-    if (!await usage.reserveSpend(estimate, settings.dailySpendUsd, at)) return done([], { state: 'skipped', reason: 'daily_spend_reached' });
-    spendUsd = estimate; spendDay = usage.dayOf(at);
-    await SimilarityReport.updateOne(mine, { $set: { 'job.spendUsd': spendUsd, 'job.spendDay': spendDay } });
+    if (budget && !await usage.reserveCredits(provider.name, units, budget.monthly, at)) return done([], { state: 'skipped', reason: 'monthly_credits_reached' });
+    const credits = budget ? { creditUnits: units, creditMonth: usage.monthOf(at), creditProvider: provider.name } : {};
+    if (!await usage.reserveSpend(usd, settings.dailySpendUsd, at)) {
+      await releaseCreditsOf(credits);
+      return done([], { state: 'skipped', reason: 'daily_spend_reached' });
+    }
+    spendUsd = usd; spendDay = usage.dayOf(at);
+    Object.assign(job, credits);
+    await SimilarityReport.updateOne(mine, { $set: { 'job.spendUsd': spendUsd, 'job.spendDay': spendDay,
+      ...Object.fromEntries(Object.entries(credits).map(([key, value]) => [`job.${key}`, value])) } });
   }
-  const scanId = `rb${crypto.randomBytes(12).toString('hex')}`;
+  const testMode = testModeOn(provider.name, env);
+  // One scan id per check, kept across retries: a submit that timed out may have been accepted (and charged), so a retry sends the same
+  // id and the provider does not start a second scan. A new check or the teacher's retry starts without one.
+  const scanId = report.job.externalRef || `rb${crypto.randomBytes(12).toString('hex')}`;
+  if (!report.job.externalRef) await SimilarityReport.updateOne(mine, { $set: { 'job.externalRef': scanId } });
   let out;
   try {
     out = await provider.submit({ text: essay.text, words: essay.tokens.length, scanId }, { env, settings, fetch: ctx.fetch });
@@ -205,15 +266,18 @@ async function runClaimed(report, ctx) {
         ...(providerError.charged ? { 'job.charged': true } : {}) }, $unset: { 'job.leaseUntil': 1 } });
       return;
     }
-    if (!providerError.charged && !report.job.charged) await usage.adjustSpend(-spendUsd, spendDay);
+    if (!providerError.charged && !report.job.charged) { await usage.adjustSpend(-spendUsd, spendDay); await releaseCreditsOf(job); }
     logger.warn?.({ event: 'similarity.provider.failed', provider: provider.name, code: providerError.code });
-    return done([], { state: 'failed', reason: providerError.code }, { provider: provider.name, errorId: providerError.code, at });
+    const reason = await classifyFailure(provider, providerError.code, at);
+    // a submit that may have reached the provider (a timeout): delete what it may have created
+    if ((providerError.charged || report.job.charged) && provider.remove) await provider.remove(scanId, { env, settings, fetch: ctx.fetch });
+    return done([], { state: 'failed', reason }, { provider: provider.name, testMode, errorId: providerError.code, at });
   }
   if (out.state === 'submitted') {
     const deadline = readSettings(env).settings.providerDeadlineMinutes * 60 * 1000;
     await SimilarityReport.updateOne(mine, { $set: { status: 'submitted', external: { state: 'submitted' }, 'job.externalRef': out.externalRef,
       'job.submittedAt': at, 'job.deadlineAt': new Date(at.getTime() + deadline), 'job.charged': true, providerPending: out.pending || {},
-      providerAudit: { provider: provider.name, externalRef: out.externalRef, at }, sources: numberSources(report.sources, [], internalSources),
+      providerAudit: { provider: provider.name, testMode, externalRef: out.externalRef, at }, sources: numberSources(report.sources, [], internalSources),
       text: textOf(essay), settings: { excludeQuotes: settings.excludeQuotes, minMatchWords: settings.minMatchWords, internalScope: settings.internalScope } },
       $unset: { 'job.leaseUntil': 1 }, $inc: { revision: 1 } });
     return;
@@ -222,7 +286,7 @@ async function runClaimed(report, ctx) {
   if (Number.isFinite(result.costUsd) && result.costUsd !== spendUsd) await usage.adjustSpend(result.costUsd - spendUsd, spendDay);
   const locate = {};
   const externalSources = resolveSources(result, { text: essay.text, tokens: essay.tokens, blocked, settings, stats: locate });
-  return done(externalSources, { state: 'completed' }, auditOf(provider, result, null, ctx, locate));
+  return done(externalSources, { state: 'completed' }, auditOf(provider, result, null, ctx, locate, testMode));
 }
 
 /** Claims and runs up to BATCH queued (or abandoned) checks. Returns how many ran. */
@@ -256,7 +320,8 @@ async function applyOutcome(report, outcome, ctx) {
   if (outcome.state === 'waiting') { await SimilarityReport.updateOne(filter, { $set: { providerPending: outcome.pending } }); return; }
   if (outcome.state === 'failed') {
     if (outcome.charged === false) await releaseSpendOf(report);
-    await finish(filter, { sources: internalSources, external: { state: 'failed', reason: String(outcome.errorId || 'provider_error').slice(0, 64) },
+    const reason = await classifyFailure(providerByName(audit.provider), String(outcome.errorId || 'provider_error').slice(0, 64), now(ctx));
+    await finish(filter, { sources: internalSources, external: { state: 'failed', reason },
       audit: { ...audit, errorId: outcome.errorId, at: now(ctx) } }, ctx);
     return;
   }
@@ -269,11 +334,13 @@ async function applyOutcome(report, outcome, ctx) {
   if (Number.isFinite(result.costUsd) && report.job.spendDay && result.costUsd !== report.job.spendUsd) {
     await usage.adjustSpend(result.costUsd - (report.job.spendUsd || 0), report.job.spendDay);
   }
+  await settleCredits(filter, report.job, result.units);
   const locate = {};
   const externalSources = resolveSources(result, { text: essay.text, tokens: essay.tokens, blocked, settings, stats: locate });
   const provider = providerByName(audit.provider) || { name: audit.provider };
-  await finish(filter, { sources: numberSources(report.sources, externalSources, internalSources), external: { state: 'completed' },
-    audit: auditOf(provider, result, report.job.externalRef, ctx, locate) }, ctx);
+  await finish(filter, { sources: numberSources(report.sources, externalSources, internalSources),
+    external: { state: 'completed', ...(result.partial ? { reason: 'partial_results' } : {}) },
+    audit: auditOf(provider, result, report.job.externalRef, ctx, locate, audit.testMode) }, ctx);
 }
 
 const copyleaksReady = env => similarityEnabled(env) && providerName(env) === 'copyleaks' && Boolean(webhookConfig(env)) && !blockedTestMode('copyleaks', env);
@@ -338,6 +405,7 @@ async function sweep(ctx = {}) {
           'job.deadlineAt': new Date(at.getTime() + settings.providerDeadlineMinutes * 60 * 1000) } });
         continue;
       }
+      if (provider?.remove) await provider.remove(report.job.externalRef, pctx);
       await SimilarityReport.updateOne(submittedFilter(report.job.externalRef), { $set: { status: 'expired', external: { state: 'expired' }, completedAt: at },
         $unset: { inQueue: 1, nextAttemptAt: 1, providerPending: 1 }, $inc: { revision: 1 } });
     } catch (error) {
