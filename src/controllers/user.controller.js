@@ -3,9 +3,6 @@ const mongoose = require('mongoose');
 const User = require('../models/user.model');
 const Class = require('../models/class.model');
 const Membership = require('../models/membership.model');
-const Submission = require('../models/Submission');
-const SubmissionFeedback = require('../models/SubmissionFeedback');
-const { evaluationPolicyHash } = require('../services/teacherEvaluationPolicy.service');
 const logger = require('../utils/logger');
 
 const { ensureActivePlan } = require('../middlewares/usage.middleware');
@@ -59,39 +56,6 @@ function clampNumber(value, { min, max, fallback }) {
   const n = typeof value === 'number' ? value : Number(value);
   if (!Number.isFinite(n)) return fallback;
   return Math.max(min, Math.min(max, n));
-}
-
-function normalizeAiConfigPayload(payload) {
-  const obj = payload && typeof payload === 'object' ? payload : {};
-
-  const strictnessRaw = typeof obj.strictness === 'string'
-    ? obj.strictness.trim().toLowerCase()
-    : typeof obj.mode === 'string'
-      ? obj.mode.trim().toLowerCase()
-      : null;
-  const strictnessAllowed = ['friendly', 'balanced', 'strict'];
-  const strictness = strictnessAllowed.includes(String(strictnessRaw)) ? String(strictnessRaw) : undefined;
-
-  const checksObj = obj.checks && typeof obj.checks === 'object'
-    ? obj.checks
-    : {
-        grammarSpelling: obj.grammarSpelling,
-        coherenceLogic: obj.coherenceLogic,
-        factChecking: obj.factChecking
-      };
-  const checks = {
-    ...(typeof checksObj.grammarSpelling === 'boolean' ? { grammarSpelling: checksObj.grammarSpelling } : {}),
-    ...(typeof checksObj.coherenceLogic === 'boolean' ? { coherenceLogic: checksObj.coherenceLogic } : {}),
-    ...(typeof checksObj.factChecking === 'boolean' ? { factChecking: checksObj.factChecking } : {})
-  };
-
-  const hasAnyChecks = Object.values(checks).some((v) => typeof v === 'boolean');
-  if (!strictness && !hasAnyChecks) return null;
-
-  return {
-    ...(strictness ? { strictness } : {}),
-    ...(hasAnyChecks ? { checks } : {})
-  };
 }
 
 function normalizeClassroomDefaultsPayload(payload) {
@@ -203,14 +167,13 @@ async function getMe(req, res) {
 
 async function updateMe(req, res) {
   let failureStage = 'request_processing';
-  let evaluationPropagation = null;
   try {
     const user = req && req.user;
     if (!user) {
       return sendError(res, 401, 'Unauthorized');
     }
 
-    const { displayName, institution, bio, aiConfig, classroomDefaults } = req.body || {};
+    const { displayName, institution, bio, classroomDefaults } = req.body || {};
 
     if (typeof displayName === 'string') {
       user.displayName = displayName.trim();
@@ -224,21 +187,8 @@ async function updateMe(req, res) {
       user.bio = bio.trim();
     }
 
-    const previousPolicyHash = evaluationPolicyHash(user.aiConfig);
-    const nextAiConfig = normalizeAiConfigPayload(aiConfig);
-    if (nextAiConfig) {
-      const currentAiConfig = user.aiConfig && typeof user.aiConfig === 'object'
-        ? user.aiConfig.toObject?.() || user.aiConfig
-        : {};
-      user.aiConfig = {
-        ...currentAiConfig,
-        ...nextAiConfig,
-        checks: {
-          ...(currentAiConfig.checks || {}),
-          ...(nextAiConfig.checks || {})
-        }
-      };
-    }
+    // AI grading settings (aiConfig) are per assignment now (services/assignmentAiGrading.service.js): a sent aiConfig is ignored, and the
+    // stored profile values are kept untouched (read only for essay assignments not migrated yet).
 
     const nextDefaults = normalizeClassroomDefaultsPayload(classroomDefaults);
     if (nextDefaults) {
@@ -252,74 +202,6 @@ async function updateMe(req, res) {
     // Older records can contain unrelated fields that no longer satisfy the current schema.
     // Validate every field changed by this request without blocking on untouched legacy data.
     const saved = await user.save({ validateModifiedOnly: true });
-    const nextPolicyHash = evaluationPolicyHash(saved.aiConfig);
-    if (nextAiConfig && previousPolicyHash !== nextPolicyHash && saved.role === 'teacher') {
-      try {
-        failureStage = 'evaluation_stale_propagation';
-        // Cursor plus fixed-size batches bounds memory independently of teacher history.
-        const { restoreOne } = require('../services/policyEvaluationRestore.service');
-        const { currentEvaluationSettings } = require('../services/evaluationSettingsContext.service');
-        const Assignment = require('../models/assignment.model');
-        let staleCount = 0, restoredCount = 0;
-        for await (const classroom of Class.find({ teacher: saved._id }).select('_id').lean().cursor()) {
-          let batch = [];
-          const flush = async () => {
-            if (!batch.length) return;
-            const details = await SubmissionFeedback.find({ submissionId: { $in: batch.map(item => item._id) } }).lean();
-            const byId = new Map(details.map(item => [String(item.submissionId), item]));
-            for (const status of ['completed', 'partial']) {
-              const candidates = batch.filter(item => {
-                const detail = byId.get(String(item._id));
-                return detail && !detail.overriddenByTeacher && detail.evaluationStaleReason !== 'rubric'
-                  && detail.evaluationStatus === status && item.evaluationStatus === status
-                  && detail.evaluationPolicyHash && detail.evaluationPolicyHash !== nextPolicyHash;
-              });
-              const ids = candidates.map(item => item._id);
-              await SubmissionFeedback.updateMany({ submissionId: { $in: ids }, evaluationStatus: status,
-                overriddenByTeacher: { $ne: true }, evaluationStaleReason: { $ne: 'rubric' },
-                evaluationPolicyHash: { $ne: nextPolicyHash } }, { $set: { evaluationStatus: 'stale',
-                  evaluationStaleReason: 'policy', evaluationStatusBeforeStale: status } });
-              await Submission.updateMany({ _id: { $in: ids }, evaluationStatus: status,
-                evaluationPolicyHash: { $ne: nextPolicyHash } }, { $set: { evaluationStatus: 'stale' } });
-            }
-            // A revert must inspect matching hashes too, rather than skipping them.
-            for (const item of batch) {
-              const submission = await Submission.findById(item._id).select('_id assignment evaluationStatus evaluationPolicyHash assessmentStatus ocrStatus ocrJobId evaluationJobId updatedAt correctionStatus semanticStatus correctionSourceHash correctionTranscriptLayoutVersion evaluationVersion evaluationSourceHash evaluationRubricSourceHash semanticErrorCode').lean();
-              const feedback = await SubmissionFeedback.findOne({ submissionId: item._id }).lean();
-              if (submission?.evaluationStatus !== 'stale') continue;
-              const assignment = await Assignment.findById(submission.assignment).lean();
-              const currentSettings = assignment ? await currentEvaluationSettings(assignment) : null;
-              const decision = await restoreOne({ submission, feedback, nextPolicyHash, currentSettings });
-              if (decision.restore) restoredCount++;
-              else staleCount++;
-            }
-            batch = [];
-          };
-          for await (const submission of Submission.find({ class: classroom._id,
-            evaluationStatus: { $in: ['completed', 'partial', 'stale'] } }).select('_id assignment evaluationStatus evaluationPolicyHash assessmentStatus ocrStatus ocrJobId evaluationJobId updatedAt correctionStatus semanticStatus correctionSourceHash correctionTranscriptLayoutVersion evaluationVersion evaluationSourceHash evaluationRubricSourceHash semanticErrorCode').lean().cursor()) {
-            batch.push(submission);
-            if (batch.length === 200) await flush();
-          }
-          await flush();
-        }
-        evaluationPropagation = { status: 'completed', policyHash: nextPolicyHash, staleCount, restoredCount };
-      } catch (err) {
-        logger.error({
-          event: 'users.updateMe.evaluationPropagationFailed',
-          stage: failureStage,
-          userId: String(saved._id),
-          profileSaveSucceeded: true,
-          propagationSucceeded: false,
-          errorCode: typeof err?.code === 'string' || typeof err?.code === 'number'
-            ? String(err.code)
-            : 'EVALUATION_PROPAGATION_FAILED'
-        });
-        // The saved policy hash remains the source of truth. Canonical result reads
-        // compare it with each evaluation hash and will expose mismatches as stale,
-        // even when this eager status propagation needs a later retry.
-        evaluationPropagation = { status: 'pending', policyHash: nextPolicyHash };
-      }
-    }
 
     failureStage = 'response_serialization';
     return sendSuccess(res, {
@@ -331,8 +213,7 @@ async function updateMe(req, res) {
       aiConfig: saved.aiConfig,
       classroomDefaults: saved.classroomDefaults,
       photoURL: saved.photoURL,
-      role: saved.role,
-      ...(evaluationPropagation ? { evaluationPropagation } : {})
+      role: saved.role
     });
   } catch (err) {
     if (!err?.updateMePropagationLogged) {

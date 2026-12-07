@@ -1,6 +1,5 @@
 'use strict';
 
-const User = require('../models/user.model');
 const canonicalEvaluation = require('./canonicalEvaluation.service');
 const { normalizeAssignmentRubric, hashNormalizedRubric } = require('./assignmentRubric.service');
 const { normalizeTeacherEvaluationPolicy, evaluationPolicyHash } = require('./teacherEvaluationPolicy.service');
@@ -11,10 +10,9 @@ async function currentEvaluationSettings(assignment) {
   const rubricHash = hasValidCustomRubric
     ? hashNormalizedRubric(normalizedRubric)
     : canonicalEvaluation.hashRubric(assignment);
-  const teacher = assignment?.teacher
-    ? await User.findById(assignment.teacher).select('aiConfig').lean()
-    : null;
-  const policyHash = evaluationPolicyHash(normalizeTeacherEvaluationPolicy(teacher));
+  // The assignment's AI grading settings (an essay not yet migrated: its teacher's profile). Reported for display only: a different policy hash
+  // never makes a stored result out of date (canonicalResultState), because a settings change applies to new grading only.
+  const policyHash = evaluationPolicyHash(normalizeTeacherEvaluationPolicy(await require('./assignmentAiGrading.service').loadSettingsFor(assignment)));
   return { rubricHash, policyHash, hasValidCustomRubric };
 }
 

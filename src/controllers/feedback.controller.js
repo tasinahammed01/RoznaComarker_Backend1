@@ -2064,7 +2064,9 @@ async function generateAiSubmissionFeedback(req, res) {
       built = { corrections: [], fullText: transcriptText };
     }
 
-    const aiCfg = normalizeTeacherAiConfig(req.user);
+    // The assignment's AI grading settings (an essay not yet migrated: the teacher's profile), as in the canonical pipeline.
+    const legacyAssignment = await Assignment.findById(submission.assignment).select('resourceType aiGrading').lean();
+    const aiCfg = require('../services/assignmentAiGrading.service').settingsFor(legacyAssignment, req.user?.aiConfig);
     const allCorrections = Array.isArray(built && built.corrections)
       ? built.corrections
       : [];

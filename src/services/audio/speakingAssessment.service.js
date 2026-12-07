@@ -32,6 +32,7 @@ const { statistics: correctionStatistics } = require('../correctionCanonical.ser
 const { gradeFromOverallScore } = require('../rubricLanguageScoring.service');
 const prompt = require('./speakingAssessmentPrompt');
 const speakingRubric = require('./speakingRubric');
+const aiGradingSettings = require('../assignmentAiGrading.service');
 
 const ASSESSMENT_VERSION = 'speaking-rubric-v1';
 const EVALUATION_VERSION = 'speaking-evaluation-v1';
@@ -57,6 +58,25 @@ const NOT_CHARGEABLE = new Set(Object.keys(TERMINAL_MESSAGES));
 
 const DEFAULT_OFF_TOPIC_CAP = 50;
 const TASK_CRITERION_ID = 'speaking-task';
+// AI grading checks that are switched off (Assignment.aiGrading): the default rubric's criterion for that check is not assessed. It gets its
+// top level, so a check that is off never lowers the score; the model is told the same for every other criterion (speakingAssessmentPrompt).
+// Coherence off frees only Organisation: task relevance (and the off-topic cap) is still assessed.
+const CHECK_CRITERIA = Object.freeze({ grammarSpelling: { id: 'speaking-grammar', comment: 'Grammar was not assessed for this assignment.' },
+  coherenceLogic: { id: 'speaking-organisation', comment: 'Organisation and coherence were not assessed for this assignment.' } });
+
+/** The criteria and corrections with the switched-off checks applied: top level for their criterion, no Grammar corrections when Grammar is off. */
+function applyGradingChecks({ criteria, corrections, rubric, aiGrading }) {
+  const off = Object.entries(CHECK_CRITERIA).filter(([check]) => aiGrading?.checks?.[check] === false).map(([, item]) => item);
+  const outCriteria = criteria.map((item) => {
+    const freed = off.find(entry => entry.id === item.criterionId);
+    const configured = freed && rubric.criteria.find(c => c.id === item.criterionId);
+    if (!configured) return item;
+    const top = [...configured.levels].sort((a, b) => b.percentage - a.percentage)[0];
+    return { criterionId: item.criterionId, levelTitle: top.title, comment: freed.comment };
+  });
+  const outCorrections = aiGrading?.checks?.grammarSpelling === false ? corrections.filter(item => item.category !== 'GRAMMAR') : corrections;
+  return { criteria: outCriteria, corrections: outCorrections, removedCorrections: corrections.length - outCorrections.length };
+}
 /**
  * SPEAKING_OFF_TOPIC_SCORE_CAP: whole number 0..100, default 50. When the assessor reports the answer as off topic, and the rubric has the task
  * criterion (the default speaking rubric and its copies), the overall score is capped there. A rubric without that criterion is never capped.
@@ -188,7 +208,7 @@ async function runOnce(recordingId, { now = () => new Date(), env = process.env,
   const submissionId = submission._id;
   Object.assign(context, { submissionId: String(submissionId) });
   const current = { _id: submissionId, audioRecording: claimed._id };
-  const assignment = await Assignment.findOne({ _id: submission.assignment, resourceType: 'speaking' }).select('_id title instructions teacher class speaking').lean();
+  const assignment = await Assignment.findOne({ _id: submission.assignment, resourceType: 'speaking' }).select('_id title instructions teacher class speaking resourceType aiGrading').lean();
   if (!assignment) { await finish(); return { status: 'discarded' }; }
 
   const terminal = async (code, runId = null) => {
@@ -215,7 +235,12 @@ async function runOnce(recordingId, { now = () => new Date(), env = process.env,
   if (rubric.status !== 'valid') { await Submission.updateOne(current, { $set: { evaluationStatus: 'failed', evaluationErrorCode: 'SPEAKING_RUBRIC_INVALID' } }); await finish();
     return { status: 'failed', code: 'SPEAKING_RUBRIC_INVALID' }; }
   const input = prompt.buildInput({ assignment, rubric: rubric.rubric, assessedText, fluency, durationSeconds: claimed.durationSeconds, wordCount });
-  const sourceHash = sha({ v: SOURCE_VERSION, assessedText, fluency: input.fluency, task: input.task, recording: input.recording });
+  // The assignment's AI grading settings (speaking: its own, or the defaults). Only settings other than the defaults are part of the input
+  // hash, so a result graded with the defaults keeps exactly its earlier hash, and a regrade after a settings change is never a reuse.
+  const aiGrading = aiGradingSettings.settingsFor(assignment);
+  const customGrading = !aiGradingSettings.isDefault(aiGrading);
+  const sourceHash = sha({ v: SOURCE_VERSION, assessedText, fluency: input.fluency, task: input.task, recording: input.recording,
+    ...(customGrading ? { aiGrading: aiGradingSettings.toStored(aiGrading) } : {}) });
   const teacherId = assignment.teacher;
   const teacher = await User.findById(teacherId).select('role').lean();
   const accountingEnabled = teacher?.role === 'teacher';
@@ -256,7 +281,7 @@ async function runOnce(recordingId, { now = () => new Date(), env = process.env,
 
   let result;
   try {
-    result = await gateway.generate({ feature: prompt.FEATURE, config: gateway.getAssessmentAIConfig(env), env, fetchImpl, messages: prompt.messagesFor(input),
+    result = await gateway.generate({ feature: prompt.FEATURE, config: gateway.getAssessmentAIConfig(env), env, fetchImpl, messages: prompt.messagesFor(input, customGrading ? aiGrading : null),
       maxOutputTokens: MAX_OUTPUT_TOKENS, temperature: 0, responseFormat: 'json', responseSchema: prompt.responseSchema(rubric.rubric), schemaName: prompt.FEATURE,
       metadata: { submissionId: String(submissionId), jobId: runId, purpose: prompt.FEATURE },
       validate: raw => prompt.validateOutput(raw, { rubric: rubric.rubric, input }) });
@@ -274,7 +299,8 @@ async function runOnce(recordingId, { now = () => new Date(), env = process.env,
   if (!value.assessable) return terminal(value.reason === 'not_english' ? 'SPEAKING_NOT_ENGLISH' : 'SPEAKING_UNINTELLIGIBLE', runId);
 
   try {
-    const scored = calculateCustomRubricScore(rubric.rubric, value.criteria);
+    const checked = applyGradingChecks({ criteria: value.criteria, corrections: value.corrections, rubric: rubric.rubric, aiGrading });
+    const scored = calculateCustomRubricScore(rubric.rubric, checked.criteria);
     const cap = offTopicScoreCap(env);
     const capApplies = value.relevance === 'off_topic' && rubric.rubric.criteria.some(c => c.id === TASK_CRITERION_ID) && scored.overallScore > cap;
     const offTopicCap = capApplies ? { applied: true, cap, uncappedScore: scored.overallScore } : { applied: false };
@@ -282,7 +308,7 @@ async function runOnce(recordingId, { now = () => new Date(), env = process.env,
     const custom = capApplies ? { ...scored, overallScore: cap } : scored;
     const legend = require('../correctionLegendResolver.service').fallbackLegend();
     const labels = new Map(legend.groups.flatMap(group => (group.symbols || []).map(item => [item.symbol, item.label])));
-    const corrections = value.corrections.map((item, index) => ({ id: `speaking-${sourceHash.slice(0, 12)}-${index + 1}`, ...item,
+    const corrections = checked.corrections.map((item, index) => ({ id: `speaking-${sourceHash.slice(0, 12)}-${index + 1}`, ...item,
       symbolLabel: labels.get(item.symbol) || item.symbol, source: 'speaking_assessment' }));
     const stats = correctionStatistics(corrections);
     const rubricScores = speakingRubric.builtInScores(custom, stats);
@@ -302,8 +328,9 @@ async function runOnce(recordingId, { now = () => new Date(), env = process.env,
       aiFeedback: { perCategory: custom.criteria.map(c => ({ category: c.title, message: c.comment, score: c.weightedPoints, maxScore: c.normalizedWeight,
         scoreOutOf5: Math.round(c.configuredLevelPercentage / 20 * 10) / 10 })), overallComments: value.summary },
       scoringAudit: { version: SCORING_VERSION, overallMethod: 'custom_rubric_weighted_total', rubricSource: rubric.source, notApplicable: [...speakingRubric.NOT_APPLICABLE],
-        builtInDerivation: 'speaking_default_criteria', promptVersion: prompt.PROMPT_VERSION, schemaVersion: prompt.SCHEMA_VERSION, relevance: value.relevance,
+        builtInDerivation: 'speaking_default_criteria', promptVersion: prompt.promptVersionFor(aiGrading), schemaVersion: prompt.SCHEMA_VERSION, relevance: value.relevance,
         wordCount, minWords: minWords(env), droppedCorrections: value.droppedCorrections, offTopicCap,
+        ...(customGrading ? { aiGrading: aiGradingSettings.toStored(aiGrading), correctionsRemovedByChecks: checked.removedCorrections } : {}),
         usage: { inputTokens: usage.prompt_tokens ?? null, outputTokens: usage.completion_tokens ?? null, costUsd: typeof usage.cost === 'number' ? usage.cost : null } },
       detailedFeedback, detailedFeedbackSourceHash: sourceHash, detailedFeedbackVersion: detailedFeedbackService.VERSION
     }, $unset: { evaluationPolicyHash: 1, evaluationPolicy: 1, evaluationBuiltInContextHash: 1, analysisInputHash: 1 } }, { new: true, runValidators: true });
@@ -349,5 +376,5 @@ async function retryAssessment({ context, now = () => new Date() }) {
 }
 
 module.exports = { ASSESSMENT_VERSION, EVALUATION_VERSION, SOURCE_VERSION, SCORING_VERSION, DEFAULT_MIN_WORDS, MAX_ATTEMPTS, MAX_ASSESSED_CHARS, SWEEP_CAP,
-  TERMINAL_MESSAGES, NOT_CHARGEABLE, DEFAULT_OFF_TOPIC_CAP, offTopicScoreCap, minWords, countWords, nonLatinShare, enqueueAssessment, assessmentSweepQuery, sweepAssessments, runSpeakingAssessment,
+  TERMINAL_MESSAGES, NOT_CHARGEABLE, DEFAULT_OFF_TOPIC_CAP, offTopicScoreCap, minWords, countWords, nonLatinShare, enqueueAssessment, assessmentSweepQuery, sweepAssessments, runSpeakingAssessment, applyGradingChecks, CHECK_CRITERIA,
   retryAssessment };

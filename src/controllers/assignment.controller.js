@@ -17,6 +17,7 @@ const staleAssignmentEvaluation = require('../services/staleAssignmentEvaluation
 const { currentEvaluationSettings } = require('../services/evaluationSettingsContext.service');
 const { assignmentCapabilities } = require('../config/assignmentCapabilities');
 const speakingAssignment = require('../services/audio/speakingAssignment');
+const aiGradingSettings = require('../services/assignmentAiGrading.service');
 
 const {
   RubricExcelTemplateError,
@@ -55,6 +56,28 @@ function sendError(res, statusCode, message) {
 // Speaking settings refusals carry their code (services/audio/speakingAssignment.js).
 function sendSpeakingSettingsError(res, error) {
   return res.status(error.statusCode || 400).json({ success: false, message: error.message, code: error.code });
+}
+
+// AI grading settings (services/assignmentAiGrading.service.js): refusals carry their code (AI_GRADING_INVALID, AI_GRADING_PRO_REQUIRED, ...).
+function sendAiGradingError(res, error) {
+  return res.status(error.status).json({ success: false, message: error.message, code: error.code });
+}
+
+/** The settings to store when a request sends `value` for this assignment. `current`: what it uses now. Throws status-coded errors. */
+async function aiGradingToSave(user, assignmentLike, value, current) {
+  if (!aiGradingSettings.appliesTo(assignmentLike)) {
+    throw Object.assign(new Error('AI grading settings apply only to writing and speaking assignments'), { status: 400, code: 'AI_GRADING_NOT_APPLICABLE' });
+  }
+  const next = aiGradingSettings.parse(value);
+  await aiGradingSettings.assertMaySave(user, { current, next });
+  return aiGradingSettings.toStored(next);
+}
+
+/** A teacher's view of an assignment: Writing and Speaking always show the settings they grade with (also before the migration). */
+function withAiGrading(assignment, teacherAiConfig) {
+  const plain = typeof assignment?.toObject === 'function' ? assignment.toObject() : assignment;
+  if (!plain || !aiGradingSettings.appliesTo(plain)) return plain;
+  return { ...plain, aiGrading: aiGradingSettings.toStored(aiGradingSettings.settingsFor(plain, teacherAiConfig)) };
 }
 
 function safeString(v) {
@@ -763,6 +786,16 @@ async function createAssignment(req, res) {
       return sendError(res, 400, 'rubrics must be valid JSON');
     }
 
+    // AI grading settings: every new Writing or Speaking assignment stores its own (the defaults when none are sent).
+    let aiGradingStored;
+    const gradedByAi = aiGradingSettings.appliesTo({ resourceType: resolvedResourceType });
+    if (typeof req.body?.aiGrading !== 'undefined' && req.body.aiGrading !== null) {
+      try { aiGradingStored = await aiGradingToSave(req.user, { resourceType: resolvedResourceType }, req.body.aiGrading, aiGradingSettings.DEFAULT_AI_GRADING); }
+      catch (error) { if (error.status) return sendAiGradingError(res, error); throw error; }
+    } else if (gradedByAi) {
+      aiGradingStored = aiGradingSettings.toStored(aiGradingSettings.DEFAULT_AI_GRADING);
+    }
+
     let speakingSettings;
     if (speaking) {
       try { speakingSettings = await speakingAssignment.parseSpeakingSettings(req.body?.speaking, { teacherId }); }
@@ -784,6 +817,7 @@ async function createAssignment(req, res) {
           rubric: speaking ? undefined : normalizedRubric,
           rubrics: speaking ? undefined : normalizedRubrics,
           ...(speaking ? { speaking: speakingSettings } : {}),
+          ...(aiGradingStored ? { aiGrading: aiGradingStored } : {}),
           deadline: parsedDeadline,
           class: classDoc._id,
           teacher: teacherId,
@@ -905,6 +939,14 @@ async function updateAssignment(req, res) {
         assignment.speaking = await speakingAssignment.parseSpeakingSettings(req.body.speaking, { teacherId, current: assignment.speaking });
       } catch (error) { if (error.code) return sendSpeakingSettingsError(res, error); throw error; }
     }
+    // AI grading settings: saving the settings it already uses is always allowed; only an actual change needs the Pro plan. The change applies
+    // to new grading only (existing results and scores are not touched).
+    if (typeof req.body?.aiGrading !== 'undefined') {
+      try {
+        assignment.aiGrading = await aiGradingToSave(req.user, assignment, req.body.aiGrading,
+          aiGradingSettings.settingsFor(assignment, req.user?.aiConfig));
+      } catch (error) { if (error.status) return sendAiGradingError(res, error); throw error; }
+    }
 
     if (typeof title !== 'undefined') {
       if (!isNonEmptyString(title)) {
@@ -1025,7 +1067,7 @@ async function updateAssignment(req, res) {
       .populate('class')
       .populate('teacher', '_id email displayName photoURL role');
 
-    return sendSuccess(res, populated);
+    return sendSuccess(res, withAiGrading(populated, req.user?.aiConfig));
   } catch (err) {
     return sendError(res, 500, 'Failed to update assignment');
   }
@@ -1343,7 +1385,7 @@ async function getClassAssignments(req, res) {
       { type: 'worksheet', model: WorksheetSubmission, assignmentField: 'assignmentId', studentField: 'studentId' }
     ]);
     const assignmentsWithCounts = filteredAssignments.map(assignment => ({
-      ...assignment.toObject(),
+      ...withAiGrading(assignment, req.user?.aiConfig),
       submitted: countsByAssignment.get(String(assignment._id)) || 0,
       total: activeStudentIds.length
     }));
@@ -1384,7 +1426,7 @@ async function getAssignmentByIdForTeacher(req, res) {
       return sendError(res, 404, 'Assignment not found');
     }
 
-    return sendSuccess(res, filteredAssignment);
+    return sendSuccess(res, withAiGrading(filteredAssignment, req.user?.aiConfig));
   } catch (err) {
     return sendError(res, 500, 'Failed to fetch assignment');
   }
@@ -1916,6 +1958,9 @@ async function duplicateAssignment(req, res) {
       ...(source.resourceType === 'essay' && source.allowResubmission === true && Number.isInteger(source.maxDrafts) ? { maxDrafts: source.maxDrafts } : {}),
       ...(source.resourceType === 'speaking' && source.speaking ? { speaking: { maxRecordingSeconds: source.speaking.maxRecordingSeconds ?? null,
         rubricRef: source.speaking.rubricRef ?? null } } : {}),
+      // The original's AI grading settings, as it grades now (an essay not yet migrated: the teacher's profile). Copying is not a change,
+      // so it needs no plan.
+      ...(aiGradingSettings.appliesTo(source) ? { aiGrading: aiGradingSettings.toStored(aiGradingSettings.settingsFor(source, req.user?.aiConfig)) } : {}),
       isActive: true
     };
 
@@ -2051,10 +2096,16 @@ async function retryStaleEvaluations(req, res) {
 }
 
 /** GET /api/assignments/draft-limit/config: whether the assignment form offers "Maximum drafts", and its bounds. */
+/** Whether this teacher may change AI grading settings (Pro plan or admin). The page locks the section otherwise. */
+async function getAiGradingAccess(req, res) {
+  try { return sendSuccess(res, { canCustomize: await aiGradingSettings.canCustomize(req.user) }); }
+  catch (err) { return sendError(res, 500, 'Failed to read AI grading access'); }
+}
 function getDraftLimitConfig(_req, res) { return sendSuccess(res, require('../services/draftLimit.service').config()); }
 
 module.exports = {
   getDraftLimitConfig,
+  getAiGradingAccess,
   createAssignment,
   duplicateAssignment,
   updateAssignment,

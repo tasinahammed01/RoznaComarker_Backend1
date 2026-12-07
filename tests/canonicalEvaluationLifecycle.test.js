@@ -88,6 +88,9 @@ describe('canonical evaluation write guards', () => {
     const router = require('../src/services/assessmentCreditRouter.service');
     const routed = jest.spyOn(router, 'canRunAssessment').mockResolvedValue({ allowed: false });
     const personal = jest.spyOn(require('../src/services/credit.service'), 'canRunAssessment');
+    // The AI grading settings are read from the assignment (not found here: the profile fallback); the fixture id is not an ObjectId.
+    const assignmentLookup = jest.spyOn(require('../src/models/assignment.model'), 'findById')
+      .mockReturnValueOnce({ select: () => ({ lean: async () => null }) });
     try {
       const record = submission(true);
       delete record.value.student; record.value.submissionMode = 'guest'; record.value.assignment = 'assignment-1';
@@ -95,7 +98,8 @@ describe('canonical evaluation write guards', () => {
       expect(result).toMatchObject({ status: 'blocked', errorCode: 'INSUFFICIENT_ASSESSMENT_CREDITS' });
       expect(routed).toHaveBeenCalledWith({ teacherUserId: 'teacher-1', submissionId: 'submission-1', assignmentId: 'assignment-1' });
       expect(personal).not.toHaveBeenCalled(); expect(mockAssess).not.toHaveBeenCalled();
-    } finally { routed.mockRestore(); personal.mockRestore(); }
+      expect(assignmentLookup).toHaveBeenCalledWith('assignment-1');
+    } finally { routed.mockRestore(); personal.mockRestore(); assignmentLookup.mockRestore(); }
   });
   test('guest scoring persists through canonical evaluation without a student identifier', async () => {
     const record = submission(true); delete record.value.student; record.value.submissionMode = 'guest';
