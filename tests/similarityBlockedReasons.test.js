@@ -13,6 +13,8 @@ const copyleaks = require('../src/services/similarity/providers/copyleaks');
 const { tokenize } = require('../src/services/similarity/normalize');
 const { mapForeignSpans } = require('../src/services/similarity/locate');
 const { NOTICE_VERSION, readSettings } = require('../src/services/similarity/policy');
+const views = require('../src/services/similarity/views');
+const { resolveSources } = require('../src/services/similarity/provider');
 const { classWithEssay, student, essay } = require('./helpers/similarityFixtures');
 const F = require('./helpers/similarityProviderFixtures');
 
@@ -135,8 +137,25 @@ describe('the locate counters by stage', () => {
       wordsMarked: MARKED, wordsBlocked: 0, blockedQuote: 0, blockedBrief: 0, blockedCommon: 0, runsLocated: 7, runsBelowMin: 3, wordsLocated: 136, fuzzyWords: 0 });
   });
 
+  test('B: phrasing common to the task never removes internet matches (the same counters as A); the internal comparison still ignores it', async () => {
+    const s = await scene({ others: 4 });
+    const doc = await checkScene(s);
+    expect(doc.providerAudit.locate).toEqual({ returned: 6, withText: 6, fragments: 15, passagesKept: 15, passagesDropped: 0, passagesDirect: 15, passagesSearched: 0,
+      wordsMarked: MARKED, wordsBlocked: 0, blockedQuote: 0, blockedBrief: 0, blockedCommon: 0, runsLocated: 7, runsBelowMin: 3, wordsLocated: 136, fuzzyWords: 0 });
+    expect(doc.sources.filter(x => x.kind === 'internal')).toEqual([]);   // 4 essays share the text: common to the task, not a class match
+    const web = doc.sources.filter(x => x.kind === 'web');
+    expect(web.map(x => [x.compared, x.notComparedReason])).toEqual(Array(6).fill([true, undefined]));
+    // the percentage counts the words located (each word once): words 0-19, 24-53 and 94-106 = 63 of 107
+    const { computed } = views.liveFigures(doc, await internal.loadEssay(s.mine._id), settings);
+    expect([computed.matchedWords, computed.totalWords, computed.overallPercent]).toEqual([63, 107, 59]);
+  });
+
+  test('B2: with fewer essays than the common rule needs, the class comparison finds them (the internal mask is unchanged)', async () => {
+    const doc = await checkScene(await scene({ others: 3 }));
+    expect(doc.sources.filter(x => x.kind === 'internal')).toHaveLength(3);
+  });
+
   test.each([
-    ['B: common to the task (4 other essays)', { others: 4 }, { blockedQuote: 0, blockedBrief: 0, blockedCommon: MARKED }],
     ['C: the teacher\'s material (instructions)', { instructions: TEXT }, { blockedQuote: 0, blockedBrief: MARKED, blockedCommon: 0 }],
     ['D: inside quotation marks', { text: QUOTED }, { blockedQuote: MARKED, blockedBrief: 0, blockedCommon: 0 }]
   ])('%s: every marked word blocked, the reason counted; no run at all (the live signature)', async (_, setup, reasons) => {
@@ -180,6 +199,79 @@ describe('the locate counters by stage', () => {
   });
 });
 
+describe('the teacher sees why a found internet source was not compared', () => {
+  const viewOf = async s => views.teacherView({ report: await SimilarityReport.findOne({ submissionId: s.mine._id }).lean(), essay: await internal.loadEssay(s.mine._id),
+    viewerId: s.a.teacher.user._id, checksLeftToday: 1, noticeShown: true, env: ENV });
+  test.each([
+    ['C: from the assignment material', { instructions: TEXT }, 'excluded_assignment_material'],
+    ['D: inside quotation marks', { text: QUOTED }, 'excluded_quotes']
+  ])('%s: every web source not compared, with the reason; no percentage from them', async (_, setup, reason) => {
+    const s = await scene(setup);
+    const doc = await checkScene(s);
+    expect(doc.sources.filter(x => x.kind === 'web').map(x => [x.compared, x.notComparedReason])).toEqual(Array(6).fill([false, reason]));
+    const view = await viewOf(s);
+    const web = view.sources.filter(x => x.kind === 'web');
+    expect(web.map(x => [x.compared, x.notComparedReason, x.percent])).toEqual(Array(6).fill([false, reason, null]));
+    expect(view.overallPercent).toBe(0);
+    const html = require('../src/services/similarity/pdfHtml').renderSimilarityHtml(view, { generatedAt: clock });
+    expect(html).toContain(reason === 'excluded_quotes' ? 'Matched text excluded: inside quotation marks' : 'Matched text excluded: from the assignment material');
+  });
+  test('A: nothing excluded: no reason anywhere', async () => {
+    const s = await scene();
+    await checkScene(s);
+    expect((await viewOf(s)).sources.every(x => x.notComparedReason === undefined)).toBe(true);
+  });
+  const page = { kind: 'web', title: 'P', url: 'https://example.test/p', compared: true, matchedWords: 9, fragments: null };
+  const text = 'aa bb cc dd ee ff gg hh ii jj kk ll';
+  const tokens = tokenize(text);
+  const pick = ids => tokens.map((_, i) => ids.includes(i));
+  const resolve = (passages, quote, brief) => resolveSources({ foreignText: text, sources: [{ ...page, passages }] },
+    { text, tokens, blocked: tokens.map((_, i) => quote[i] || brief[i]), reasons: { quote, brief }, settings: { ...settings, minMatchWords: 4 } })[0];
+  const all = [{ start: 0, length: text.length }];
+  test.each([
+    ['more words in quotes than in the material', pick([0, 1, 2, 3, 4, 5, 6, 7, 8]), pick([9, 10, 11]), 'excluded_quotes'],
+    ['more words from the material', pick([0, 1]), pick([2, 3, 4, 5, 6, 7, 8, 9, 10, 11]), 'excluded_assignment_material'],
+    ['as many of each: the material', pick([0, 1, 2, 3, 4, 5]), pick([6, 7, 8, 9, 10, 11]), 'excluded_assignment_material'],
+    ['part excluded, the rest under the minimum', pick([2, 3, 4, 5, 6, 7, 8, 9, 10]), pick([]), 'excluded_quotes']
+  ])('%s', (_, quote, brief, reason) => {
+    expect(resolve(all, quote, brief)).toMatchObject({ compared: false, notComparedReason: reason });
+  });
+  test('no reason when nothing was excluded (under the minimum only), or when the source is compared', () => {
+    const short = resolve([{ start: 0, length: tokens[2].end }], pick([]), pick([]));
+    expect(short.compared).toBe(false);
+    expect(short).not.toHaveProperty('notComparedReason');
+    const kept = resolve(all, pick([0]), pick([11]));
+    expect(kept.compared).toBe(true);
+    expect(kept).not.toHaveProperty('notComparedReason');
+  });
+  test('each source\'s reason is its own: a later source under the minimum with nothing excluded gets none', () => {
+    const quote = pick([3, 4, 5, 6, 7, 8, 9, 10, 11]);   // the second source (words 0-2) has none of them
+    const [first, second] = resolveSources({ foreignText: text, sources: [{ ...page, passages: all }, { ...page, passages: [{ start: 0, length: tokens[2].end }] }] },
+      { text, tokens, blocked: quote, reasons: { quote, brief: pick([]) }, settings: { ...settings, minMatchWords: 4 } });
+    expect(first).toMatchObject({ compared: false, notComparedReason: 'excluded_quotes' });
+    expect(second.compared).toBe(false);
+    expect(second).not.toHaveProperty('notComparedReason');
+  });
+  test('a synchronous provider (Copyscape matched text): phrasing common to the task does not remove internet matches either', async () => {
+    const s = await scene({ others: 4 });
+    const CS_ENV = { SIMILARITY_ENABLED: 'true', SIMILARITY_PROVIDER: 'copyscape', COPYSCAPE_USERNAME: 'u', COPYSCAPE_API_KEY: 'k' };
+    const ctx = { env: CS_ENV, fetch: F.fakeFetch([{ match: url => url === 'https://www.copyscape.com/api/', reply: { body: F.copyscapeSearch(TEXT) } }]), now: () => clock };
+    await check.requestCheck({ userId: s.a.teacher.user._id, submissionId: s.mine._id, requestId: 'r1' }, ctx);
+    await check.runQueued(ctx);
+    const doc = await SimilarityReport.findOne({ submissionId: s.mine._id }).select('+providerAudit').lean();
+    expect(doc.sources.find(x => x.kind === 'web')).toMatchObject({ compared: true });
+    expect(doc.providerAudit.locate).toMatchObject({ wordsMarked: 107, wordsBlocked: 0, wordsLocated: 107 });
+    expect(doc.sources.filter(x => x.kind === 'internal')).toEqual([]);
+  });
+  test('a stored reason the view does not know is never sent', async () => {
+    const s = await scene({ text: QUOTED });
+    await checkScene(s);
+    await SimilarityReport.collection.updateOne({ submissionId: s.mine._id }, { $set: { 'sources.0.notComparedReason': 'something_else' } });
+    const first = (await viewOf(s)).sources.find(x => x.sourceId === 's1');
+    expect(first).not.toHaveProperty('notComparedReason');
+  });
+});
+
 describe('diagnose: the exclusions of an existing report, worked out now (counts only)', () => {
   const script = () => require('../scripts/similarityReportDiagnose.js');
   const mongoose = require('mongoose');
@@ -191,15 +283,21 @@ describe('diagnose: the exclusions of an existing report, worked out now (counts
     return { text: out.join(''), result: JSON.parse(out.join('')) };
   }
   test.each([
-    ['B', { others: 4 }, { quoteWords: 0, briefWords: 0, commonWords: 107, anyWords: 107, otherEssaysInAssignment: 4, commonApplies: true }],
-    ['C', { instructions: TEXT }, { quoteWords: 0, briefWords: 107, commonWords: 0, anyWords: 107, otherEssaysInAssignment: 0, commonApplies: false }],
-    ['D', { text: QUOTED }, { quoteWords: 107, briefWords: 0, commonWords: 0, anyWords: 107, otherEssaysInAssignment: 0, commonApplies: false }]
-  ])('%s: the words each exclusion covers now, the other essays of the assignment, and the stored stage counters; never a word', async (_, setup, want) => {
+    ['B', { others: 4 }, { quoteWords: 0, briefWords: 0, commonWords: 107, anyWords: 107, otherEssaysInAssignment: 4, commonApplies: true },
+      { wordsMarked: MARKED, wordsBlocked: 0, runsLocated: 7 }, null],
+    ['C', { instructions: TEXT }, { quoteWords: 0, briefWords: 107, commonWords: 0, anyWords: 107, otherEssaysInAssignment: 0, commonApplies: false },
+      { wordsMarked: MARKED, wordsBlocked: MARKED, runsLocated: 0 }, 'excluded_assignment_material'],
+    ['D', { text: QUOTED }, { quoteWords: 107, briefWords: 0, commonWords: 0, anyWords: 107, otherEssaysInAssignment: 0, commonApplies: false },
+      { wordsMarked: MARKED, wordsBlocked: MARKED, runsLocated: 0 }, 'excluded_quotes']
+  ])('%s: the words each exclusion covers now, the other essays of the assignment, the stored stage counters and the reasons; never a word', async (_, setup, want, locate, reason) => {
     const s = await scene(setup);
     await checkScene(s);
     const { text, result } = await diagnoseOf(s);
     expect(result.exclusions).toEqual({ ...want, essayWords: 107 });
-    expect(result.locate).toMatchObject({ wordsMarked: MARKED, wordsBlocked: MARKED, runsLocated: 0 });
+    expect(result.locate).toMatchObject(locate);
+    expect(result.perSource.filter(x => x.kind === 'web').map(x => x.notComparedReason ?? null)).toEqual(Array(6).fill(reason));
+    expect(result.sources.webExcludedMatches).toBe(reason ? 6 : 0);
+    if (reason) expect(result.hints).toContain('MATCHES_EXCLUDED'); else expect(result.hints).not.toContain('MATCHES_EXCLUDED');
     for (const word of ['veltmoor', 'harbour', 'lantern', 'barges']) expect(text).not.toContain(word);
   });
   test('the report\'s own quote setting is used (a check run with quotes not excluded)', async () => {

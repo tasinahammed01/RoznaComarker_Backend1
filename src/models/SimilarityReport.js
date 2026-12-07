@@ -31,6 +31,8 @@ const sourceSchema = new Schema({
   sameStudent: { type: Boolean, default: false },
   compared: { type: Boolean, default: true },          // false: the provider found it but gave no matched text (no highlight, 0%)
   approxWords: { type: Number, min: 0 },               // the provider's own count when not compared
+  // not compared because exclusions removed its matched words: inside quotation marks, or the teacher's material (instructions, reference files)
+  notComparedReason: { type: String, enum: ['excluded_quotes', 'excluded_assignment_material'] },
   spans: { type: [spanSchema], default: [] },
   excluded: { type: Boolean, default: false },
   excludedAt: Date,
@@ -109,6 +111,7 @@ const reportSchema = new Schema({
     type: new Schema({
       provider: { type: String, maxlength: 32 },
       testMode: Boolean,                               // the provider's test mode (Copyleaks sandbox): not a real check
+      resultVersion: Number,                           // check.service EXTERNAL_RESULT_VERSION when the internet check completed
       externalRef: { type: String, maxlength: 64 },
       units: Number,
       costUsd: Number,

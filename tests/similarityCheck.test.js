@@ -762,8 +762,8 @@ describe('the job: an asynchronous provider', () => {
     const changeText = (id, text) => Submission.updateOne({ _id: id }, { $set: { 'ocrPages.0.text': text, 'ocrPages.0.words': text.split(' ').map((w, i) => ({ id: `w${i}`, text: w, page: 1 })) } });
     const webOf = doc => doc.sources.filter(x => x.kind !== 'internal');
     /** Runs a queued Copyleaks check of sub to completion through its webhooks: one web source on its first 12 words. */
-    async function completeScan(sub, ctx, { partial = false } = {}) {
-      await check.runQueued(ctx);
+    async function completeScan(sub, ctx, { partial = false, skipRun = false } = {}) {
+      if (!skipRun) await check.runQueued(ctx);
       const scan = (await full(sub._id)).job.externalRef;
       const text = (await internal.loadEssay(sub._id)).text;
       const first = text.split(' ').slice(0, 12).join(' ');
@@ -892,6 +892,150 @@ describe('the job: an asynchronous provider', () => {
       await changeText(s.mine._id, words('late', 70));
       await check.runQueued(ctx);
       expect(submitsOf(fetch)).toBe(2);
+    });
+    describe('a result stored before the current internet-result version', () => {
+      const report = id => ({ submissionId: id });
+      const makeStale = (id, version) => SimilarityReport.updateOne(report(id), version === undefined
+        ? { $unset: { 'providerAudit.resultVersion': 1 } } : { $set: { 'providerAudit.resultVersion': version } });
+      const credits = async () => (await SimilarityUsage.findOne({ scope: 'credits:copyleaks' }).lean()).credits;
+      const notComparedWeb = { sourceId: 'w9', kind: 'web', label: 'Web', compared: false, spans: [] };
+      test('every completed internet check stores the current version (2), on the asynchronous and the synchronous path', async () => {
+        const s = await scene();
+        const ctx = ctxFor(CL_ENV, clFetch());
+        await ask(s, ctx);
+        expect((await completeScan(s.mine, ctx)).providerAudit.resultVersion).toBe(2);
+        expect(check.EXTERNAL_RESULT_VERSION).toBe(2);
+        const t = await scene();
+        const cs = ctxFor(CS_ENV, F.fakeFetch([{ match: () => true, reply: { body: F.copyscapeSearch(words('a', 12)) } }]));
+        await ask(t, cs);
+        await check.runQueued(cs);
+        expect((await full(t.mine._id)).providerAudit.resultVersion).toBe(2);
+      });
+      test('current version, with sources found but not compared: reused as today (no scan, no credit, reused_unchanged_text)', async () => {
+        const s = await scene();
+        const fetch = clFetch();
+        const ctx = ctxFor(CL_ENV, fetch);
+        await ask(s, ctx);
+        const first = await completeScan(s.mine, ctx);
+        expect(webOf(first).filter(x => x.compared === false)).toHaveLength(2);
+        const before = await credits();
+        await ask(s, ctx);
+        expect((await full(s.mine._id)).job.reuseExternal).toBe(true);
+        await check.runQueued(ctx);
+        expect(submitsOf(fetch)).toBe(1);
+        expect((await full(s.mine._id)).external).toEqual({ state: 'completed', reason: 'reused_unchanged_text' });
+        expect(await credits()).toBe(before);
+      });
+      test.each([['missing', undefined], ['older', 1]])('version %s, with a source found but not compared: a fresh scan (a credit is reserved)', async (_name, version) => {
+        const s = await scene();
+        const fetch = clFetch();
+        const ctx = ctxFor(CL_ENV, fetch);
+        await ask(s, ctx);
+        await completeScan(s.mine, ctx);
+        await makeStale(s.mine._id, version);
+        const before = await credits();
+        await ask(s, ctx);
+        expect((await full(s.mine._id)).job.reuseExternal).toBe(false);
+        await check.runQueued(ctx);
+        expect(submitsOf(fetch)).toBe(2);
+        const doc = await full(s.mine._id);
+        expect(doc).toMatchObject({ status: 'submitted', external: { state: 'submitted' } });
+        expect(await credits()).toBe(before + 1);
+        expect((await completeScan(s.mine, ctx, { skipRun: true })).providerAudit.resultVersion).toBe(2);
+        await ask(s, ctx);
+        await check.runQueued(ctx);
+        expect(submitsOf(fetch)).toBe(2);                                         // the fresh result is current: reused from now on
+        expect((await full(s.mine._id)).external).toEqual({ state: 'completed', reason: 'reused_unchanged_text' });
+      });
+      test('a source found but not compared counts even when the teacher excluded it', async () => {
+        const s = await scene();
+        const ctx = ctxFor(CL_ENV, clFetch());
+        await ask(s, ctx);
+        await completeScan(s.mine, ctx);
+        await SimilarityReport.updateOne(report(s.mine._id), { $pull: { sources: { compared: false } } });
+        await SimilarityReport.updateOne(report(s.mine._id), { $push: { sources: { ...notComparedWeb, kind: 'repository', excluded: true } } });
+        await makeStale(s.mine._id);
+        await ask(s, ctx);
+        expect((await full(s.mine._id)).job.reuseExternal).toBe(false);
+      });
+      test.each([['every source compared', { $pull: { sources: { compared: false } } }], ['no internet source', { $pull: { sources: { kind: { $ne: 'internal' } } } }]])(
+        'version missing, %s: reused as today', async (_name, change) => {
+          const s = await scene();
+          const fetch = clFetch();
+          const ctx = ctxFor(CL_ENV, fetch);
+          await ask(s, ctx);
+          await completeScan(s.mine, ctx);
+          await SimilarityReport.updateOne(report(s.mine._id), change);
+          await makeStale(s.mine._id);
+          const before = await credits();
+          await ask(s, ctx);
+          expect((await full(s.mine._id)).job.reuseExternal).toBe(true);
+          await check.runQueued(ctx);
+          expect(submitsOf(fetch)).toBe(1);
+          expect((await full(s.mine._id)).external).toEqual({ state: 'completed', reason: 'reused_unchanged_text' });
+          expect(await credits()).toBe(before);
+        });
+      test('a Copyscape result with a source found but not compared and no version: reused as today', async () => {
+        const s = await scene();
+        const fetch = F.fakeFetch([{ match: () => true, reply: { body: F.copyscapeSearch(words('a', 12)) } }]);
+        const cs = ctxFor(CS_ENV, fetch);
+        await ask(s, cs);
+        await check.runQueued(cs);
+        await SimilarityReport.updateOne(report(s.mine._id), { $push: { sources: notComparedWeb } });
+        await makeStale(s.mine._id);
+        await ask(s, cs);
+        expect((await full(s.mine._id)).job.reuseExternal).toBe(true);
+        await check.runQueued(cs);
+        expect(fetch.calls).toHaveLength(1);
+        expect((await full(s.mine._id)).external).toEqual({ state: 'completed', reason: 'reused_unchanged_text' });
+      });
+      test('another submission with identical text never receives a stored result, stale or not', async () => {
+        const s = await scene();
+        const fetch = clFetch();
+        const ctx = ctxFor(CL_ENV, fetch);
+        const text = (await internal.loadEssay(s.mine._id)).text;
+        await ask(s, ctx);
+        await completeScan(s.mine, ctx);
+        await SimilarityReport.updateOne(report(s.mine._id), { $pull: { sources: { compared: false } } });
+        await makeStale(s.mine._id);
+        const st = await student(s.a.klass, 'twin3');
+        const twin = await essay({ ...s.a, studentUser: st.user, text, extra: { similarityNotice: { version: NOTICE_VERSION, acceptedAt: clock } } });
+        await askFor(s, twin, ctx);
+        await check.runQueued(ctx);
+        const doc = await full(twin._id);
+        expect(submitsOf(fetch)).toBe(2);
+        expect(doc.job.reuseExternal).not.toBe(true);
+        expect(webOf(doc)).toEqual([]);
+      });
+      test('the fresh scan still respects the monthly credit stop, the daily spend stop and the per-check maximum', async () => {
+        const s = await scene();
+        const fetch = clFetch();
+        await ask(s, ctxFor(CL_ENV, fetch));
+        await completeScan(s.mine, ctxFor(CL_ENV, fetch));
+        for (const [over, reason] of [[{ SIMILARITY_COPYLEAKS_MONTHLY_CREDITS: '1' }, 'monthly_credits_reached'], [{ SIMILARITY_DAILY_SPEND_USD: '0.01' }, 'daily_spend_reached']]) {
+          await makeStale(s.mine._id);
+          const ctx = ctxFor({ ...CL_ENV, ...over }, fetch);
+          await ask(s, ctx);
+          expect((await full(s.mine._id)).job.reuseExternal).toBe(false);
+          await check.runQueued(ctx);
+          const doc = await full(s.mine._id);
+          expect(doc.external).toEqual({ state: 'skipped', reason });
+          await SimilarityReport.updateOne(report(s.mine._id), { $set: { sources: doc.sources.concat([notComparedWeb]), external: { state: 'completed' } } });
+        }
+        expect(submitsOf(fetch)).toBe(1);
+        const st = await student(s.a.klass, 'long');
+        const long = await essay({ ...s.a, studentUser: st.user, text: words('lg', 260), extra: { similarityNotice: { version: NOTICE_VERSION, acceptedAt: clock } } });
+        await askFor(s, long, ctxFor(CL_ENV, fetch));
+        await completeScan(long, ctxFor(CL_ENV, fetch));
+        expect(submitsOf(fetch)).toBe(2);
+        await makeStale(long._id);
+        const capped = ctxFor({ ...CL_ENV, SIMILARITY_COPYLEAKS_MAX_CREDITS_PER_CHECK: '1' }, fetch);
+        await askFor(s, long, capped);
+        expect((await full(long._id)).job.reuseExternal).toBe(false);
+        await check.runQueued(capped);
+        expect((await full(long._id)).external).toEqual({ state: 'skipped', reason: 'too_long_for_internet' });
+        expect(submitsOf(fetch)).toBe(2);
+      });
     });
     test('the teacher sees reused_unchanged_text as it is', () => {
       expect(require('../src/services/similarity/views').genericReason('reused_unchanged_text')).toBe('reused_unchanged_text');

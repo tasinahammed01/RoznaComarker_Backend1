@@ -83,7 +83,9 @@ const markSequences = (mask, hashes, set) => hashes.forEach((hash, i) => {
 /**
  * The words that never count as a match for this essay, by reason (one boolean per word each): quote (inside quotation marks, when the
  * setting is on), brief (the task's instructions and active reference files), common (phrasing shared by enough essays of the task, once the
- * task has commonMinEssays essays). mask: any of them. otherEssays: the task's other indexed essays; commonApplied: the common rule ran.
+ * task has commonMinEssays essays). mask: any of them (the class comparison). external: quote or brief only (internet sources: phrasing common
+ * to the task is not excluded there, so a text many essays copied from the internet is still reported). otherEssays: the task's other indexed
+ * essays; commonApplied: the common rule ran.
  */
 async function blockedReasons(essay, settings) {
   const none = () => new Array(essay.tokens.length).fill(false);
@@ -108,7 +110,8 @@ async function blockedReasons(essay, settings) {
     markSequences(common, essay.hashes, commonHashes);
   }
   const mask = quote.map((q, i) => q || brief[i] || common[i]);
-  return { mask, quote, brief, common, otherEssays: others.length, commonApplied };
+  const external = quote.map((q, i) => q || brief[i]);
+  return { mask, external, quote, brief, common, otherEssays: others.length, commonApplied };
 }
 
 /** The words that never count as a match for this essay (any reason of blockedReasons). */

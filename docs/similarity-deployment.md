@@ -10,7 +10,10 @@ passages, and exclude/restore. Students and guests never see a report, a source 
   active reference files, inside quotes (`SIMILARITY_EXCLUDE_QUOTES`, default on), and phrasing found in 30% or more of the assignment's
   essays (with at least 5 essays) never count. A match needs `SIMILARITY_MIN_MATCH_WORDS` (8) words in a row.
 - **External (optional):** an internet/repository search by the provider in `SIMILARITY_PROVIDER`, only for essays that carry the
-  notice (`essay-similarity-2026-11`) or that the teacher uploaded and confirms permission for.
+  notice (`essay-similarity-2026-11`) or that the teacher uploaded and confirms permission for. Words inside quotes and the teacher's
+  material (brief, reference files) never count here either; phrasing common to the assignment's essays **does** count (several students
+  copying the same web page is still reported). A source whose matched words were all removed by those exclusions shows why instead of
+  "Found but not compared": "Matched text excluded: inside quotation marks" or "... from the assignment material".
 
 The overall percentage is always computed by Rubrilo: the union of matched words of the sources that are not excluded, divided by the
 essay's words. Provider percentages are never used.
@@ -166,7 +169,12 @@ set up, students and guests see no percentage (it would cover Rubrilo only); the
   calendar month: the Copyleaks billing month may start on another day, and **the balance at Copyleaks is the source of truth**.
 - **Unchanged essay checked again:** the same submission's own last full internet result is reused (no scan, no credit; reason
   `reused_unchanged_text`) when the text is unchanged, the provider is the same and it was not a sandbox result. Never another
-  submission's result, even with identical text. A retry always scans again.
+  submission's result, even with identical text. A retry always scans again. Each completed internet check stores the internet-result
+  version (`providerAudit.resultVersion`, now 2: common phrasing no longer excludes internet matches). A Copyleaks result with no
+  version or an older one **and** at least one source found but not compared is not reused: the next check scans again (one normal
+  check: the per-check maximum, the monthly credit stop and the daily spend stop apply; if a stop is reached the internet part is
+  skipped with that reason). Every other stored result (all sources compared, no internet source, Copyscape) is reused as before.
+  Diagnose shows the stored version as `provider.resultVersion` (a number, or `null` for checks made before it).
 - **Short matches:** Copyleaks positions on the essay are joined across up to 2 words Copyleaks did not mark to decide whether a match
   reaches `SIMILARITY_MIN_MATCH_WORDS` (counting only marked words); the gap words are never highlighted or counted.
 
@@ -182,10 +190,12 @@ set up, students and guests see no percentage (it would cover Rubrilo only); the
 (`environment.missingSettings`), never their values. Its `locate.passagesKept` / `locate.passagesDropped` count the Copyleaks passages
 inside and outside the crawled text (checks run before these counters existed show `null`). Then, by stage: `passagesDirect` /
 `passagesSearched` (the crawled text is ours, or the passages were searched for), `wordsMarked` (summed over sources), `wordsBlocked` and why
-(`blockedQuote`, `blockedBrief` = the teacher's instructions and reference files, `blockedCommon` = phrasing shared by the task's essays),
+(`blockedQuote`, `blockedBrief` = the teacher's instructions and reference files; `blockedCommon` stays 0, as common phrasing no longer
+excludes internet matches),
 then `runsBelowMin` / `runsLocated`. `exclusions` works the exclusions out now for the essay (counts only): `quoteWords`, `briefWords`,
 `commonWords`, `anyWords`, `otherEssaysInAssignment`, `commonApplies` (the task has 5 or more essays). Every marked word blocked
-(`wordsBlocked` = `wordsMarked`, no run) means the matches were excluded, not lost.
+(`wordsBlocked` = `wordsMarked`, no run) means the matches were excluded, not lost. `perSource[].notComparedReason` (`excluded_quotes`,
+`excluded_assignment_material`), `sources.webExcludedMatches` and the hint `MATCHES_EXCLUDED` say which sources that happened to.
 
 **Temporary export shape log (`SIMILARITY_COPYLEAKS_SHAPE_LOG=true`, off by default; to be removed).** Each Copyleaks export upload and
 the export-completed webhook write one warning line, event `similarity.copyleaks.export_shape`: the shape of what arrived (every text as
