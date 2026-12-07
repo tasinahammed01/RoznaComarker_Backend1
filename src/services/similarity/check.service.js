@@ -31,6 +31,16 @@ const sha256 = value => crypto.createHash('sha256').update(value).digest('hex');
 const backoffMs = attempts => Math.min(30, 2 ** attempts) * 60 * 1000;
 const fail = (code, extra = {}) => ({ ok: false, code, ...extra });
 
+// The version of how an internet result is placed on the essay, stored with each completed internet check (providerAudit.resultVersion).
+// 2: phrasing common to the task no longer removes internet matches (only quotes and the teacher's material do). A Copyleaks result
+// stored before it (no version, or an older one) with a source found but not compared might compare on a new scan, so it is not reused;
+// every other stored result (all compared, no internet source, Copyscape) is reused as before.
+const EXTERNAL_RESULT_VERSION = 2;
+const VERSIONED_PROVIDERS = Object.freeze(['copyleaks']);
+const currentVersion = audit => Number.isInteger(audit?.resultVersion) && audit.resultVersion >= EXTERNAL_RESULT_VERSION;
+const staleNotCompared = report => VERSIONED_PROVIDERS.includes(report.providerAudit?.provider) && !currentVersion(report.providerAudit)
+  && (report.sources || []).some(s => s.kind !== 'internal' && s.compared === false);
+
 async function ownedEssay(userId, submissionId) {
   const essay = await internal.loadEssay(submissionId);
   if (!essay || String(essay.klass.teacher) !== String(userId)) return null;
@@ -57,13 +67,13 @@ async function checksLeftToday(teacherId, ctx) {
  * May a new check of this essay reuse the internet result its own report already holds (no new scan, no credit)? Only this submission's
  * report (it is looked up by this submission's id: never another submission's, student's, assignment's or teacher's), only when its last
  * internet check completed in full (not partial), by the provider in use now and not on its test mode, and the essay's text is unchanged
- * since (same hash). The run checks the hash again.
+ * since (same hash), and it is not a result stored before the current version with a source found but not compared. The run checks the hash again.
  */
 function reusableExternal(existing, essay, env) {
   return Boolean(existing && String(existing.submissionId) === String(essay.submission._id) && existing.status === 'completed'
     && existing.external?.state === 'completed' && existing.external?.reason !== 'partial_results'
     && existing.providerAudit?.provider === providerName(env) && existing.providerAudit?.testMode !== true
-    && existing.text?.sha256 && existing.text.sha256 === sha256(essay.text));
+    && existing.text?.sha256 && existing.text.sha256 === sha256(essay.text) && !staleNotCompared(existing));
 }
 
 /**
@@ -174,7 +184,7 @@ async function finish(filter, { sources, external, essay, settings, audit }, ctx
 }
 
 // testMode: the check ran on the provider's test mode (Copyleaks sandbox, Copyscape example text, the stub): its result is not a real check.
-const auditOf = (provider, result, ref, ctx, locate, testMode) => ({ provider: provider.name, testMode: Boolean(testMode), externalRef: ref || undefined, units: result?.units, costUsd: result?.costUsd,
+const auditOf = (provider, result, ref, ctx, locate, testMode) => ({ provider: provider.name, testMode: Boolean(testMode), resultVersion: EXTERNAL_RESULT_VERSION, externalRef: ref || undefined, units: result?.units, costUsd: result?.costUsd,
   resultCount: result?.resultCount, queryWords: result?.queryWords, at: now(ctx), ...(locate ? { locate } : {}),
   ...(typeof result?.partial === 'boolean' ? { partial: result.partial } : {}), ...(result?.crawled ? { crawled: result.crawled } : {}) });
 
@@ -445,5 +455,5 @@ async function sweep(ctx = {}) {
   return reports.length;
 }
 
-module.exports = { requestCheck, retryCheck, checksLeftToday, runQueued, sweep, onCopyleaksStatus, onCopyleaksExport, ACTIVE, MAX_ATTEMPTS,
+module.exports = { requestCheck, retryCheck, checksLeftToday, runQueued, sweep, onCopyleaksStatus, onCopyleaksExport, ACTIVE, MAX_ATTEMPTS, EXTERNAL_RESULT_VERSION,
   _private: { numberSources, identityOf, claimNext } };

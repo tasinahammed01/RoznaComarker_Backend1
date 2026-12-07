@@ -111,6 +111,7 @@ const reportSchema = new Schema({
     type: new Schema({
       provider: { type: String, maxlength: 32 },
       testMode: Boolean,                               // the provider's test mode (Copyleaks sandbox): not a real check
+      resultVersion: Number,                           // check.service EXTERNAL_RESULT_VERSION when the internet check completed
       externalRef: { type: String, maxlength: 64 },
       units: Number,
       costUsd: Number,

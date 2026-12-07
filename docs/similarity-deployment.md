@@ -169,7 +169,12 @@ set up, students and guests see no percentage (it would cover Rubrilo only); the
   calendar month: the Copyleaks billing month may start on another day, and **the balance at Copyleaks is the source of truth**.
 - **Unchanged essay checked again:** the same submission's own last full internet result is reused (no scan, no credit; reason
   `reused_unchanged_text`) when the text is unchanged, the provider is the same and it was not a sandbox result. Never another
-  submission's result, even with identical text. A retry always scans again.
+  submission's result, even with identical text. A retry always scans again. Each completed internet check stores the internet-result
+  version (`providerAudit.resultVersion`, now 2: common phrasing no longer excludes internet matches). A Copyleaks result with no
+  version or an older one **and** at least one source found but not compared is not reused: the next check scans again (one normal
+  check: the per-check maximum, the monthly credit stop and the daily spend stop apply; if a stop is reached the internet part is
+  skipped with that reason). Every other stored result (all sources compared, no internet source, Copyscape) is reused as before.
+  Diagnose shows the stored version as `provider.resultVersion` (a number, or `null` for checks made before it).
 - **Short matches:** Copyleaks positions on the essay are joined across up to 2 words Copyleaks did not mark to decide whether a match
   reaches `SIMILARITY_MIN_MATCH_WORDS` (counting only marked words); the gap words are never highlighted or counted.
 

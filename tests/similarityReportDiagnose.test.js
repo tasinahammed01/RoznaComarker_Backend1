@@ -66,14 +66,16 @@ beforeAll(async () => {
   // Copyleaks: a sandbox check that completed with part of its results, 2 credits reserved for 2026-11; spans of runs kept together
   await seed('clPartial', { external: { state: 'completed', reason: 'partial_results' }, viewMinMatchWords: 10,
     job: { attempts: 1, charged: true, retried: false, spendUsd: 0.1, spendDay: '2026-11-29', externalRef: 'rbsentinel000', creditUnits: 2, creditMonth: '2026-11' },
-    providerAudit: { provider: 'copyleaks', externalRef: 'rbsentinel000', units: 1, costUsd: 0.05, resultCount: 1, queryWords: 107, at: at(4), testMode: true, partial: true },
+    providerAudit: { provider: 'copyleaks', externalRef: 'rbsentinel000', units: 1, costUsd: 0.05, resultCount: 1, queryWords: 107, at: at(4), testMode: true, partial: true, resultVersion: 2 },
     sources: [web('s1', { spans: [{ ...span(0, 6), groupWords: 13 }, { ...span(7, 14), groupWords: 13 }, span(30, 36)] })] });
   await seed('clReused', { external: { state: 'completed', reason: 'reused_unchanged_text' },
     job: { attempts: 0, charged: false, retried: false, spendUsd: 0, spendDay: '2026-11-29', creditUnits: 7, creditMonth: '2026-11<b>' },
-    providerAudit: { provider: 'copyleaks', units: 1, costUsd: 0.05, resultCount: 0, queryWords: 107, at: at(4), testMode: 'yes', partial: false } });
+    providerAudit: { provider: 'copyleaks', units: 1, costUsd: 0.05, resultCount: 0, queryWords: 107, at: at(4), testMode: 'yes', partial: false, resultVersion: '2<b>' } });
   // Copyleaks: the crawled text arrived without a word; never arrived; and a report whose passages all fell outside the crawled text
   const clAudit = { provider: 'copyleaks', units: 1, costUsd: 0.05, resultCount: 6, queryWords: 107, at: at(4), testMode: false };
   await seed('clEmpty', { external: { state: 'completed', reason: 'partial_results' }, providerAudit: { ...clAudit, partial: true, crawled: 'empty' } });
+  await seed('clVersionJunk', { external: { state: 'completed' }, providerAudit: { ...clAudit, resultVersion: 2.5 } });
+  await seed('clVersionHuge', { external: { state: 'completed' }, providerAudit: { ...clAudit, resultVersion: 1e9 } });
   await seed('clMissing', { external: { state: 'completed', reason: 'partial_results' }, providerAudit: { ...clAudit, partial: true, crawled: 'missing' } });
   await seed('clDropped', { external: { state: 'completed' }, providerAudit: { ...clAudit, partial: false, crawled: 'empty <b>',
     locate: { returned: 6, withText: 6, fragments: 15, runsLocated: 0, runsBelowMin: 0, wordsLocated: 0, fuzzyWords: 0, passagesKept: 0, passagesDropped: 15 } } });
@@ -200,6 +202,12 @@ describe('Copyleaks', () => {
     expect(reused.hints).not.toEqual(expect.arrayContaining(['EXTERNAL_PARTIAL']));
     expect(reused.hints).not.toContain('TEST_MODE_RESULT');
     expect((await run('nothing')).provider).toMatchObject({ testMode: null, partial: null, credits: null, creditMonth: null });
+  });
+
+  test('the stored internet-result version: a whole number only; missing or anything else is null', async () => {
+    expect((await run('clPartial', { env: CL })).provider.resultVersion).toBe(2);
+    for (const name of ['clReused', 'clVersionJunk', 'clVersionHuge', 'clEmpty', 'nothing']) expect((await run(name, { env: CL })).provider.resultVersion).toBeNull();
+    expect(JSON.stringify(await run('clReused', { env: CL }))).not.toContain('<b>');
   });
 
   test('the crawled text: empty -> CRAWLED_TEXT_EMPTY; missing said as missing; anything else withheld; passages kept and dropped by the bounds check', async () => {
