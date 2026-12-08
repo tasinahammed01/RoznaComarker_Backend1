@@ -34,6 +34,7 @@ const USAGE = 'Usage: node scripts/similarityReportDiagnose.js --submission <sub
 const LOCATE_KEYS = Object.freeze(['returned', 'withText', 'fragments', 'runsLocated', 'runsBelowMin', 'wordsLocated', 'fuzzyWords', 'passagesKept', 'passagesDropped',
   'passagesDirect', 'passagesSearched', 'wordsMarked', 'wordsBlocked', 'blockedQuote', 'blockedBrief', 'blockedCommon']);
 const CRAWLED = Object.freeze(['missing', 'empty']);
+const NOT_COMPARED = Object.freeze(['excluded_quotes', 'excluded_assignment_material']);
 
 const code = value => (typeof value === 'string' && CODE.test(value) ? value : null);
 const count = (value, max = 10000000) => (Number.isInteger(value) && value >= 0 && value <= max ? value : null);
@@ -49,10 +50,10 @@ const REPORT_FIELDS = Object.freeze(Object.fromEntries([
   'checks.at', 'checks.permitted', 'checks.permission', 'checks.permissionConfirmedAt', 'checks.refunded',
   'settings.excludeQuotes', 'settings.minMatchWords', 'text.sha256', 'text.words', 'text.origin',
   'sources.sourceId', 'sources.kind', 'sources.compared', 'sources.approxWords', 'sources.excluded', 'sources.spans.wordStart', 'sources.spans.wordEnd',
-  'sources.spans.groupWords', 'job.attempts', 'job.charged', 'job.retried', 'job.spendUsd', 'job.creditUnits', 'job.creditMonth',
+  'sources.spans.groupWords', 'sources.notComparedReason', 'job.attempts', 'job.charged', 'job.retried', 'job.spendUsd', 'job.creditUnits', 'job.creditMonth',
   'providerAudit.provider', 'providerAudit.units', 'providerAudit.costUsd', 'providerAudit.resultCount', 'providerAudit.queryWords',
   'providerAudit.errorId', 'providerAudit.at', 'providerAudit.locate', 'providerAudit.testMode', 'providerAudit.partial',
-  'providerAudit.crawled'
+  'providerAudit.crawled', 'providerAudit.resultVersion'
 ].map(field => [field, 1])));
 
 /** The names (never the values) of the settings the provider still needs: missing, or set but not valid. */
@@ -102,6 +103,7 @@ function hintsOf({ externalState, externalReason, audit, stored, summary, essay 
     if (audit.costUsd === 0) hints.push('COST_ZERO_TEST_MODE_OR_FREE');
   }
   if (summary.webNotCompared > 0) hints.push('SOURCES_NOT_LOCATED');
+  if (summary.webExcludedMatches > 0) hints.push('MATCHES_EXCLUDED');
   if (summary.spansBelowViewMin > 0) hints.push('SPANS_BELOW_VIEW_MIN');
   if (essay.changedSinceCheck === true) hints.push('ESSAY_CHANGED_SINCE_CHECK');
   if (essay.origin === 'ocr') hints.push('TRANSCRIBED_TEXT');
@@ -141,7 +143,7 @@ async function diagnose(db, submissionId, { env = process.env, loadEssay, blocke
   const rawAudit = report.providerAudit && typeof report.providerAudit === 'object' ? report.providerAudit : null;
   const audit = rawAudit ? { used: code(rawAudit.provider), queryWords: count(rawAudit.queryWords), resultCount: count(rawAudit.resultCount),
     units: count(rawAudit.units), costUsd: usd(rawAudit.costUsd), errorId: code(rawAudit.errorId), testMode: flag(rawAudit.testMode), partial: flag(rawAudit.partial),
-    crawled: CRAWLED.includes(rawAudit.crawled) ? rawAudit.crawled : null } : null;
+    crawled: CRAWLED.includes(rawAudit.crawled) ? rawAudit.crawled : null, resultVersion: count(rawAudit.resultVersion, 1000) } : null;
   const job = report.job || {};
   const stored = { sha256: typeof report.text?.sha256 === 'string' ? report.text.sha256 : null, words: count(report.text?.words), origin: code(report.text?.origin) };
 
@@ -155,7 +157,8 @@ async function diagnose(db, submissionId, { env = process.env, loadEssay, blocke
   const viewMin = Math.max(checkMin, count(report.viewMinMatchWords, 1000) ?? 0);
   const sources = (Array.isArray(report.sources) ? report.sources : []).map(s => ({ sourceId: SOURCE_ID.test(String(s?.sourceId)) ? s.sourceId : null,
     kind: ['web', 'repository', 'internal'].includes(s?.kind) ? s.kind : null, compared: s?.compared !== false, excluded: s?.excluded === true,
-    approxWords: count(s?.approxWords), spans: runsOf(s) })).filter(s => s.sourceId && s.kind);
+    approxWords: count(s?.approxWords), spans: runsOf(s), notComparedReason: NOT_COMPARED.includes(s?.notComparedReason) ? s.notComparedReason : null }))
+    .filter(s => s.sourceId && s.kind);
   const tokens = live ? live.tokens : Array.from({ length: stored.words || 0 }, () => ({ start: 0, end: 0 }));
   const viewed = viewMin > checkMin ? withMinWords(sources, viewMin) : sources;
   const computed = computeView(viewed, tokens);
@@ -168,12 +171,14 @@ async function diagnose(db, submissionId, { env = process.env, loadEssay, blocke
       spanWords: s.spans.map(r => r.wordEnd - r.wordStart), spansBelowViewMin: s.spans.filter(r => (r.groupWords ?? r.wordEnd - r.wordStart) < viewMin).length,
       ownWords: row ? row.ownWords : 0, ownPercent: row ? row.ownPercent : null };
     if (!s.compared && s.approxWords !== null) out.approxWords = s.approxWords;
+    if (!s.compared && s.notComparedReason) out.notComparedReason = s.notComparedReason;
     return out;
   });
   const summary = {
     webStored: sources.filter(s => s.kind === 'web').length,
     webCompared: sources.filter(s => s.kind === 'web' && s.compared).length,
     webNotCompared: sources.filter(s => s.kind === 'web' && !s.compared).length,
+    webExcludedMatches: sources.filter(s => s.kind === 'web' && !s.compared && s.notComparedReason).length,
     notComparedApproxWords: sources.filter(s => !s.compared).reduce((sum, s) => sum + (s.approxWords || 0), 0),
     repositoryStored: sources.filter(s => s.kind === 'repository').length,
     internalStored: sources.filter(s => s.kind === 'internal').length,
@@ -193,7 +198,7 @@ async function diagnose(db, submissionId, { env = process.env, loadEssay, blocke
       teacherConfirmed: last.permission === 'teacher_confirmed' && Boolean(last.permissionConfirmedAt), checks: checks.length },
     provider: { used: audit ? audit.used : null, queryWords: audit ? audit.queryWords : null, resultCount: audit ? audit.resultCount : null,
       units: audit ? audit.units : null, costUsd: audit ? audit.costUsd : null, estimatedUsd: usd(job.spendUsd), errorId: audit ? audit.errorId : null,
-      testMode: audit ? audit.testMode : null, partial: audit ? audit.partial : null, crawled: audit ? audit.crawled : null, credits: count(job.creditUnits, 1000),
+      testMode: audit ? audit.testMode : null, partial: audit ? audit.partial : null, crawled: audit ? audit.crawled : null, resultVersion: audit ? audit.resultVersion : null, credits: count(job.creditUnits, 1000),
       creditMonth: typeof job.creditMonth === 'string' && MONTH.test(job.creditMonth) ? job.creditMonth : null },
     settings: { checkMinMatchWords: checkMin, viewMinMatchWords: viewMin, excludeQuotes: flag(report.settings?.excludeQuotes) },
     essay,

@@ -55,8 +55,12 @@ function essayHtml(view, numberOf) {
   return (out + escapeHtml(text.slice(at))).replace(/\f/gu, '').replace(/\n/gu, '<br>');
 }
 
+// the same words as the teacher page (frontend similarity-display.ts NOT_COMPARED_TEXT)
+const NOT_COMPARED_TEXT = Object.freeze({ excluded_quotes: 'Matched text excluded: inside quotation marks',
+  excluded_assignment_material: 'Matched text excluded: from the assignment material' });
+const notComparedOf = s => (!s.compared && Object.prototype.hasOwnProperty.call(NOT_COMPARED_TEXT, s.notComparedReason) ? NOT_COMPARED_TEXT[s.notComparedReason] : '');
 const sourceLine = s => `<li data-number="${s.number ?? ''}"><span class="badge" style="background:${s.number ? colorOf(s.number) : '#eee'}">${s.number ?? '&ndash;'}</span>`
-  + ` <b>${escapeHtml(s.label)}</b>${s.title ? ` &middot; ${escapeHtml(s.title)}` : ''}${typeOf(s) ? ` <span class="type">${escapeHtml(typeOf(s))}</span>` : ''}${Number.isInteger(s.sameAs) ? ` <span class="same">same text as source ${s.sameAs}</span>` : ''}${s.url ? `<br><span class="url">${escapeHtml(s.url)}</span>` : ''}`
+  + ` <b>${escapeHtml(s.label)}</b>${s.title ? ` &middot; ${escapeHtml(s.title)}` : ''}${typeOf(s) ? ` <span class="type">${escapeHtml(typeOf(s))}</span>` : ''}${Number.isInteger(s.sameAs) ? ` <span class="same">same text as source ${s.sameAs}</span>` : ''}${notComparedOf(s) ? ` <span class="type">${escapeHtml(notComparedOf(s))}</span>` : ''}${s.url ? `<br><span class="url">${escapeHtml(s.url)}</span>` : ''}`
   + `<span class="pct">${s.percent === null || s.percent === undefined ? '' : pct(s.percent)}</span></li>`;
 
 const detail = value => { const text = String(value ?? '').trim(); return text || NOT_AVAILABLE; };
