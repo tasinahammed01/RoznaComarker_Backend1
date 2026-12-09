@@ -63,6 +63,13 @@ const userSchema = new mongoose.Schema(
       enum: ['teacher', 'student', 'admin'],
       default: null
     },
+    // Set when an admin changes the account's role (student to teacher): tokens issued before it are refused, so no stale role stays
+    // in a signed-in browser. roleChange records the last change and its request id (a repeated request is answered as the first).
+    roleChangedAt: { type: Date },
+    roleChange: {
+      from: { type: String }, to: { type: String }, at: { type: Date },
+      by: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }, requestId: { type: String }
+    },
     referralCode: { type: String, trim: true, uppercase: true, unique: true, sparse: true, index: true },
     referredBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null, index: true },
     plan: {

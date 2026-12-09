@@ -15,6 +15,14 @@ function getBearerToken(req) {
   return token.trim();
 }
 
+/** True when the token was issued before an admin changed the account's role (it still carries the old role). Same second = accepted. */
+function issuedBeforeRoleChange(payload, user) {
+  const changedAt = user && user.roleChangedAt ? new Date(user.roleChangedAt).getTime() : NaN;
+  if (!Number.isFinite(changedAt)) return false;
+  const issuedAt = Number(payload && payload.iat);
+  return !Number.isFinite(issuedAt) || issuedAt < Math.floor(changedAt / 1000);
+}
+
 function authError(res, status, code, message) {
   return res.status(status).json({ success: false, code, message });
 }
@@ -44,6 +52,10 @@ async function verifyJwtToken(req, res, next) {
       return authError(res, 403, 'ACCOUNT_INACTIVE', 'Account is inactive');
     }
 
+    if (issuedBeforeRoleChange(payload, user)) {
+      return authError(res, 401, 'AUTH_EXPIRED', 'Your account was changed. Please sign in again.');
+    }
+
     req.user = user;
     req.jwt = payload;
 
@@ -63,4 +75,4 @@ async function verifyJwtToken(req, res, next) {
   }
 }
 
-module.exports = { getBearerToken, verifyJwtToken };
+module.exports = { getBearerToken, verifyJwtToken, issuedBeforeRoleChange };

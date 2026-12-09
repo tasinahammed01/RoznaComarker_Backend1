@@ -234,6 +234,7 @@ app.use("/api/adaptive-practice", adaptivePracticeRoutes);
 app.use("/api/credits", creditRoutes);
 app.use("/api/teacher", teacherActivityRoutes);
 app.use('/api/institutions', institutionRoutes);
+app.use('/api/admin/users', require('./routes/adminUsers.routes'));
 app.use('/api/admin', retentionAdminRoutes);
 
 app.post(
