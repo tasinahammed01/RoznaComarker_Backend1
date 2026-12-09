@@ -171,7 +171,8 @@ describe('the report view', () => {
     expect(json).not.toContain(String(s.otherTeacher._id));
     expect(json).not.toContain(String(s.other.user._id));
     expect(json).not.toMatch(/refSubmissionId|refTeacherId|attemptKey|externalRef|providerPending|lastRequestId|"by"/);
-    expect(data.highlights).toEqual([{ start: expect.any(Number), end: expect.any(Number), sourceId: 's1' }]);
+    // s2 (another teacher's essay) shares s1's words: its number is listed on the passage (alsoIn), never hidden by the overlap.
+    expect(data.highlights).toEqual([{ start: expect.any(Number), end: expect.any(Number), sourceId: 's1', alsoIn: ['s2'] }]);
   });
   test('a source whose essay was deleted is labelled as removed and cannot be opened', async () => {
     const s = await scene();

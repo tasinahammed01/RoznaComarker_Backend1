@@ -10,7 +10,11 @@ const path = require('path');
 
 const LOGO_DATA_URI = `data:image/png;base64,${fs.readFileSync(path.join(__dirname, '..', '..', 'pdf', 'assets', 'rubrilo-logo-horizontal-fullcolor@512w.png')).toString('base64')}`;
 const NOT_AVAILABLE = 'Not available';
-const COLORS = Object.freeze(['#f8c9c9', '#c9dff8', '#cdeccf', '#f8e2c0', '#e3d1f5', '#c8eeee', '#f5d0e6', '#e6e6b8']);
+// Ten distinct hues, each at least 7.9:1 with the text colour; from source 11 on they repeat (the number is always shown, and the repeat is
+// drawn with a dashed, then dotted, underline). The same list as the teacher page (frontend utils/similarity-display.ts SIMILARITY_COLORS).
+const COLORS = Object.freeze(['#f5b8b8', '#f5d6b8', '#f1ea9d', '#ccf5b8', '#b8f5d1', '#b8f5f5', '#b8d6f5', '#bdb8f5', '#e0b8f5', '#f5b8e0']);
+const cycleOf = number => Math.floor((Math.max(1, number) - 1) / COLORS.length);
+const UNDERLINE = ['solid', 'dashed', 'dotted'];
 const escapeHtml = value => String(value ?? '').replace(/&/gu, '&amp;').replace(/</gu, '&lt;').replace(/>/gu, '&gt;')
   .replace(/"/gu, '&quot;').replace(/'/gu, '&#39;');
 const colorOf = number => COLORS[(Math.max(1, number) - 1) % COLORS.length];
@@ -41,6 +45,13 @@ function flowText(text) {
   return out.join('');
 }
 
+/** A source number as a badge in its colour (the list uses the same badge). */
+const numberBadge = n => `<span class="nb" style="background:${colorOf(n)}">${n}</span>`;
+
+/**
+ * The essay with its highlights. A passage is coloured by its owner (the source with the most matching words) and starts with the owner's
+ * badge, then the badges of every other source that also matches part of it (highlight.alsoIn, by rank): an overlap never hides a number.
+ */
 function essayHtml(view, numberOf) {
   const text = flowText(String(view.text || ''));
   let out = '';
@@ -48,8 +59,10 @@ function essayHtml(view, numberOf) {
   for (const h of (view.highlights || []).slice().sort((a, b) => a.start - b.start)) {
     const n = numberOf.get(h.sourceId);
     if (!n || h.start < at || h.end > text.length) continue;
+    const also = (Array.isArray(h.alsoIn) ? h.alsoIn : []).map(id => numberOf.get(id)).filter(Boolean);
     out += escapeHtml(text.slice(at, h.start));
-    out += `<mark class="m${n}" style="background:${colorOf(n)}"><sup>${n}</sup>${escapeHtml(text.slice(h.start, h.end))}</mark>`;
+    out += `<mark class="m${n}" style="background:${colorOf(n)};border-bottom-style:${UNDERLINE[Math.min(cycleOf(n), 2)]}">`
+      + `<span class="nbs">${[n, ...also].map(numberBadge).join('')}</span>${escapeHtml(text.slice(h.start, h.end))}</mark>`;
     at = h.end;
   }
   return (out + escapeHtml(text.slice(at))).replace(/\f/gu, '').replace(/\n/gu, '<br>');
@@ -97,7 +110,9 @@ h1 { font-size: 16pt; margin: 0 0 2mm; } h2 { font-size: 11pt; margin: 6mm 0 2mm
 ul.sources { list-style: none; padding: 0; margin: 0; } ul.sources li { padding: 1.5mm 0; border-bottom: 1px solid #e6ecef; position: relative; padding-right: 16mm; }
 .badge { display: inline-block; min-width: 5mm; text-align: center; border-radius: 1mm; font-weight: bold; border: 1px solid #9aa9b3; }
 .same { color: #5a6b77; font-size: 8pt; } .pct { position: absolute; right: 0; top: 1.5mm; font-weight: bold; } .url { color: #5a6b77; font-size: 8pt; word-break: break-all; }
-.essay { border: 1px solid #dfe6ea; padding: 4mm; white-space: normal; } mark { border-bottom: 1px solid #6b7b86; } sup { font-size: 6.5pt; font-weight: bold; margin-right: 0.6mm; }
+.essay { border: 1px solid #dfe6ea; padding: 4mm; white-space: normal; } mark { border-bottom: 1px solid #6b7b86; }
+.nbs { margin-right: 0.8mm; } .nb { display: inline-block; min-width: 3.4mm; padding: 0 0.6mm; margin-right: 0.4mm; text-align: center; border-radius: 0.8mm;
+  border: 1px solid #5f6f7a; font-size: 6.5pt; font-weight: bold; line-height: 1.25; vertical-align: 0.4mm; color: #17233d; }
 .type { display: block; color: #5a6b77; font-size: 8pt; }
 .brand { margin: 0 0 4mm; } .brand img { display: block; height: 11mm; width: auto; }
 dl.details { display: grid; grid-template-columns: repeat(2, 1fr); gap: 1.5mm 6mm; margin: 2mm 0 3mm; } dl.details div { min-width: 0; }
@@ -114,7 +129,9 @@ ${notes.map(n => `<div class="note">${escapeHtml(n)}</div>`).join('')}
 ${counted.length ? list('Sources', counted) : '<p>No matching text was found.</p>'}
 ${list('Found but not compared', notCompared)}
 ${list('Excluded by the teacher', excluded)}
-<h2>Essay</h2><div class="essay">${essayHtml(view, numberOf)}</div>
+<h2>Essay</h2>
+<p class="meta overlap">Each passage starts with the number of its source. Where sources overlap, the passage takes the colour of the source with the most matching words, and the numbers after it are the other sources with the same words.</p>
+<div class="essay">${essayHtml(view, numberOf)}</div>
 <p class="meta">Similarity shows where words match other text. It is not, on its own, evidence of copying: check each match and its source.</p>
 <script>window.__REPORT_READY__ = true;</script>
 </body></html>`;
