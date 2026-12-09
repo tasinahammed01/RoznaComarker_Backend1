@@ -49,8 +49,36 @@ function flowText(text) {
 const numberBadge = n => `<span class="nb" style="background:${colorOf(n)}">${n}</span>`;
 
 /**
+ * A passage cut at its sentence and paragraph ends, so that every piece starts with its source numbers (a long match never shows colour
+ * alone): [[start, end], ...] on the same text, the spaces between pieces left out. A sentence ends at . ! or ? (and any closing quote or
+ * bracket) before a space; a paragraph at a line break. The same rule as the teacher page (frontend similarity-display.ts passagePieces).
+ */
+function passagePieces(text, start, end) {
+  const out = [];
+  let from = start;
+  for (let i = start; i < end; i++) {
+    let stop = -1;
+    if (text[i] === '\n') stop = i;
+    else if ('.!?'.includes(text[i])) {
+      let k = i + 1;
+      while (k < end && '"\'\u2019\u201d)]'.includes(text[k])) k++;
+      if (k < end && /\s/.test(text[k])) stop = k;
+    }
+    if (stop < 0) continue;
+    if (text.slice(from, stop).trim()) out.push([from, stop]);
+    let j = stop;
+    while (j < end && /\s/.test(text[j])) j++;
+    from = j;
+    i = j - 1;
+  }
+  if (from < end && text.slice(from, end).trim()) out.push([from, end]);
+  return out.length ? out : [[start, end]];
+}
+
+/**
  * The essay with its highlights. A passage is coloured by its owner (the source with the most matching words) and starts with the owner's
  * badge, then the badges of every other source that also matches part of it (highlight.alsoIn, by rank): an overlap never hides a number.
+ * A long passage is cut at its sentence and paragraph ends (passagePieces): every piece starts with the same badges.
  */
 function essayHtml(view, numberOf) {
   const text = flowText(String(view.text || ''));
@@ -60,9 +88,12 @@ function essayHtml(view, numberOf) {
     const n = numberOf.get(h.sourceId);
     if (!n || h.start < at || h.end > text.length) continue;
     const also = (Array.isArray(h.alsoIn) ? h.alsoIn : []).map(id => numberOf.get(id)).filter(Boolean);
-    out += escapeHtml(text.slice(at, h.start));
-    out += `<mark class="m${n}" style="background:${colorOf(n)};border-bottom-style:${UNDERLINE[Math.min(cycleOf(n), 2)]}">`
-      + `<span class="nbs">${[n, ...also].map(numberBadge).join('')}</span>${escapeHtml(text.slice(h.start, h.end))}</mark>`;
+    const badges = `<span class="nbs">${[n, ...also].map(numberBadge).join('')}</span>`;
+    for (const [a, b] of passagePieces(text, h.start, h.end)) {
+      out += escapeHtml(text.slice(at, a));
+      out += `<mark class="m${n}" style="background:${colorOf(n)};border-bottom-style:${UNDERLINE[Math.min(cycleOf(n), 2)]}">${badges}${escapeHtml(text.slice(a, b))}</mark>`;
+      at = b;
+    }
     at = h.end;
   }
   return (out + escapeHtml(text.slice(at))).replace(/\f/gu, '').replace(/\n/gu, '<br>');
@@ -137,4 +168,4 @@ ${list('Excluded by the teacher', excluded)}
 </body></html>`;
 }
 
-module.exports = { renderSimilarityHtml, escapeHtml, flowText };
+module.exports = { renderSimilarityHtml, escapeHtml, flowText, passagePieces };

@@ -77,6 +77,24 @@ describe('renderSimilarityHtml', () => {
     const out = renderSimilarityHtml({ ...VIEW, highlights: [{ start: 0, end: 3, sourceId: 's1', alsoIn: ['s4', 'nope'] }] }, { generatedAt: new Date() });
     expect(out).toMatch(/<span class="nbs"><span class="nb"[^>]*>1<\/span><\/span>one/);
   });
+  test('a long passage: every sentence and paragraph starts with the same badges (colour is never alone), the words unchanged', () => {
+    const text = 'Alpha one. Beta two? "Gamma three." Delta\n\nEpsilon four';
+    const out = renderSimilarityHtml({ ...VIEW, text, highlights: [{ start: 0, end: text.length, sourceId: 's1', alsoIn: ['s2'] }] }, { generatedAt: new Date() });
+    const essay = out.slice(out.indexOf('<div class="essay">'), out.indexOf('</div>', out.indexOf('<div class="essay">')));
+    const marks = essay.match(/<mark[^>]*>[\s\S]*?<\/mark>/g);
+    expect(marks.map(m => m.replace(/<span class="nbs">[\s\S]*?<\/span><\/span>/, '').replace(/<[^>]+>/g, '')))
+      .toEqual(['Alpha one.', 'Beta two?', '&quot;Gamma three.&quot;', 'Delta', 'Epsilon four']);
+    for (const m of marks) expect(m).toMatch(/<span class="nbs"><span class="nb"[^>]*>1<\/span><span class="nb"[^>]*>2<\/span><\/span>/);
+    expect(essay.replace(/<span class="nbs">[\s\S]*?<\/span><\/span>/g, '').replace(/<br>/g, '\n').replace(/<[^>]+>/g, '')).toBe(text.replace(/"/g, '&quot;'));
+  });
+  test('passagePieces: sentence ends (with closing quotes) and line breaks; spaces left out; never empty', () => {
+    const { passagePieces } = require('../src/services/similarity/pdfHtml');
+    const t = 'One. "Two!" Three\n\nFour e.g. five';
+    expect(passagePieces(t, 0, t.length).map(([a, b]) => t.slice(a, b))).toEqual(['One.', '"Two!"', 'Three', 'Four e.g.', 'five']);
+    expect(passagePieces('a. b', 0, 2)).toEqual([[0, 2]]);
+    expect(passagePieces('   ', 0, 3)).toEqual([[0, 3]]);
+    expect(passagePieces('x 3.5 y', 0, 7)).toEqual([[0, 7]]);
+  });
   test('more than 10 sources: colours repeat from source 11, the number and a different underline tell them apart', () => {
     const sources = Array.from({ length: 12 }, (_, i) => ({ sourceId: 'x' + (i + 1), number: i + 1, kind: 'web', label: 'Internet source', percent: 1, words: 1, excluded: false, compared: true }));
     const text = Array.from({ length: 12 }, (_, i) => 'w' + (i + 1)).join(' ');
