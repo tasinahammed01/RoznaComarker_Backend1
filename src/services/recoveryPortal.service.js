@@ -1,9 +1,12 @@
 'use strict';
 // Multi-assignment recovery portal. One emailed link lists every submission made with that email address: guest submissions (the
 // student's own and work a teacher uploaded) open from the list; work saved on the student ACCOUNT with that exact address (a class
-// member, self-submitted or uploaded by the teacher) is listed as "Sign in to view" (title, class and date only, never results).
+// member, self-submitted or uploaded by the teacher) is listed as "Sign in to view" (title, class and date only, never results). A guest
+// submission the teacher closed (guest submission turned off, or the class archived) is listed as "Closed by your teacher" (title, class
+// and date only, an opaque id, no status or result); the result routes still refuse it (guestAccess.requireGuestAccess). Deleted
+// assignments or classes and revoked submissions stay out.
 //   link token    32 random bytes (base64url, 43 chars), sent only in the email (URL fragment), stored as SHA-256, expires (default 24 h),
-//                 usable a limited number of times (default 10), revocable.
+//                 usable a limited number of times (default 3), revocable.
 //   portal session 32 random bytes, returned once by the exchange, sent as X-Recovery-Session, stored as SHA-256, short-lived
 //                 (default 30 min, never past the link's expiry), READ-ONLY, and scoped to the link's email.
 // Every lookup is constrained by the email behind the verified token: there is no other identity in this flow.
@@ -30,7 +33,7 @@ const bounded = (value, min, max, fallback) => {
 function config(env = process.env) {
   return {
     linkHours: bounded(env.RECOVERY_LINK_TTL_HOURS, 1, 168, 24),
-    maxUses: bounded(env.RECOVERY_LINK_MAX_USES, 1, 100, 10),
+    maxUses: bounded(env.RECOVERY_LINK_MAX_USES, 1, 100, 3),
     sessionMinutes: bounded(env.RECOVERY_SESSION_MINUTES, 5, 240, 30),
   };
 }
@@ -182,6 +185,7 @@ const accountWork = async studentId => (await Submission.find({ student: student
 async function listAssignments(emailNormalized) {
   let stage = 'account_lookup';
   try {
+    const { isArchivedClass } = require('./classLifecycle.service');
     const Assignment = require('../models/assignment.model'), Class = require('../models/class.model');
     const account = await accountFor(emailNormalized);
     stage = 'lookup';
@@ -204,8 +208,9 @@ async function listAssignments(emailNormalized) {
       .select('_id title class teacher allowGuestSubmission resourceType').lean() : [];
     const assignmentById = new Map(assignments.map(a => [String(a._id), a]));
     const classIds = [...new Set(assignments.map(a => idString(a.class)).filter(Boolean))];
-    const classes = classIds.length ? await Class.find(require('./classLifecycle.service').withActiveStatus({ _id: { $in: classIds }, isActive: true }))
-      .select('_id name teacher').lean() : [];
+    // Archived classes are read too (their guest rows are listed as closed); a deleted class (isActive false) stays out.
+    const classes = classIds.length ? await Class.find({ _id: { $in: classIds }, isActive: true })
+      .select('_id name teacher status').lean() : [];
     const classById = new Map(classes.map(c => [String(c._id), c]));
     const feedbacks = guestSubs.length ? await require('../models/SubmissionFeedback').find({ submissionId: { $in: guestSubs.map(x => x._id) } }).lean() : [];
     const feedbackBySubmission = new Map(feedbacks.map(fb => [String(fb.submissionId), fb]));
@@ -233,10 +238,14 @@ async function listAssignments(emailNormalized) {
       const place = placeOf(s);
       if (!place) return [];
       const { assignment, classDoc } = place;
-      // Guest submissions need an assignment open to guests; work a teacher uploaded is listed whatever that setting is.
-      if (assignment.allowGuestSubmission !== true && !s.teacherUpload?.uploadedBy) return [];
       const row = { id: String(s._id), assignmentTitle: String(assignment.title || '').slice(0, 200), className: String(classDoc.name || '').slice(0, 120),
         submittedAt: s.submittedAt || s.createdAt || null };
+      // Closed by the teacher: an archived class, or an assignment closed to guests (work a teacher uploaded stays open whatever that
+      // setting is). Title, class and date only; the id is replaced below so the row cannot be opened.
+      if (isArchivedClass(classDoc) || (assignment.allowGuestSubmission !== true && !s.teacherUpload?.uploadedBy)) {
+        return [{ access: 'closed', assignmentTitle: row.assignmentTitle, className: row.className, submittedAt: row.submittedAt,
+          ...(s.sourceKind === 'audio' || assignment.resourceType === 'speaking' ? { kind: 'speaking' } : {}) }];
+      }
       // A recording: the speaking result state (the essay rule reads OCR fields a recording never has) and its kind, so it opens the speaking page.
       if (s.sourceKind === 'audio') return [{ ...row, status: speakingListStatus(s, recordingById.get(String(s.audioRecording)), feedbackBySubmission.get(String(s._id)) || null),
         kind: 'speaking' }];
@@ -245,14 +254,16 @@ async function listAssignments(emailNormalized) {
     // Account work: essays in classes the student is still an active member of. Only the student, signed in, can open it.
     const accountRows = accountSubs.flatMap(s => mapRow(s, () => {
       const place = placeOf(s);
-      if (!place || !memberOf.has(String(place.classDoc._id))) return [];
+      if (!place || isArchivedClass(place.classDoc) || !memberOf.has(String(place.classDoc._id))) return [];
       const { assignment, classDoc } = place;
       if (assignment.resourceType && !['essay', 'speaking'].includes(assignment.resourceType)) return [];
       return [{ access: 'signIn', assignmentTitle: String(assignment.title || '').slice(0, 200), className: String(classDoc.name || '').slice(0, 120),
         submittedAt: s.submittedAt || s.createdAt || null, ...(assignment.resourceType === 'speaking' ? { kind: 'speaking' } : {}) }];
     }));
     const time = row => { const at = row.submittedAt ? new Date(row.submittedAt).getTime() : 0; return Number.isFinite(at) ? at : 0; };
-    return [...guestRows, ...accountRows.sort((a, b) => time(b) - time(a)).map((row, index) => ({ id: `account-${index + 1}`, ...row }))].slice(0, MAX_LIST);
+    let closedCount = 0;
+    const openOrClosed = guestRows.map(row => (row.access === 'closed' ? { id: `closed-${++closedCount}`, ...row } : row));
+    return [...openOrClosed, ...accountRows.sort((a, b) => time(b) - time(a)).map((row, index) => ({ id: `account-${index + 1}`, ...row }))].slice(0, MAX_LIST);
   } catch (error) {
     if (error && typeof error === 'object' && !STAGES.includes(error.stage)) error.stage = stage;
     throw error;

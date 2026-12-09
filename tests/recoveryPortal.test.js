@@ -147,6 +147,12 @@ describe('exchanging the link', () => {
     await RecoveryToken.updateOne({}, { $set: { expiresAt: new Date(Date.now() + 3600000), revokedAt: new Date() } });
     await rejected(token, 'revoked');
   });
+  test('by default a link opens 3 times within 24 hours', async () => {
+    expect(portal.config({})).toMatchObject({ maxUses: 3, linkHours: 24 });
+    const token = (await linkFor(ALICE)).hash.slice(1);
+    for (let i = 0; i < 3; i++) expect((await request(app).post('/api/recovery/exchange').send({ token })).status).toBe(200);
+    await rejected(token, 'used up');
+  });
   test('a link may be reopened, but only RECOVERY_LINK_MAX_USES times', async () => {
     process.env.RECOVERY_LINK_MAX_USES = '2';
     const token = (await linkFor(ALICE)).hash.slice(1);
