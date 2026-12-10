@@ -61,6 +61,19 @@ const assignmentSchema = new Schema(
       }, { _id: false }),
       default: undefined
     },
+    // Writing and Speaking assignments only: this assignment's AI grading settings (services/assignmentAiGrading.service.js). Absent on
+    // flashcard and worksheet assignments, and on older assignments until scripts/migrateAssignmentAiGrading.js has run.
+    aiGrading: {
+      type: new Schema({
+        strictness: { type: String, enum: ['friendly', 'balanced', 'strict'], required: true },
+        checks: {
+          grammarSpelling: { type: Boolean, required: true },
+          coherenceLogic: { type: Boolean, required: true },
+          factChecking: { type: Boolean, default: false }
+        }
+      }, { _id: false }),
+      default: undefined
+    },
     instructions: {
       type: String,
       trim: true

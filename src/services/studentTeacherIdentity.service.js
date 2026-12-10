@@ -35,7 +35,9 @@ const STUDENT_HIDDEN_KEYS = new Set([...INTERNAL_FIELDS,
   // Improved Writing Model record (drafts, status, who); students get only the approved, released text from their own endpoint.
   'writingModel',
   // Reference files used for marking (version, hash, count): teacher-only material, nothing about it reaches a student or guest.
-  'referenceContext']);
+  'referenceContext',
+  // The assignment's AI grading settings (strictness, checks): the teacher's marking configuration, not student material.
+  'aiGrading']);
 
 // ALLOWLISTS (Task 9). A field not named here does not reach a student, so a field added to a schema or written by a provider cannot leak on these shapes.
 // One page of the transcript. Read by my-submission-page.ts and transcript-page-views.util.ts (fileId, pageNumber, page, width, height, sourceGeometry, pageImageUrl,
@@ -73,6 +75,7 @@ function assignmentForStudent(value, known) {
   if (!isObject(assignment)) return assignment;
   const owner = isObject(assignment.teacher) ? assignment.teacher : known;
   const out = withoutOwner(assignment, owner);
+  delete out.aiGrading;
   if (isObject(out.class)) out.class = classForStudent(out.class, owner);
   return out;
 }

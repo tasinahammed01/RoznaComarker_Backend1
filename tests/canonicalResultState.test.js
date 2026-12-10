@@ -350,7 +350,7 @@ describe('canonical result state contract', () => {
     expect(state.requiresCanonicalReevaluation).toBe(Boolean(staleReason));
   });
 
-  test('no rubric default result is current while a policy-only mismatch is labeled settings stale', () => {
+  test('a result graded under other AI grading settings stays current and keeps its score (settings apply to new grading only)', () => {
     const base = {
       submission: completedSubmission({ evaluationPolicyHash: 'old-policy' }),
       feedback: currentEvaluation({ evaluationPolicyHash: 'old-policy' })
@@ -362,13 +362,22 @@ describe('canonical result state contract', () => {
     expect(noRubricCurrent).toMatchObject({
       evaluationStatus: 'completed', rubricFresh: true, policyFresh: true, evaluationStaleReason: null
     });
-    const policyStale = buildCanonicalResultState({
+    const otherSettings = buildCanonicalResultState({
       ...base,
       currentSettings: { rubricHash: 'default-rubric', policyHash: 'new-policy', hasValidCustomRubric: false }
     });
-    expect(policyStale).toMatchObject({
-      evaluationStatus: 'stale', rubricFresh: true, policyFresh: false, evaluationStaleReason: 'policy'
+    expect(otherSettings).toMatchObject({
+      evaluationStatus: 'completed', evaluationCurrent: true, rubricFresh: true, policyFresh: true, evaluationStaleReason: null,
+      reevaluationReason: null, score: noRubricCurrent.score
     });
+    expect(otherSettings.score).not.toBeNull();
+    // A rubric change still makes a custom-rubric result out of date (unchanged behaviour).
+    const rubricChanged = buildCanonicalResultState({
+      ...base, feedback: currentEvaluation({ evaluationPolicyHash: 'old-policy', evaluationRubricSourceHash: 'old-rubric' }),
+      submission: completedSubmission({ evaluationPolicyHash: 'old-policy', evaluationRubricSourceHash: 'old-rubric' }),
+      currentSettings: { rubricHash: 'new-rubric', policyHash: 'new-policy', hasValidCustomRubric: true }
+    });
+    expect(rubricChanged).toMatchObject({ evaluationStatus: 'stale', evaluationStaleReason: 'rubric' });
   });
 
   test('processing and teacher-overridden results never expose normal stale settings state', () => {

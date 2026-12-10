@@ -299,6 +299,7 @@ router.delete(
 
 // Draft limit (DRAFT_LIMIT_ENABLED): whether the assignment form shows "Maximum drafts". Teachers only; no assignment data.
 router.get('/draft-limit/config', verifyJwtToken, requireRole('teacher'), assignmentController.getDraftLimitConfig);
+router.get('/ai-grading/access', verifyJwtToken, requireRole('teacher'), assignmentController.getAiGradingAccess);
 
 router.get(
   '/class/:classId',

@@ -645,7 +645,9 @@ async function upsertSubmissionLocked({ req, res, assignment, qrToken }) {
       const normalizedRubric = normalizeAssignmentRubric(assignment || {});
       const currentRubricHash = normalizedRubric.status === 'valid'
         ? hashNormalizedRubric(normalizedRubric) : canonicalEvaluation.hashRubric(assignment);
-      const currentPolicyHash = evaluationPolicyHash(normalizeTeacherEvaluationPolicy(teacher?.aiConfig));
+      // The assignment's AI grading settings (an essay not yet migrated: the teacher's profile), exactly as the grading run reads them.
+      const currentPolicy = normalizeTeacherEvaluationPolicy(require('../services/assignmentAiGrading.service').settingsFor(assignment, teacher?.aiConfig));
+      const currentPolicyHash = evaluationPolicyHash(currentPolicy);
       const legend = await require('../services/correctionLegendResolver.service').resolveLegend();
       const expectedCorrectionHash = canonicalCorrectionsPipeline.buildCorrectionSourceHash({
         transcript: previousTranscript.text, pages: previousTranscript.pages, assignment,
@@ -658,7 +660,7 @@ async function upsertSubmissionLocked({ req, res, assignment, qrToken }) {
         && existing.correctionVersion === correctionCanonical.VERSION);
       const reusableCorrectionReview = reusableCorrections
         && existing.correctionGenerationConfig?.reviewIdentity === canonicalCorrectionsPipeline.buildCorrectionReviewIdentity({
-          assignment, policy: normalizeTeacherEvaluationPolicy(teacher?.aiConfig) });
+          assignment, policy: currentPolicy });
       const expectedAnalysisHash = canonicalEvaluation.analysisInputHash({ sourceHash: expectedCorrectionHash,
         rubricHash: currentRubricHash, policyHash: currentPolicyHash, contextHash: canonicalEvaluation.hashBuiltInContext(assignment) });
       const reusableAssessment = Boolean(reusableCorrectionReview && normalizedRubric.status !== 'invalid'

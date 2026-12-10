@@ -113,9 +113,22 @@ describe('assignment stale evaluation service', () => {
     await expect(service.summarize(assignment)).resolves.toMatchObject({ eligibleCount: 0 });
   });
 
+  // AI grading settings apply to new grading only: a result graded under other settings is not counted as out of date.
+  test('does not count a completed result graded under other AI grading settings', async () => {
+    Submission.find.mockResolvedValue([readySubmission('student-1', {
+      evaluationStatus: 'completed', evaluationRubricSourceHash: 'current-rubric', evaluationPolicyHash: 'old-policy'
+    })]);
+    SubmissionFeedback.find.mockReturnValue({ lean: async () => ([{
+      submissionId: 'student-1', evaluationSourceHash: 'source', evaluationRubricSourceHash: 'current-rubric',
+      evaluationPolicyHash: 'old-policy', assessmentVersion: 'writing-rubric-100-v5-teacher-policy',
+      evaluationVersion: 'canonical-evaluation-9-fixed-skill-isolation', overallScore: 81
+    }]) });
+
+    await expect(service.summarize(assignment)).resolves.toMatchObject({ eligibleCount: 0 });
+  });
+
   test.each([
     ['rubric', { evaluationRubricSourceHash: 'old-rubric' }],
-    ['policy', { evaluationPolicyHash: 'old-policy' }],
     ['source', { evaluationSourceHash: 'old-source' }],
     ['version', { evaluationVersion: 'old-version' }]
   ])('counts a completed %s mismatch using shared canonical freshness', async (_reason, feedbackOverride) => {

@@ -119,12 +119,7 @@ router.patch(
   body('displayName').optional({ nullable: true }).isString(),
   body('institution').optional({ nullable: true }).isString(),
   body('bio').optional({ nullable: true }).isString(),
-  body('aiConfig').optional({ nullable: true }).isObject(),
-  body('aiConfig.strictness').optional().isIn(['friendly', 'balanced', 'strict']),
-  body('aiConfig.checks').optional().isObject(),
-  body('aiConfig.checks.grammarSpelling').optional().isBoolean(),
-  body('aiConfig.checks.coherenceLogic').optional().isBoolean(),
-  body('aiConfig.checks.factChecking').optional().isBoolean(),
+  // aiConfig is no longer saved here (AI grading settings are per assignment); an old page that still sends it is not refused.
   body('classroomDefaults').optional({ nullable: true }).isObject(),
   handleValidationResult,
   userController.updateMe

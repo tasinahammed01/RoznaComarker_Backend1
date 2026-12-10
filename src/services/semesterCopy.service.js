@@ -70,12 +70,16 @@ async function copySemester({ teacherId, sourceClassId, requestId, newClass, ass
       Worksheet.find({ _id: { $in: worksheetIds }, createdBy: teacherId }).select('_id').lean()]);
     if (flashcards.length !== flashIds.length || worksheets.length !== worksheetIds.length) throw fail(409, 'A selected reusable resource is unavailable', 'RESOURCE_UNAVAILABLE');
     target = await uniqueClassData(source, teacherId, newClass, frontendUrl);
+    // AI grading settings travel with each Writing/Speaking assignment (an essay not yet migrated: the teacher's profile settings).
+    const aiGrading = require('./assignmentAiGrading.service');
+    const teacherAiConfig = (await require('../models/user.model').findById(teacherId).select('aiConfig').lean())?.aiConfig;
     const docs = sources.sort((a, b) => assignmentIds.map(String).indexOf(String(a._id)) - assignmentIds.map(String).indexOf(String(b._id))).map((x) => ({
       title: x.title, writingType: x.writingType, resourceType: x.resourceType || 'essay', resourceId: x.resourceId || null,
       instructions: x.instructions, rubric: x.rubric, rubrics: copyRubrics(x.rubrics), deadline: undefined,
       class: target._id, teacher: teacherId, qrToken: uuidv4(), allowLateResubmission: x.allowLateResubmission === true,
       showMarksToStudent: x.showMarksToStudent !== false, allowResubmission: (x.resourceType || 'essay') === 'essay' && x.allowResubmission === true,
-      requireAdaptiveBeforeResubmission: (x.resourceType || 'essay') === 'essay' && x.allowResubmission === true && x.requireAdaptiveBeforeResubmission === true, isActive: true }));
+      requireAdaptiveBeforeResubmission: (x.resourceType || 'essay') === 'essay' && x.allowResubmission === true && x.requireAdaptiveBeforeResubmission === true,
+      ...(aiGrading.appliesTo(x) ? { aiGrading: aiGrading.toStored(aiGrading.settingsFor(x, teacherAiConfig)) } : {}), isActive: true }));
     const created = docs.length ? await Assignment.insertMany(docs, { ordered: true }) : [];
     if (flashIds.length) await FlashcardSet.updateMany({ _id: { $in: flashIds }, ownerId: teacherId }, { $addToSet: { assignedClasses: target._id } });
     operation.targetClassId = target._id; operation.completedAssignmentIds = created.map((x) => x._id); operation.status = 'completed'; operation.completedAt = new Date(); await operation.save();
