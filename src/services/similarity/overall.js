@@ -14,7 +14,7 @@ const sourceNumber = id => Number(String(id).replace(/\D/gu, '')) || 0;
  * overlap, so they can add up to more than the overall), words and percent (the words credited to it for the highlights: each word to the
  * highest-ranked source), sameAs (the number of the source that owns its words in the highlights, when it has no word of its own) and
  * alsoIn (the numbers of the other counted sources sharing at least one of its words). Excluded or not compared: no number or percentage.
- * highlights: [{ start, end, sourceId }], one source per word (the highest-ranked).
+ * highlights: [{ start, end, sourceId, alsoIn? }], one owner per word (the highest-ranked); alsoIn: the other sources sharing its words.
  */
 function computeView(sources, tokens) {
   const totalWords = tokens.length;
@@ -67,15 +67,22 @@ function computeView(sources, tokens) {
       compared: source.compared !== false
     };
   }).sort((a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity) || sourceNumber(a.sourceId) - sourceNumber(b.sourceId));
+  // A highlight is a run of words with the same owner. Its alsoIn lists the other counted sources containing any of its words (their source
+  // ids, by rank), so the teacher's view can show every source number on the passage: no number is ever hidden by an overlap. Only present
+  // when there are any; the owner, the runs and every percentage are unchanged.
+  const idByRank = new Map(ranked.map((x, i) => [i + 1, x.source.sourceId]));
   const highlights = [];
   for (let i = 0; i < totalWords; i++) {
     if (!owner[i]) continue;
-    const last = highlights[highlights.length - 1];
-    if (last && last.sourceId === owner[i] && last.lastWord === i - 1) { last.end = tokens[i].end; last.lastWord = i; continue; }
-    highlights.push({ start: tokens[i].start, end: tokens[i].end, sourceId: owner[i], lastWord: i });
+    let last = highlights[highlights.length - 1];
+    if (last && last.sourceId === owner[i] && last.lastWord === i - 1) { last.end = tokens[i].end; last.lastWord = i; }
+    else { last = { start: tokens[i].start, end: tokens[i].end, sourceId: owner[i], lastWord: i, also: new Set() }; highlights.push(last); }
+    const ownerRank = rankOf.get(owner[i]);
+    for (const r of holders[i]) if (r !== ownerRank) last.also.add(r);
   }
   return { totalWords, matchedWords, overallPercent: percentOf(matchedWords, totalWords), sources: rows,
-    highlights: highlights.map(({ start, end, sourceId }) => ({ start, end, sourceId })) };
+    highlights: highlights.map(({ start, end, sourceId, also }) => (also.size
+      ? { start, end, sourceId, alsoIn: [...also].sort((a, b) => a - b).map(r => idByRank.get(r)) } : { start, end, sourceId })) };
 }
 
 /**

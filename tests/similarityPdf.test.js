@@ -43,7 +43,7 @@ describe('flowText and the essay in the PDF: lines flow as paragraphs', () => {
     const view = { ...VIEW, text: 'one two\nthree four\n\nfive six', highlights: [{ start: 4, end: 13, sourceId: 's1' }] };
     const html = renderSimilarityHtml(view, { generatedAt: new Date() });
     const essay = html.slice(html.indexOf('<div class="essay">'), html.indexOf('</div>', html.indexOf('<div class="essay">')));
-    expect(essay).toContain('one <mark class="m1" style="background:#f8c9c9"><sup>1</sup>two three</mark> four<br><br>five six');
+    expect(essay).toContain('one <mark class="m1" style="background:#f5b8b8;border-bottom-style:solid"><span class="nbs"><span class="nb" style="background:#f5b8b8">1</span></span>two three</mark> four<br><br>five six');
   });
 });
 
@@ -65,8 +65,45 @@ describe('renderSimilarityHtml', () => {
     expect(html).toMatch(/Excluded by the teacher[\s\S]*Published or institutional source/);
   });
   test('each highlight carries its source number as text, at the start of the passage (not only a colour)', () => {
-    expect(html).toMatch(/<mark class="m1"[^>]*><sup>1<\/sup>one<\/mark>/);
-    expect(html).toMatch(/<mark class="m2"[^>]*><sup>2<\/sup>&lt;script&gt;two&lt;\/script&gt;<\/mark>/);
+    expect(html).toMatch(/<mark class="m1"[^>]*><span class="nbs"><span class="nb"[^>]*>1<\/span><\/span>one<\/mark>/);
+    expect(html).toMatch(/<mark class="m2"[^>]*><span class="nbs"><span class="nb"[^>]*>2<\/span><\/span>&lt;script&gt;two&lt;\/script&gt;<\/mark>/);
+  });
+  test('overlap: the passage takes the owner\'s colour and shows the owner\'s number first, then every other source sharing its words', () => {
+    const out = renderSimilarityHtml({ ...VIEW, highlights: [{ start: 0, end: 3, sourceId: 's1', alsoIn: ['s2'] }] }, { generatedAt: new Date() });
+    expect(out).toMatch(/<mark class="m1" style="background:#f5b8b8;[^"]*"><span class="nbs"><span class="nb" style="background:#f5b8b8">1<\/span><span class="nb" style="background:#f5d6b8">2<\/span><\/span>one<\/mark>/);
+    expect(out).toContain('Where sources overlap, the passage takes the colour of the source with the most matching words');
+  });
+  test('an alsoIn source with no number (not counted) is not shown as a badge', () => {
+    const out = renderSimilarityHtml({ ...VIEW, highlights: [{ start: 0, end: 3, sourceId: 's1', alsoIn: ['s4', 'nope'] }] }, { generatedAt: new Date() });
+    expect(out).toMatch(/<span class="nbs"><span class="nb"[^>]*>1<\/span><\/span>one/);
+  });
+  test('a long passage: every sentence and paragraph starts with the same badges (colour is never alone), the words unchanged', () => {
+    const text = 'Alpha one. Beta two? "Gamma three." Delta\n\nEpsilon four';
+    const out = renderSimilarityHtml({ ...VIEW, text, highlights: [{ start: 0, end: text.length, sourceId: 's1', alsoIn: ['s2'] }] }, { generatedAt: new Date() });
+    const essay = out.slice(out.indexOf('<div class="essay">'), out.indexOf('</div>', out.indexOf('<div class="essay">')));
+    const marks = essay.match(/<mark[^>]*>[\s\S]*?<\/mark>/g);
+    expect(marks.map(m => m.replace(/<span class="nbs">[\s\S]*?<\/span><\/span>/, '').replace(/<[^>]+>/g, '')))
+      .toEqual(['Alpha one.', 'Beta two?', '&quot;Gamma three.&quot;', 'Delta', 'Epsilon four']);
+    for (const m of marks) expect(m).toMatch(/<span class="nbs"><span class="nb"[^>]*>1<\/span><span class="nb"[^>]*>2<\/span><\/span>/);
+    expect(essay.replace(/<span class="nbs">[\s\S]*?<\/span><\/span>/g, '').replace(/<br>/g, '\n').replace(/<[^>]+>/g, '')).toBe(text.replace(/"/g, '&quot;'));
+  });
+  test('passagePieces: sentence ends (with closing quotes) and line breaks; spaces left out; never empty', () => {
+    const { passagePieces } = require('../src/services/similarity/pdfHtml');
+    const t = 'One. "Two!" Three\n\nFour e.g. five';
+    expect(passagePieces(t, 0, t.length).map(([a, b]) => t.slice(a, b))).toEqual(['One.', '"Two!"', 'Three', 'Four e.g.', 'five']);
+    expect(passagePieces('a. b', 0, 2)).toEqual([[0, 2]]);
+    expect(passagePieces('   ', 0, 3)).toEqual([[0, 3]]);
+    expect(passagePieces('x 3.5 y', 0, 7)).toEqual([[0, 7]]);
+  });
+  test('more than 10 sources: colours repeat from source 11, the number and a different underline tell them apart', () => {
+    const sources = Array.from({ length: 12 }, (_, i) => ({ sourceId: 'x' + (i + 1), number: i + 1, kind: 'web', label: 'Internet source', percent: 1, words: 1, excluded: false, compared: true }));
+    const text = Array.from({ length: 12 }, (_, i) => 'w' + (i + 1)).join(' ');
+    let at = 0; const highlights = [];
+    text.split(' ').forEach((w, i) => { highlights.push({ start: at, end: at + w.length, sourceId: 'x' + (i + 1) }); at += w.length + 1; });
+    const out = renderSimilarityHtml({ ...VIEW, text, sources, highlights }, { generatedAt: new Date() });
+    expect(out).toMatch(/<mark class="m1" style="background:#f5b8b8;border-bottom-style:solid">/);
+    expect(out).toMatch(/<mark class="m11" style="background:#f5b8b8;border-bottom-style:dashed">[\s\S]*?>11<\/span>/);
+    expect(out).toMatch(/<mark class="m12" style="background:#f5d6b8;border-bottom-style:dashed">[\s\S]*?>12<\/span>/);
   });
   test('a highlight of a source that does not count (no number) is not marked', () => {
     const out = renderSimilarityHtml({ ...VIEW, highlights: [{ start: 0, end: 3, sourceId: 's4' }] }, { generatedAt: new Date() });
@@ -184,8 +221,8 @@ describe('the PDF: the source type line and the settings in use', () => {
     expect(at(VIEW)).not.toContain('class="meta settings"');
   });
   test('the badge sits before the words in the flow (inline, with its own space): it never covers the text', () => {
-    expect(html).toMatch(/sup \{[^}]*margin-right: 0\.6mm[^}]*\}/);
-    expect(html).not.toMatch(/sup \{[^}]*position: absolute/);
+    expect(html).toMatch(/\.nbs \{[^}]*margin-right: 0\.8mm[^}]*\}/);
+    expect(html).not.toMatch(/\.nbs? \{[^}]*position: absolute/);
   });
 });
 
