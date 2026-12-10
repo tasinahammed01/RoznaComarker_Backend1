@@ -17,6 +17,7 @@ const SpeakingPracticeSession = require('../../models/SpeakingPracticeSession');
 const accessContext = require('../submissionAccessContext.service');
 const { finalFeedback } = require('../teacherEvaluation.service');
 const { buildStudentCorrectionView } = require('../studentCorrectionView.service');
+const { suggestionsHidden } = require('../assignmentAccessPolicy.service');
 const logger = require('../../utils/logger');
 const { readSettings } = require('./policy');
 const areas = require('./areas');
@@ -44,7 +45,7 @@ async function loadSource(submissionId, actor) {
   const submission = await Submission.findOne({ _id: submissionId, sourceKind: 'audio' })
     .select('_id assignment class student submissionMode evaluationStatus writingCorrections correctionStatistics +audioRecording').lean();
   if (!submission || !accessContext.ownsSubmission(submission, actor)) throw notFound();
-  const assignment = await Assignment.findOne({ _id: submission.assignment, resourceType: 'speaking' }).select('_id title instructions teacher class').lean();
+  const assignment = await Assignment.findOne({ _id: submission.assignment, resourceType: 'speaking' }).select('_id title instructions teacher class hideSuggestionsFromStudents').lean();
   if (!assignment) throw notFound();
   const stored = await SubmissionFeedback.findOne({ submissionId: submission._id }).lean();
   if (!READY.includes(submission.evaluationStatus) || !stored || !READY.includes(stored.evaluationStatus)) return { submission, assignment, ready: false, reason: 'result_not_ready' };
@@ -53,7 +54,8 @@ async function loadSource(submissionId, actor) {
   if (!criteria) return { submission, assignment, ready: false, reason: 'no_rubric_scores' };
   const recording = submission.audioRecording ? await AudioRecording.findById(submission.audioRecording).select('_id +derived').lean() : null;
   const fluency = recording?.derived?.fluency?.available ? recording.derived.fluency : null;
-  const corrections = buildStudentCorrectionView(submission, { overlay: null }).corrections || [];
+  // "Hide error suggestions from students": no correction (nor its suggested words as vocabulary targets) reaches the coach's tasks.
+  const corrections = suggestionsHidden(assignment) ? [] : buildStudentCorrectionView(submission, { overlay: null }).corrections || [];
   const sourceFingerprint = sha({ v: SOURCE_VERSION, feedbackId: String(stored._id), evaluationSourceHash: stored.evaluationSourceHash || '',
     rubricHash: stored.evaluationRubricSourceHash || '', criteria: criteria.map(c => [c.criterionId, c.levelTitle, c.levelPercent]) });
   return { submission, assignment, ready: true, stored, final, criteria, fluency, corrections, sourceFingerprint };

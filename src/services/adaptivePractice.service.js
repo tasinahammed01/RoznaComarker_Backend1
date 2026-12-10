@@ -11,7 +11,7 @@ const { getNormalizedSubmissionTranscript, normalizeOcrTranscript } = require('.
 const generationAI = require('./adaptivePracticeGenerationAI.service');
 const { DEFINITIONS } = require('./writingCategoryDefinitions.service');
 const logger = require('../utils/logger');
-const { showMarksToStudent, sanitizeAdaptiveSession } = require('./assignmentAccessPolicy.service');
+const { showMarksToStudent, sanitizeAdaptiveSession, suggestionsHidden } = require('./assignmentAccessPolicy.service');
 const { buildAdaptiveEvidenceCandidates } = require('../utils/adaptivePracticeEvidenceCandidates');
 const {
   allowedQuestionTypes,
@@ -159,7 +159,10 @@ async function loadOwnedSource(submissionId, studentId) {
   const assessedSkills = skills.filter((skill) => skill.assessed).map(({ assessed, ...skill }) => skill);
   // The rubric comments go into the prompt, and the practice text into the student's hands: comments as the student sees them.
   const correctionView = require('./studentCorrectionView.service');
-  const shownFeedback = correctionView.studentPayload(feedback, await correctionView.loadStudentCorrectionView(submission));
+  const assignment = await Assignment.findById(submission.assignment).select('title instructions showMarksToStudent hideSuggestionsFromStudents').lean();
+  const visibleFeedback = correctionView.studentPayload(feedback, await correctionView.loadStudentCorrectionView(submission));
+  // "Hide error suggestions from students": no correction example reaches the prompt, so no practice item quotes a suggestion.
+  const shownFeedback = suggestionsHidden(assignment) ? require('./suggestionWithholding.service').withholdSuggestions(visibleFeedback) : visibleFeedback;
   const weakSkills = assessedSkills
     .filter((skill) => skill.percentage < ADAPTIVE_PRACTICE_THRESHOLD)
     .map((skill) => ({ ...skill, weakness: weaknessContext(shownFeedback, skill) }));
@@ -180,7 +183,6 @@ async function loadOwnedSource(submissionId, studentId) {
   const legacySourceFingerprint = buildLegacySourceFingerprint({ transcript, skills: assessedSkills,
     assessmentVersion: feedback.assessmentVersion,
     sourceRevision: String(submission.ocrJobId || correctionSourceHash) });
-  const assignment = await Assignment.findById(submission.assignment).select('title instructions showMarksToStudent').lean();
   return { submission, feedback, transcript, transcriptFingerprint, sourceFingerprint, legacySourceFingerprint,
     sourceEvaluation, assessedSkills, weakSkills, assignment,
     marksVisible: showMarksToStudent(assignment) };

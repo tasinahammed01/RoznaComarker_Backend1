@@ -104,6 +104,11 @@ const assignmentSchema = new Schema(
       type: Boolean,
       default: true
     },
+    // "Hide error suggestions from students" (essays and speaking). On: students and guests never receive the correction list or any
+    // suggestion, on every student surface (studentCorrectionView.service.js withholdSuggestions). Scores, rubric and all other feedback are
+    // unchanged; the teacher still sees everything. Stored only when on: absent = off (every assignment made before it, and every one
+    // with it off, keeps byte-identical payloads). No default, no index.
+    hideSuggestionsFromStudents: { type: Boolean },
     // Maximum drafts including the first (services/draftLimit.service.js, DRAFT_LIMIT_ENABLED). Absent: the default limit applies when the flag
     // is on, no limit when it is off.
     maxDrafts: { type: Number, min: 2, max: 10, default: undefined },

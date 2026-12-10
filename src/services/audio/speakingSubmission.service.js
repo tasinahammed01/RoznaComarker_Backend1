@@ -270,7 +270,7 @@ async function accessFor(submissionId, user) {
     if (assignment && sameId(assignment.class, submission.class) && await Class.exists({ _id: submission.class, teacher: user._id })) role = 'teacher';
   }
   if (!role) return null;
-  const assignment = await Assignment.findById(submission.assignment).select('_id deadline speaking teacher showMarksToStudent').lean();
+  const assignment = await Assignment.findById(submission.assignment).select('_id deadline speaking teacher showMarksToStudent hideSuggestionsFromStudents').lean();
   return { role, submission, assignment, recording: await loadRecording(submission.audioRecording) };
 }
 

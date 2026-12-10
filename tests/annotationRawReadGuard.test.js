@@ -44,13 +44,15 @@ const RAW_READERS = {
   'services/legacyFeedbackWording.service.js': 'names the list only to leave it untouched while rewording our own fields; reads nothing from it',
   'routes/writingCorrections.routes.js': 'route name only',
   'services/assignmentReport.service.js': 'teacher-only whole-assignment report: stored AI counts by decision (symbol/category/id/source only, no text), never a student surface',
+  'services/suggestionWithholding.service.js': 'hide suggestions: only EMPTIES the list and the overlay; statistics come from the builder (loadStudentCorrectionView)',
 };
 // Every file allowed to name the teacher overlay.
 const OVERLAY_READERS = ['models/Submission.js', 'models/SubmissionRevision.js', 'services/studentCorrectionView.service.js',
   'services/teacherAnnotation.service.js', 'controllers/teacherAnnotation.controller.js', 'services/submissionRevision.service.js',
   'controllers/pdf.controller.js', 'services/submissionFeedbackPdfCache.service.js', 'services/submissionFeedbackReport.service.js',
   'routes/submission.routes.js' /* route wiring only */, 'services/draftComparison.service.js' /* selects the overlay it passes to the builder */,
-  'services/scoreReview.service.js' /* teacher-only grade check; never reaches a student response */];
+  'services/scoreReview.service.js' /* teacher-only grade check; never reaches a student response */,
+  'services/suggestionWithholding.service.js' /* hide suggestions: sets the overlay to null, reads nothing from it */];
 // Student-facing modules and the handlers in them that must go through the builder.
 const MUST_USE_BUILDER = {
   'controllers/feedback.controller.js': ['getSubmissionFeedback', 'getFeedbackBySubmissionForStudent'],

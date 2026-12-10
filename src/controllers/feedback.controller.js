@@ -24,11 +24,12 @@ const { buildOcrCorrections } = require("../services/ocrCorrections.service");
 const { buildSubmissionCorrectionStatistics, countSubmissionCorrections } = require("../services/submissionCorrectionStatistics.service");
 const { buildCanonicalResultState, buildPreviousEvaluation } = require("../services/canonicalResultState.service");
 const { loadStudentCorrectionView, studentPayload } = require("../services/studentCorrectionView.service");
+const { withholdSuggestions } = require("../services/suggestionWithholding.service");
 const { currentEvaluationSettings } = require("../services/evaluationSettingsContext.service");
 const { resolveTeacherComments } = require("../services/teacherComments.service");
 const { teacherCommentStatus, REVISION_FIELDS } = require("../services/teacherCommentStatus.service");
 const { readVersion, saveTeacherComments } = require("../services/teacherCommentSave.service");
-const { showMarksToStudent, redactStudentMarks } = require("../services/assignmentAccessPolicy.service");
+const { showMarksToStudent, redactStudentMarks, suggestionsHidden } = require("../services/assignmentAccessPolicy.service");
 const studentIdentity = require("../services/studentTeacherIdentity.service");
 const { TEACHER_COMMENTS_MAX_LENGTH } = require("../models/SubmissionFeedback");
 const aiGateway = require("../services/aiGateway.service");
@@ -910,6 +911,8 @@ async function getSubmissionFeedback(req, res) {
     const assignment = await Assignment.findById(submission.assignment).lean();
     const currentSettings = assignment ? await currentEvaluationSettings(assignment) : null;
     const marksVisible = role !== "student" || showMarksToStudent(assignment);
+    // "Hide error suggestions from students": a student or guest gets no correction or suggestion; scores and other feedback unchanged.
+    const forStudent = shown => (suggestionsHidden(assignment) ? withholdSuggestions(shown) : shown);
 
     // Normalize legacy feedback records if they exist
     if (feedback) {
@@ -960,7 +963,7 @@ async function getSubmissionFeedback(req, res) {
       if (role === "teacher") responseData.teacherCommentStatus = await readTeacherCommentStatus(submission, resultState.evaluationStatus);
       const studentData = studentPayload(responseData, view);
       const shown = marksVisible ? studentData : redactStudentMarks(studentData);
-      return sendSuccess(res, role === "student" ? studentIdentity.withoutInternal(shown) : shown);
+      return sendSuccess(res, role === "student" ? studentIdentity.withoutInternal(forStudent(shown)) : shown);
     }
     const currentFeedback = withCanonicalStatistics(feedback);
     const resultState = buildCanonicalResultState({ submission: visibleSubmission, feedback: currentFeedback, currentSettings });
@@ -987,7 +990,7 @@ async function getSubmissionFeedback(req, res) {
     if (role === "student") for (const key of ["teacherId", "teacherReviewedAt", "teacherReviewedBy", ...studentIdentity.INTERNAL_FIELDS]) delete responseData[key];
     const studentData = studentPayload(responseData, view);
     const shown = marksVisible ? studentData : redactStudentMarks(studentData);
-    return sendSuccess(res, role === "student" ? studentIdentity.withoutInternal(shown) : shown);
+    return sendSuccess(res, role === "student" ? studentIdentity.withoutInternal(forStudent(shown)) : shown);
 
     await Submission.updateOne(
       { _id: submission._id },
@@ -4227,9 +4230,10 @@ async function getFeedbackBySubmissionForStudent(req, res) {
     const view = await loadStudentCorrectionView(submission);
     if (view.changed) withEval.submission = { ...view.submission, ...Object.fromEntries(['transcriptText', 'combinedOcrText', 'ocrText']
       .filter((key) => withEval.submission?.[key] !== undefined).map((key) => [key, withEval.submission[key]])) };
-    const assignment = await Assignment.findById(submission.assignment).select('showMarksToStudent').lean();
+    const assignment = await Assignment.findById(submission.assignment).select('showMarksToStudent hideSuggestionsFromStudents').lean();
     const marksVisible = showMarksToStudent(assignment);
-    const shown = studentIdentity.legacyFeedbackForStudent(withEval);
+    const legacy = studentIdentity.legacyFeedbackForStudent(withEval);
+    const shown = suggestionsHidden(assignment) ? withholdSuggestions(legacy) : legacy;
     return sendSuccess(res, marksVisible ? shown : redactStudentMarks(shown));
   } catch (err) {
     return sendError(res, 500, "Failed to fetch feedback");

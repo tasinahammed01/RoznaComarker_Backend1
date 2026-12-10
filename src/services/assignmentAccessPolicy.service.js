@@ -25,6 +25,11 @@ function showMarksToStudent(assignment) {
   return !assignment || assignment.showMarksToStudent !== false;
 }
 
+/** "Hide error suggestions from students": on only when the teacher set it (absent or any other value: off, today's behaviour). */
+function suggestionsHidden(assignment) {
+  return Boolean(assignment) && assignment.hideSuggestionsFromStudents === true;
+}
+
 function redactMarkFields(value) {
   if (Array.isArray(value)) return value.map(redactMarkFields);
   if (!value || typeof value !== 'object') return value;
@@ -103,6 +108,7 @@ function sanitizeAdaptiveSession(session, marksVisible, revealedQuestionKeys = [
 
 module.exports = {
   showMarksToStudent,
+  suggestionsHidden,
   redactStudentMarks,
   sanitizeAdaptiveSession
 };

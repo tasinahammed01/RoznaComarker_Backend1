@@ -18,8 +18,9 @@ const path = require("path");
 const fs = require("fs");
 const os = require("os");
 const { v4: uuidv4 } = require("uuid");
-const { showMarksToStudent } = require("../services/assignmentAccessPolicy.service");
+const { showMarksToStudent, suggestionsHidden } = require("../services/assignmentAccessPolicy.service");
 const submissionAccess = require('../services/submissionAccessContext.service');
+const { hiddenSuggestionPdfInputs } = require("../services/suggestionWithholding.service");
 
 async function getSubmissionWithPermissionsOrThrow({ user, submissionId, guestContext }) {
   if (!mongoose.Types.ObjectId.isValid(submissionId)) {
@@ -98,6 +99,8 @@ async function downloadSubmissionPdf(req, res, next) {
     }
 
     const marksVisible = (req.user?.role !== "student" && !submissionAccess.isGuest(req.guestAccessContext)) || showMarksToStudent(submission.assignment);
+    // "Hide error suggestions from students": the student's and the guest's PDF has no correction or suggestion (the teacher's has them all).
+    const hideSuggestions = (req.user?.role === "student" || submissionAccess.isGuest(req.guestAccessContext)) && suggestionsHidden(submission.assignment);
 
     if (process.env.NODE_ENV === "test" && process.env.ENABLE_TEST_PDF_HTTP !== "true") {
       throw new ApiError(
@@ -165,14 +168,16 @@ async function downloadSubmissionPdf(req, res, next) {
       logger.info({ message: "Assessment pipeline timing", submissionId: String(submission._id),
         stage: "reportRequestedAt", timestamp: new Date().toISOString() });
       const resolvedLegend = await require("../services/correctionLegendResolver.service").resolveLegend();
-      const cacheIdentity = pdfCache.cacheIdentity({ submission, submissionFeedback, feedback, identity, marksVisible,
+      const cacheIdentity = pdfCache.cacheIdentity({ submission, submissionFeedback, feedback, identity, marksVisible, hideSuggestions,
         audience: submissionAccess.isGuest(req.guestAccessContext) ? "guest" : `${req.user.role}:${req.user._id}`,
         legendIdentity: resolvedLegend.contentHash, fileIdentity: await pdfCache.sourceFileIdentity(submission) });
       const cacheResult = await pdfCache.cachedSubmissionPdf({ identity: cacheIdentity, submissionId: submission._id, signal: abortController.signal,
         generate: async cacheOutputPath => {
           const memoryBefore = process.memoryUsage().rss;
           const { viewModel, diagnostics, timings } = await buildPersistedSubmissionFeedbackReport({
-            submission, submissionFeedback, feedback, identity, marksVisible, resolvedLegend, abortSignal: abortController.signal
+            // Hidden suggestions: the unchanged builder gets inputs without corrections or suggestions (the cache key carries hideSuggestions).
+            ...(hideSuggestions ? await hiddenSuggestionPdfInputs({ submission, submissionFeedback, feedback }) : { submission, submissionFeedback, feedback }),
+            identity, marksVisible, resolvedLegend, abortSignal: abortController.signal
           });
           logger.info(`[PDF MAP] submissionId=${String(submission._id)} diagnostics=${JSON.stringify({
             ...diagnostics, assetMetrics: undefined

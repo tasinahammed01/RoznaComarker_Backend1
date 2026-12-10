@@ -29,16 +29,18 @@ const rendererFingerprint = digest(['../modules/submissionFeedbackPdfGenerator.j
   .map(file => [file, sha(fs.readFileSync(path.join(__dirname, file)))]));
 const annotationFingerprint = sha(fs.readFileSync(path.join(__dirname, '../pdf/websiteAnnotationRules.generated.js')));
 const pending = new Map();
-function cacheIdentity({ submission, submissionFeedback, feedback, identity, marksVisible, audience, legendIdentity, fileIdentity }) {
+// hideSuggestions (the assignment hides error suggestions from students) is part of the key: a report cached before the teacher changed
+// the setting is never served after it.
+function cacheIdentity({ submission, submissionFeedback, feedback, identity, marksVisible, hideSuggestions = false, audience, legendIdentity, fileIdentity }) {
   const pdfCorrectionIdentity = digest(pick(submission, ['teacherAnnotations', 'writingCorrections', 'correctionSourceHash', 'correctionStatus',
     'correctionTranscriptLayoutVersion', 'correctionUpdatedAt', 'ocrStatus', 'ocrJobId', 'ocrPages', 'canonicalText', 'transcriptPages']));
   const pdfEvaluationIdentity = digest({ submissionFeedback, feedback,
     status: submission.evaluationStatus, teacherAssessmentVersion: submission.teacherAssessmentVersion });
-  const contextIdentity = digest({ identity, marksVisible, audience, legendIdentity, fileIdentity,
+  const contextIdentity = digest({ identity, marksVisible, ...(hideSuggestions ? { hideSuggestions: true } : {}), audience, legendIdentity, fileIdentity,
     submissionId: String(submission._id), submittedAt: submission.submittedAt });
   const result = { pdfRendererVersion: PDF_RENDERER_VERSION, pdfAnnotationVersion: PDF_ANNOTATION_VERSION,
     rendererFingerprint, annotationFingerprint, pdfCorrectionIdentity, pdfEvaluationIdentity, contextIdentity };
-  return { ...result, cacheKey: digest(result), scope: digest([String(submission._id), audience, marksVisible]) };
+  return { ...result, cacheKey: digest(result), scope: digest([String(submission._id), audience, marksVisible, ...(hideSuggestions ? ['hideSuggestions'] : [])]) };
 }
 async function sourceFileIdentity(submission) {
   const files = submission.files?.length ? submission.files : submission.file ? [submission.file] : [];

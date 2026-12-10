@@ -14,7 +14,7 @@ const accounting = require('../services/assessmentCreditRouter.service');
 const { pendingAnalysisState } = require('../services/submissionAnalysisLifecycle.service');
 const { scheduleSubmissionAnalysis } = require('../services/assessmentRecovery.service');
 const { ensureActivePlan, getLimit, bytesToMB } = require('../middlewares/usage.middleware');
-const { showMarksToStudent, redactStudentMarks } = require('../services/assignmentAccessPolicy.service');
+const { showMarksToStudent, redactStudentMarks, suggestionsHidden } = require('../services/assignmentAccessPolicy.service');
 const studentIdentity = require('../services/studentTeacherIdentity.service');
 const email = require('../services/email.service');
 const logger = require('../utils/logger');
@@ -191,7 +191,7 @@ const presentation = endpoint(async (req, res) => {
   const source = require('../utils/sourceFidelity').payload(doc);
   if (source) submission.sourceFidelity = source;
   const assignmentDto = Object.fromEntries(['_id', 'title', 'instructions', 'deadline', 'rubric', 'rubrics',
-    'showMarksToStudent', 'allowResubmission', 'requireAdaptiveBeforeResubmission', 'qrToken', 'maxDrafts']
+    'showMarksToStudent', 'hideSuggestionsFromStudents', 'allowResubmission', 'requireAdaptiveBeforeResubmission', 'qrToken', 'maxDrafts']
     .filter(key => assignment[key] != null).map(key => [key, assignment[key]]));
   ok(res, { submission, assignment: require('../services/draftLimit.service').forStudent(assignmentDto),
     classSummary: { name: req.guestClass.name, gradingScale: req.guestClass.gradingScale } });
@@ -325,7 +325,8 @@ const results = endpoint(async (req, res) => {
     allowResubmission: assignment.allowResubmission === true,
     requireAdaptiveBeforeResubmission: assignment.requireAdaptiveBeforeResubmission === true };
   const studentData = corrections.studentPayload(data, view);
-  ok(res, studentIdentity.withoutInternal(studentData.marksVisible ? studentData : redactStudentMarks(studentData)));
+  const marked = studentData.marksVisible ? studentData : redactStudentMarks(studentData);
+  ok(res, studentIdentity.withoutInternal(suggestionsHidden(assignment) ? require('../services/suggestionWithholding.service').withholdSuggestions(marked) : marked));
 });
 const recover = endpoint(async (req, res) => {
   // A malformed address is a 400 about the format only. Everything else gets the same answer, sent BEFORE any lookup or email

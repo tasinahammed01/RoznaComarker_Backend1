@@ -74,7 +74,8 @@ async function copySemester({ teacherId, sourceClassId, requestId, newClass, ass
       title: x.title, writingType: x.writingType, resourceType: x.resourceType || 'essay', resourceId: x.resourceId || null,
       instructions: x.instructions, rubric: x.rubric, rubrics: copyRubrics(x.rubrics), deadline: undefined,
       class: target._id, teacher: teacherId, qrToken: uuidv4(), allowLateResubmission: x.allowLateResubmission === true,
-      showMarksToStudent: x.showMarksToStudent !== false, allowResubmission: (x.resourceType || 'essay') === 'essay' && x.allowResubmission === true,
+      showMarksToStudent: x.showMarksToStudent !== false,
+      hideSuggestionsFromStudents: ['essay', 'speaking'].includes(x.resourceType || 'essay') && x.hideSuggestionsFromStudents === true ? true : undefined, allowResubmission: (x.resourceType || 'essay') === 'essay' && x.allowResubmission === true,
       requireAdaptiveBeforeResubmission: (x.resourceType || 'essay') === 'essay' && x.allowResubmission === true && x.requireAdaptiveBeforeResubmission === true, isActive: true }));
     const created = docs.length ? await Assignment.insertMany(docs, { ordered: true }) : [];
     if (flashIds.length) await FlashcardSet.updateMany({ _id: { $in: flashIds }, ownerId: teacherId }, { $addToSet: { assignedClasses: target._id } });
