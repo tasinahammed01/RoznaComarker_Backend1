@@ -174,7 +174,28 @@ describe('computeView: the percentages (server-side, recomputed on every read)',
   });
   test('highlights: each word once, coloured by the source it counts for, merged into character ranges', () => {
     const v = computeView([src('s1', [span(0, 20)]), src('s2', [span(10, 30)])], t);
-    expect(v.highlights).toEqual([{ start: t[0].start, end: t[19].end, sourceId: 's1' }, { start: t[20].start, end: t[29].end, sourceId: 's2' }]);
+    // s1 owns words 0-19; s2 also matches 10-19, so its number is listed on that passage (alsoIn). Words 20-29 are s2's alone.
+    expect(v.highlights).toEqual([{ start: t[0].start, end: t[19].end, sourceId: 's1', alsoIn: ['s2'] }, { start: t[20].start, end: t[29].end, sourceId: 's2' }]);
+  });
+  test('alsoIn: every other counted source sharing a passage, by rank; a source with no words of its own is still listed', () => {
+    // s1 (40 words) owns 0-39; s2 (20 words, all inside s1) has none of its own; s3 shares 30-49.
+    const v = computeView([src('s3', [span(30, 50)]), src('s2', [span(5, 25)]), src('s1', [span(0, 40)])], t);
+    const by = Object.fromEntries(v.sources.map(r => [r.sourceId, r]));
+    expect(by.s1.rank).toBe(1);
+    expect(v.highlights[0]).toEqual({ start: t[0].start, end: t[39].end, sourceId: 's1', alsoIn: [by.s2.rank < by.s3.rank ? 's2' : 's3', by.s2.rank < by.s3.rank ? 's3' : 's2'] });
+    expect(v.highlights[1]).toEqual({ start: t[40].start, end: t[49].end, sourceId: 's3' });
+    expect(v.matchedWords).toBe(50);                    // unchanged by alsoIn: each word once
+  });
+  test('alsoIn never names an excluded source, and an unshared highlight has no alsoIn key', () => {
+    const v = computeView([src('s1', [span(0, 20)]), src('s2', [span(0, 20)], { excluded: true })], t);
+    expect(v.highlights).toEqual([{ start: t[0].start, end: t[19].end, sourceId: 's1' }]);
+  });
+  test('more than 10 sources: every number appears on the text (owner or alsoIn), none is hidden', () => {
+    const many = Array.from({ length: 12 }, (_, i) => src(`s${i + 1}`, [span(i * 5, i * 5 + 10)]));
+    const v = computeView(many, t);
+    const shown = new Set(v.highlights.flatMap(h => [h.sourceId, ...(h.alsoIn || [])]));
+    expect(v.sources.filter(r => r.rank).length).toBe(12);
+    for (const r of v.sources) expect(shown.has(r.sourceId)).toBe(true);
   });
   test('a span beyond the text is clipped, never thrown', () => {
     const v = computeView([src('s1', [{ wordStart: 95, wordEnd: 140, start: 0, end: 0 }])], t);

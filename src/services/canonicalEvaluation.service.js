@@ -185,7 +185,11 @@ function validatePreparedRubric(prepared, expected) {
 async function resolveAssessmentPolicy(submission) {
   const classDoc = await Class.findById(submission.class).select('teacher').lean();
   const teacher = classDoc?.teacher ? await User.findById(classDoc.teacher).select('aiConfig role').lean() : null;
-  const policy = normalizeTeacherEvaluationPolicy(teacher);
+  // The assignment's own AI grading settings; an essay assignment not yet migrated uses its teacher's profile settings.
+  const assignment = submission.assignment
+    ? await require('../models/assignment.model').findById(submission.assignment._id || submission.assignment).select('resourceType aiGrading').lean()
+    : null;
+  const policy = normalizeTeacherEvaluationPolicy(require('./assignmentAiGrading.service').settingsFor(assignment, teacher?.aiConfig));
   return Object.freeze({ policy, policyHash: evaluationPolicyHash(policy),
     teacherId: classDoc?.teacher || null, teacherRole: teacher?.role || null });
 }

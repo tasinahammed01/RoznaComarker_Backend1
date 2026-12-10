@@ -2,8 +2,9 @@
 // "See all your submissions" (/recover): one emailed link must list EVERY open submission of that email address. Matrix, all with the
 // same address (typed in mixed case with spaces): a self-submitted guest submission; teacher uploads (guest) in the same assignment,
 // another assignment (closed to guests), another class and another teacher; a teacher upload and a self submission on the account of
-// a class member with that email ("Sign in to view": title, class and date only); and what must stay out: a revoked submission, an
-// archived class, an inactive assignment, a non-essay assignment, another address and another account. Privacy: the same public answer
+// a class member with that email ("Sign in to view": title, class and date only); work the teacher closed (an archived class, a self
+// submission to an assignment later closed to guests: "Closed by your teacher", title, class and date only, never opened); and what must
+// stay out: a revoked submission, an inactive assignment, a non-essay assignment, another address and another account. Privacy: the same public answer
 // whether or not anything exists, no results or teacher-only data, the portal session cannot open account work, unreleased Improved
 // Writing Model text never appears, the cool-down remains, and revoked or expired links stay refused. Synthetic data; email mocked.
 process.env.JWT_SECRET = 'recovery-portal-matrix-secret';
@@ -62,6 +63,7 @@ beforeEach(async () => {
     submittedAt: new Date(), status: 'submitted', assessmentStatus: 'complete', ...extra });
   ids = {
     selfGuest: await guest(a.self, KID),
+    guestsOffSelf: await guest(a.closed, KID),
     uploadSame: await guest(a.self, KID, { top: upload(t1) }),
     uploadGuestsOff: await guest(a.closed, KID, { top: upload(t1) }),
     uploadOtherClass: await guest(a.otherClass, KID, { top: upload(t1) }),
@@ -102,14 +104,16 @@ describe('the portal lists every open submission of the address', () => {
     const res = await list(session);
     expect(res.status).toBe(200);
     const items = res.body.data.assignments;
-    const guestIds = items.filter(i => i.access !== 'signIn').map(i => i.id).sort();
+    const guestIds = items.filter(i => !i.access).map(i => i.id).sort();
     expect(guestIds).toEqual(['selfGuest', 'uploadSame', 'uploadGuestsOff', 'uploadOtherClass', 'uploadOtherTeacher'].map(k => String(ids[k]._id)).sort());
     const signIn = items.filter(i => i.access === 'signIn');
     expect(signIn.map(i => i.assignmentTitle).sort()).toEqual(['Member Self Essay', 'Member Upload Essay']);
-    expect(new Set(items.map(i => i.className))).toEqual(new Set(['Class One', 'Class Two', 'Class Three', 'Member Class']));
+    const closed = items.filter(i => i.access === 'closed');
+    expect(closed.map(i => [i.assignmentTitle, i.className]).sort()).toEqual([['Archived Essay', 'Old Class'], ['Guests Off Essay', 'Class One']]);
+    expect(new Set(items.map(i => i.className))).toEqual(new Set(['Class One', 'Class Two', 'Class Three', 'Member Class', 'Old Class']));
     const body = JSON.stringify(res.body);
-    for (const key of ['revoked', 'archived', 'inactive', 'worksheet', 'otherEmail', 'otherAccount', 'memberUpload', 'memberSelf']) expect(body).not.toContain(String(ids[key]._id));
-    for (const title of ['Archived Essay', 'Inactive Essay', 'A Worksheet']) expect(body).not.toContain(title);
+    for (const key of ['revoked', 'archived', 'guestsOffSelf', 'inactive', 'worksheet', 'otherEmail', 'otherAccount', 'memberUpload', 'memberSelf']) expect(body).not.toContain(String(ids[key]._id));
+    for (const title of ['Inactive Essay', 'A Worksheet']) expect(body).not.toContain(title);
   });
 
   test('account rows say only "sign in": title, class and date; no status, score, real id or teacher-only data', async () => {
@@ -119,7 +123,12 @@ describe('the portal lists every open submission of the address', () => {
       expect(Object.keys(row).sort()).toEqual(['access', 'assignmentTitle', 'className', 'id', 'submittedAt']);
       expect(row.id).toMatch(/^account-\d+$/);
     }
-    for (const row of items.filter(i => i.access !== 'signIn')) expect(Object.keys(row).sort()).toEqual(['assignmentTitle', 'className', 'id', 'status', 'submittedAt']);
+    for (const row of items.filter(i => i.access === 'closed')) {
+      expect(Object.keys(row).sort()).toEqual(['access', 'assignmentTitle', 'className', 'id', 'submittedAt']);
+      expect(row.id).toMatch(/^closed-[0-9]+$/);
+    }
+    expect(items.filter(i => i.access === 'closed')).toHaveLength(2);
+    for (const row of items.filter(i => !i.access)) expect(Object.keys(row).sort()).toEqual(['assignmentTitle', 'className', 'id', 'status', 'submittedAt']);
     const body = JSON.stringify(items);
     for (const leak of ['SECRET UNRELEASED DRAFT', 'PRIVATE RUBRIC', 'TYPED NAME', 'teacherUpload', 't1@example.com', 'Ms One', KID, 'score', 'grade']) expect(body).not.toContain(leak);
   });
@@ -131,6 +140,17 @@ describe('the portal lists every open submission of the address', () => {
       expect(res.status).toBe(404);
     }
     expect((await request(app).get(`/api/guest/submissions/${ids.uploadOtherTeacher._id}/presentation`).set('X-Recovery-Session', session)).status).toBe(200);
+  });
+
+  test('a submission listed as "Closed by your teacher" still cannot be opened: every result route refuses it', async () => {
+    const { session } = await sessionFor(KID);
+    for (const doc of [ids.archived, ids.guestsOffSelf]) {
+      for (const path of ['', '/presentation', '/feedback', '/pdf', '/practice', '/drafts', '/writing-model', '/similarity', '/ocr-corrections']) {
+        const res = await request(app).get(`/api/guest/submissions/${doc._id}${path}`).set('X-Recovery-Session', session);
+        expect([path, res.status]).toEqual([path, 404]);
+        expect(JSON.stringify(res.body)).not.toMatch(/score|grade|Archived Essay|Guests Off Essay/i);
+      }
+    }
   });
 });
 
@@ -162,6 +182,6 @@ describe('no enumeration, limits and links', () => {
     await new Promise(r => setTimeout(r, 10));
     await require('../src/models/RecoveryEmailWindow').deleteMany({});
     const fresh = await sessionFor(KID);
-    expect((await list(fresh.session)).body.data.assignments.length).toBe(7);
+    expect((await list(fresh.session)).body.data.assignments.length).toBe(9);   // 5 open, 2 closed by the teacher, 2 "sign in"
   });
 });

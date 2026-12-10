@@ -87,6 +87,24 @@ describe('a ready result', () => {
     expect(data.corrections).toHaveLength(2);
   });
 
+  test('error suggestions hidden by the teacher (hideSuggestionsFromStudents): the student gets no correction or suggestion; the score and the rest unchanged; the teacher still gets them', async () => {
+    const { submission } = await assessedSubmission();
+    const off = (await result(submission._id, f.student.token)).body.data;
+    expect(off.corrections).toHaveLength(2);
+    await Assignment.updateOne({ _id: f.assignment._id }, { $set: { hideSuggestionsFromStudents: true } });
+    const on = (await result(submission._id, f.student.token)).body.data;
+    expect(on.corrections).toEqual([]);
+    expect(on.suggestionsHidden).toBe(true);
+    expect(JSON.stringify(on)).not.toMatch(/Use has with it|We say on foot|on foot|suggestedText/);
+    const { corrections: _a, ...offRest } = off;
+    const { corrections: _b, suggestionsHidden: _c, ...onRest } = on;
+    expect(onRest).toEqual(offRest);   // the score, the criteria, the comments, the fluency: identical
+    expect(on.result.overallScore).toBe(50);
+    const teacher = (await result(submission._id, f.teacher.token)).body.data;
+    expect(teacher.corrections).toHaveLength(2);
+    expect(teacher.suggestionsHidden).toBeUndefined();
+  });
+
   test('the owning teacher: the same result with the job state; still no provider, model, prompt version or hashes', async () => {
     const { submission } = await assessedSubmission();
     const res = await result(submission._id, f.teacher.token);

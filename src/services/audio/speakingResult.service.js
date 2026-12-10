@@ -12,6 +12,8 @@ const Submission = require('../../models/Submission');
 const SubmissionFeedback = require('../../models/SubmissionFeedback');
 const AudioRecording = require('../../models/AudioRecording');
 const { buildStudentCorrectionView } = require('../studentCorrectionView.service');
+const { withholdSuggestions } = require('../suggestionWithholding.service');
+const { suggestionsHidden } = require('../assignmentAccessPolicy.service');
 const { finalFeedback } = require('../teacherEvaluation.service');
 const { ASSESSMENT_CATEGORY_LABELS } = require('../../constants/assessmentCategories');
 const { TERMINAL_MESSAGES } = require('./speakingAssessment.service');
@@ -84,7 +86,9 @@ async function readResult(context) {
   const state = stateOf({ recording, submission, feedback, audience });
   const marksVisible = audience === 'teacher' || context.assignment?.showMarksToStudent !== false;
   const ready_ = state === 'ready' && feedback;
-  const corrections = ready_ ? buildStudentCorrectionView(submission, { overlay: null }).corrections.map(c => pick(c, CORRECTION_FIELDS)) : [];
+  // "Hide error suggestions from students": the student and the guest get no correction or suggestion (the teacher gets them all).
+  const hideSuggestions = audience !== 'teacher' && suggestionsHidden(context.assignment);
+  const corrections = ready_ && !hideSuggestions ? buildStudentCorrectionView(submission, { overlay: null }).corrections.map(c => pick(c, CORRECTION_FIELDS)) : [];
   // Speech-to-text out of service (our account or configuration, never the recording): one fixed message and reason, no code, no provider.
   const sttUnavailable = state === 'transcription_failed' && OPERATIONAL_CODES.includes(recording?.lastErrorCode);
   const out = {
@@ -100,7 +104,7 @@ async function readResult(context) {
     result: ready_ ? resultBlock(feedback, { marksVisible }) : null,
     corrections
   };
-  if (audience !== 'teacher') return out;
+  if (audience !== 'teacher') return hideSuggestions ? withholdSuggestions(out) : out;
   return { ...out, errorCode: ['failed', 'blocked', 'not_enough_speech', 'not_assessable'].includes(state) ? submission.evaluationErrorCode || null : null,
     runStatus: submission.assessmentStatus || null, relevance: stored?.scoringAudit?.relevance || null,
     droppedCorrections: ready_ ? Number(stored?.scoringAudit?.droppedCorrections || 0) : null, rubricSource: stored?.scoringAudit?.rubricSource || null,

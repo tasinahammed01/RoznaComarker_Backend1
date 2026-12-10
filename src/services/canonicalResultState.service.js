@@ -110,8 +110,10 @@ function canonicalState({ submission = {}, feedback = null, currentSettings = nu
       : !storedRubricHash || storedRubricHash === currentSettings.rubricHash)
     : (!submission.evaluationRubricSourceHash
       || feedback?.evaluationRubricSourceHash === submission.evaluationRubricSourceHash);
+  // AI grading settings (strictness, checks) apply to new grading only: a result graded under other settings stays current and keeps its
+  // score. Without explicit settings the two stored hashes must still agree (both written by the same run).
   const policyHashCurrent = hasExplicitSettings
-    ? (!storedPolicyHash || storedPolicyHash === currentSettings.policyHash)
+    ? true
     : (!submission.evaluationPolicyHash
       || feedback?.evaluationPolicyHash === submission.evaluationPolicyHash);
   const evaluationCurrent = Boolean(feedback && (teacherOverride || (
@@ -178,7 +180,8 @@ function canonicalState({ submission = {}, feedback = null, currentSettings = nu
   const reevaluationReason = !hasCompletedEvaluation || teacherOverride || evaluationProcessing
     ? null
     : !rubricHashCurrent ? 'rubric'
-      : !policyHashCurrent ? 'policy'
+      // A result an earlier profile save stored as stale (reason 'policy') stays re-evaluable, as before AI grading settings moved to assignments.
+      : !policyHashCurrent || (persistedEvaluationStatus === 'stale' && feedback?.evaluationStaleReason === 'policy') ? 'policy'
         : !sourceHashCurrent ? 'source'
           : !versionCurrent ? 'version'
             : null;

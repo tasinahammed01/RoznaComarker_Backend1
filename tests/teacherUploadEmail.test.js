@@ -228,7 +228,10 @@ describe('the emailed link', () => {
     await teacherUploadedFinishedWork();
     const listed = await require('../src/services/recoveryPortal.service').listAssignments('guest.student@example.com');
     expect(listed.map(item => item.id)).toEqual([String(fixture.IDS.guest)]);
-    await Submission.updateOne({ _id: fixture.IDS.guest }, { $unset: { teacherUpload: 1 } });   // an ordinary guest submission stays hidden
-    expect(await require('../src/services/recoveryPortal.service').listAssignments('guest.student@example.com')).toEqual([]);
+    // An ordinary guest submission to an assignment closed to guests: "Closed by your teacher" (title, class and date only; no id).
+    await Submission.updateOne({ _id: fixture.IDS.guest }, { $unset: { teacherUpload: 1 } });
+    const closed = await require('../src/services/recoveryPortal.service').listAssignments('guest.student@example.com');
+    expect(closed).toEqual([{ id: 'closed-1', access: 'closed', assignmentTitle: expect.any(String), className: expect.any(String), submittedAt: expect.anything() }]);
+    expect(JSON.stringify(closed)).not.toContain(String(fixture.IDS.guest));
   });
 });

@@ -25,14 +25,21 @@ test('fresh persisted result is immediately complete on every read, without prov
     expect(transport).not.toHaveBeenCalled();
   }finally{transport.mockRestore();}
 });
-test.each(['source','version','policy'])('stale %s cannot receive the completed fast path',reason=>{
-  const s=submission(),f=feedback();let currentSettings=null;
+test.each(['source','version'])('stale %s cannot receive the completed fast path',reason=>{
+  const s=submission(),f=feedback();
   if(reason==='source')f.evaluationSourceHash='old';
   if(reason==='version')f.evaluationVersion='old';
-  if(reason==='policy'){f.evaluationPolicyHash='old';currentSettings={policyHash:'new',rubricHash:'rubric'};}
-  const state=buildCanonicalResultState({submission:s,feedback:f,currentSettings});
+  const state=buildCanonicalResultState({submission:s,feedback:f,currentSettings:null});
   expect(state.processingProgress.completed).toBe(false);expect(state.processingProgress.percent).toBeLessThan(100);
   expect(state.processingProgress.active).toBe(false);
+});
+// AI grading settings belong to the assignment and a change applies to new grading only: a result graded with other settings stays
+// complete with its score (canonicalResultState.test.js covers the rule).
+test('a result graded with other AI grading settings keeps the completed fast path and its score',()=>{
+  const f={...feedback(),evaluationPolicyHash:'old'};
+  const state=buildCanonicalResultState({submission:submission(),feedback:f,currentSettings:{policyHash:'new',rubricHash:'rubric'}});
+  expect(state.processingProgress).toMatchObject({completed:true,percent:100,active:false});
+  expect(state.score).toBe(68.3);
 });
 test('correction failure with a valid score is partial, never a fake 100%',()=>{
   const s={...submission(),correctionStatus:'partial',semanticStatus:'failed',semanticErrorCode:'AI_ATTEMPT_TIMEOUT'};

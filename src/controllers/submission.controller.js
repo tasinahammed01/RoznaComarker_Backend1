@@ -33,8 +33,17 @@ const logger = require('../utils/logger');
 
 const { bytesToMB, ensureActivePlan, getLimit, incrementUsage } = require('../middlewares/usage.middleware');
 const { getPublicApiUrl, buildPublicUploadUrl } = require('../utils/publicApiUrl');
-const { showMarksToStudent, redactStudentMarks } = require('../services/assignmentAccessPolicy.service');
-const { submissionForStudent, ocrCorrectionsForStudent } = require('../services/studentTeacherIdentity.service');
+const { showMarksToStudent, redactStudentMarks, suggestionsHidden } = require('../services/assignmentAccessPolicy.service');
+const { submissionForStudent: submissionWithoutTeacher, ocrCorrectionsForStudent } = require('../services/studentTeacherIdentity.service');
+/**
+ * A submission as its student receives it (its assignment populated): no teacher identity, and no correction or suggestion when the
+ * assignment hides them ("Hide error suggestions from students"). Scores and every other field unchanged.
+ */
+function submissionForStudent(value) {
+  const assignment = value && typeof value === 'object' ? value.assignment : null;
+  const out = submissionWithoutTeacher(value);
+  return assignment && typeof assignment === 'object' && suggestionsHidden(assignment) ? require('../services/suggestionWithholding.service').withholdSuggestions(out) : out;
+}
 const { scopeCanonicalPages, scopeCanonicalCorrections } = require('../services/canonicalCorrectionResponse.service');
 const { buildCanonicalCorrectionRenderModels } = require('../services/canonicalCorrectionRender.service');
 const { annotationImageGeometry } = require('../services/annotationImageGeometry.service');
@@ -645,7 +654,9 @@ async function upsertSubmissionLocked({ req, res, assignment, qrToken }) {
       const normalizedRubric = normalizeAssignmentRubric(assignment || {});
       const currentRubricHash = normalizedRubric.status === 'valid'
         ? hashNormalizedRubric(normalizedRubric) : canonicalEvaluation.hashRubric(assignment);
-      const currentPolicyHash = evaluationPolicyHash(normalizeTeacherEvaluationPolicy(teacher?.aiConfig));
+      // The assignment's AI grading settings (an essay not yet migrated: the teacher's profile), exactly as the grading run reads them.
+      const currentPolicy = normalizeTeacherEvaluationPolicy(require('../services/assignmentAiGrading.service').settingsFor(assignment, teacher?.aiConfig));
+      const currentPolicyHash = evaluationPolicyHash(currentPolicy);
       const legend = await require('../services/correctionLegendResolver.service').resolveLegend();
       const expectedCorrectionHash = canonicalCorrectionsPipeline.buildCorrectionSourceHash({
         transcript: previousTranscript.text, pages: previousTranscript.pages, assignment,
@@ -658,7 +669,7 @@ async function upsertSubmissionLocked({ req, res, assignment, qrToken }) {
         && existing.correctionVersion === correctionCanonical.VERSION);
       const reusableCorrectionReview = reusableCorrections
         && existing.correctionGenerationConfig?.reviewIdentity === canonicalCorrectionsPipeline.buildCorrectionReviewIdentity({
-          assignment, policy: normalizeTeacherEvaluationPolicy(teacher?.aiConfig) });
+          assignment, policy: currentPolicy });
       const expectedAnalysisHash = canonicalEvaluation.analysisInputHash({ sourceHash: expectedCorrectionHash,
         rubricHash: currentRubricHash, policyHash: currentPolicyHash, contextHash: canonicalEvaluation.hashBuiltInContext(assignment) });
       const reusableAssessment = Boolean(reusableCorrectionReview && normalizedRubric.status !== 'invalid'
@@ -1178,18 +1189,22 @@ async function getOcrCorrections(req, res) {
     };
 
     let marksVisible = true;
+    // "Hide error suggestions from students" (students and guests only; a teacher always gets every correction).
+    let hideSuggestions = false;
     if (submissionAccess.isGuest(req.guestAccessContext)) {
       if (kind !== 'submission' || !submissionAccess.ownsSubmission(doc, req.guestAccessContext)) return sendError(res, 403, 'Forbidden');
-      const assignmentPolicy = await Assignment.findById(doc.assignment).select('showMarksToStudent isActive').lean();
+      const assignmentPolicy = await Assignment.findById(doc.assignment).select('showMarksToStudent hideSuggestionsFromStudents isActive').lean();
       if (!assignmentPolicy?.isActive) return sendError(res, 404, 'Assignment unavailable');
       marksVisible = showMarksToStudent(assignmentPolicy);
+      hideSuggestions = suggestionsHidden(assignmentPolicy);
     } else if (user.role === 'student') {
       if (String(doc.student) !== String(user._id)) {
         return sendError(res, 403, 'Forbidden');
       }
       if (kind === 'submission') {
-        const assignmentPolicy = await Assignment.findById(doc.assignment).select('showMarksToStudent').lean();
+        const assignmentPolicy = await Assignment.findById(doc.assignment).select('showMarksToStudent hideSuggestionsFromStudents').lean();
         marksVisible = showMarksToStudent(assignmentPolicy);
+        hideSuggestions = suggestionsHidden(assignmentPolicy);
       }
     } else if (user.role === 'teacher') {
       if (kind !== 'submission') {
@@ -1361,7 +1376,8 @@ async function getOcrCorrections(req, res) {
       marksVisible
     };
     const studentData = studentCorrectionView.studentPayload(responseData, view);
-    const shown = marksVisible ? studentData : redactStudentMarks(studentData);
+    const marked = marksVisible ? studentData : redactStudentMarks(studentData);
+    const shown = hideSuggestions ? require('../services/suggestionWithholding.service').withholdSuggestions(marked) : marked;
     // A teacher's own page reads this endpoint too and is unchanged; a student or guest gets it without the pipeline's internals.
     return sendSuccess(res, require('../services/legacyFeedbackWording.service').withoutLegacyWording(user?.role === 'teacher' ? shown : ocrCorrectionsForStudent(shown)));
   } catch (err) {

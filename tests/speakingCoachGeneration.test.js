@@ -85,6 +85,19 @@ test.each([
     .rejects.toMatchObject({ statusCode: 409 });
 });
 
+test('error suggestions hidden by the teacher: no correction or suggested word reaches the coach (AI input or tasks)', async () => {
+  const made = await assessed({ corrections: [...CORRECTIONS, { category: 'VOCABULARY', symbol: 'WC', quotedText: 'quiet', occurrence: 1,
+    suggestedText: 'peaceful', message: 'A more exact word fits here.' }] });
+  await require('../src/models/assignment.model').updateOne({ _id: f.assignment._id }, { $set: { hideSuggestionsFromStudents: true } });
+  const fetchImpl = h.fakeOpenRouter(wording(['t1', 't2']), { usage: { prompt_tokens: 1500, completion_tokens: 500, cost: 0.001 } });
+  const out = await coach.startSession(made.submission._id, f.student.user._id, { env: ENV, fetchImpl });
+  expect(out.state).toBe('ready');
+  const session = await SpeakingPracticeSession.findById(out.session._id).lean();
+  // what reaches the student: the AI wording request, the stored session (its tasks and targets) and the overview (out.source is internal)
+  const seen = JSON.stringify([fetchImpl.mock.calls, session, coach.overviewOf(out)]);
+  expect(seen).not.toMatch(/peaceful|on foot|It has|Use has with it|We say on foot|A more exact word/);
+});
+
 test('a ready result with weak areas: idle, then a ready session with AI-worded tasks', async () => {
   const made = await assessed({ corrections: [...CORRECTIONS, { category: 'VOCABULARY', symbol: 'WC', quotedText: 'quiet', occurrence: 1,
     suggestedText: 'peaceful', message: 'A more exact word fits here.' }] });

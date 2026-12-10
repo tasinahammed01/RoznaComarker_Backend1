@@ -174,3 +174,33 @@ describe('the notice', () => {
     expect(JSON.stringify(doc.toJSON())).not.toContain('similarityNotice');
   });
 });
+
+test('source numbers and overlaps (alsoIn) reach the owning teacher only: no student or guest surface, percentage route or PDF carries them', async () => {
+  // A second counted source on the same words, so the teacher's view really has a shared passage (highlight.alsoIn) while every
+  // student and guest surface is scanned.
+  const extra = { sourceId: 's4', kind: 'web', label: 'Internet source', title: 'SIMILARITY_OVERLAP_SENTINEL', url: 'https://overlap.sentinel.example.test/p',
+    spans: [{ start: 0, end: 4, wordStart: 0, wordEnd: 1 }] };
+  const ids = [fixture.IDS.registered, fixture.IDS.guest];
+  await SimilarityReport.updateMany({ submissionId: { $in: ids } }, { $push: { sources: extra } });
+  try {
+    const teacherJwt = signTestJwt({ id: fixture.IDS.teacher, role: 'teacher', firebaseUid: 'fixture-teacher' });
+    const teacher = await request(app).get(`/api/similarity/submissions/${fixture.IDS.registered}`).set('Authorization', `Bearer ${teacherJwt}`);
+    expect(teacher.status).toBe(200);
+    expect(teacher.body.data.highlights.some(h => Array.isArray(h.alsoIn) && h.alsoIn.length)).toBe(true);
+    const banned = ['SIMILARITY_OVERLAP_SENTINEL', 'overlap.sentinel.example.test', '"alsoIn"', '"highlights"', '"sourceId"', '"number"', '"sameAs"'];
+    const all = { ...percentSurfaces(), ...surfaces({ app, ids: fixture.IDS, studentJwt, guestToken: fixture.guestToken }) };
+    for (const [name, call] of Object.entries(all)) {
+      const body = JSON.stringify((await call()).body);
+      for (const key of banned) expect({ name, key, found: body.includes(key) }).toEqual({ name, key, found: false });
+    }
+    for (const [name, call] of Object.entries(percentSurfaces())) expect({ name, keys: Object.keys((await call()).body.data).sort() }).toEqual({ name, keys: ['percent', 'shown'] });
+    const registered = await pdfText(await binary(request(app).get(`/api/pdf/download/${fixture.IDS.registered}`).set('Authorization', `Bearer ${studentJwt}`)));
+    const guest = await pdfText(await binary(request(app).get(`/api/guest/submissions/${fixture.IDS.guest}/pdf`).set('X-Guest-Token', fixture.guestToken)));
+    for (const text of [registered, guest]) {
+      expect(text.length).toBeGreaterThan(50);
+      for (const sentinel of ['SIMILARITY_OVERLAP_SENTINEL', 'overlap.sentinel.example.test', 'Where sources overlap', 'number of its source']) expect(text).not.toContain(sentinel);
+    }
+  } finally {
+    await SimilarityReport.updateMany({ submissionId: { $in: ids } }, { $pull: { sources: { sourceId: 's4' } } });
+  }
+});
