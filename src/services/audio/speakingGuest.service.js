@@ -42,7 +42,7 @@ const guestMediaUrl = submissionId => `/api/guest/speaking/submissions/${submiss
 async function assignmentFor(qrToken) {
   if (typeof qrToken !== 'string' || !qrToken || qrToken.length > 128) throw unavailable();
   const assignment = await Assignment.findOne({ qrToken, isActive: true, allowGuestSubmission: true, resourceType: 'speaking' })
-    .select('_id title instructions deadline class teacher qrToken speaking showMarksToStudent').lean();
+    .select('_id title instructions deadline class teacher qrToken speaking showMarksToStudent hideSuggestionsFromStudents').lean();
   if (!assignment) throw unavailable();
   const classDoc = await Class.findOne(withActiveStatus({ _id: assignment.class, teacher: assignment.teacher, isActive: true })).select('_id name teacher institutionId').lean();
   const owner = classDoc && await User.findOne({ _id: assignment.teacher, role: 'teacher', isActive: { $ne: false } });

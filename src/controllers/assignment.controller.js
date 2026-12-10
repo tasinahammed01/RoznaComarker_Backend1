@@ -15,7 +15,7 @@ const Worksheet = require('../models/Worksheet');
 const SubmissionFeedback = require('../models/SubmissionFeedback');
 const staleAssignmentEvaluation = require('../services/staleAssignmentEvaluation.service');
 const { currentEvaluationSettings } = require('../services/evaluationSettingsContext.service');
-const { assignmentCapabilities } = require('../config/assignmentCapabilities');
+const { assignmentCapabilities, supportsHideSuggestions } = require('../config/assignmentCapabilities');
 const speakingAssignment = require('../services/audio/speakingAssignment');
 const aiGradingSettings = require('../services/assignmentAiGrading.service');
 
@@ -698,7 +698,7 @@ async function createAssignment(req, res) {
   try {
     const {
       title, writingType, instructions, rubric, rubrics, deadline,
-      classId, allowLateResubmission, allowGuestSubmission, showMarksToStudent, allowResubmission, requireAdaptiveBeforeResubmission,
+      classId, allowLateResubmission, allowGuestSubmission, showMarksToStudent, hideSuggestionsFromStudents, allowResubmission, requireAdaptiveBeforeResubmission,
       /** PART 1 — resource fields for flashcard / worksheet assignments */
       resourceType, resourceId
     } = req.body || {};
@@ -743,6 +743,9 @@ async function createAssignment(req, res) {
     if (allowGuestSubmission === true && !guestFeature.guestSubmissionEnabled()) return sendError(res, 403, guestFeature.message);
     if (typeof showMarksToStudent !== 'undefined' && typeof showMarksToStudent !== 'boolean') {
       return sendError(res, 400, 'showMarksToStudent must be a boolean');
+    }
+    if (typeof hideSuggestionsFromStudents !== 'undefined' && typeof hideSuggestionsFromStudents !== 'boolean') {
+      return sendError(res, 400, 'hideSuggestionsFromStudents must be a boolean');
     }
     if (typeof allowResubmission !== 'undefined' && typeof allowResubmission !== 'boolean') {
       return sendError(res, 400, 'allowResubmission must be a boolean');
@@ -826,6 +829,7 @@ async function createAssignment(req, res) {
           allowGuestSubmission: ['essay', 'speaking'].includes(resolvedResourceType) && allowGuestSubmission === true,
           allowLateResubmission: !speaking && typeof allowLateResubmission === 'boolean' ? allowLateResubmission : undefined,
           showMarksToStudent: typeof showMarksToStudent === 'boolean' ? showMarksToStudent : undefined,
+          hideSuggestionsFromStudents: ['essay', 'speaking'].includes(resolvedResourceType) && hideSuggestionsFromStudents === true ? true : undefined,
           allowResubmission: resolvedResourceType === 'essay' && allowResubmission === true,
           requireAdaptiveBeforeResubmission: resolvedResourceType === 'essay' && allowResubmission === true && requireAdaptiveBeforeResubmission === true,
           ...(typeof createMaxDrafts === 'number' && resolvedResourceType === 'essay' && allowResubmission === true ? { maxDrafts: createMaxDrafts } : {})
@@ -911,7 +915,7 @@ async function updateAssignment(req, res) {
   try {
     const { id } = req.params;
     const { title, writingType, instructions, rubric, rubrics, deadline, allowLateResubmission,
-      allowGuestSubmission, showMarksToStudent, allowResubmission, requireAdaptiveBeforeResubmission } = req.body || {};
+      allowGuestSubmission, showMarksToStudent, hideSuggestionsFromStudents, allowResubmission, requireAdaptiveBeforeResubmission } = req.body || {};
 
     if (!mongoose.Types.ObjectId.isValid(id)) {
       return sendError(res, 400, 'Invalid assignment id');
@@ -1016,6 +1020,11 @@ async function updateAssignment(req, res) {
         return sendError(res, 400, 'showMarksToStudent must be a boolean');
       }
       assignment.showMarksToStudent = showMarksToStudent;
+    }
+    if (typeof hideSuggestionsFromStudents !== 'undefined') {
+      if (typeof hideSuggestionsFromStudents !== 'boolean') return sendError(res, 400, 'hideSuggestionsFromStudents must be a boolean');
+      // Off = removed (absent means off).
+      assignment.hideSuggestionsFromStudents = supportsHideSuggestions(assignment) && hideSuggestionsFromStudents === true ? true : undefined;
     }
 
     if (capabilities.allowResubmission && typeof allowResubmission !== 'undefined') {
@@ -1952,6 +1961,7 @@ async function duplicateAssignment(req, res) {
       teacher: teacherId,
       allowLateResubmission: source.allowLateResubmission === true,
       showMarksToStudent: source.showMarksToStudent !== false,
+      hideSuggestionsFromStudents: ['essay', 'speaking'].includes(source.resourceType || 'essay') && source.hideSuggestionsFromStudents === true ? true : undefined,
       allowResubmission: source.resourceType === 'essay' && source.allowResubmission === true,
       requireAdaptiveBeforeResubmission: source.resourceType === 'essay'
         && source.allowResubmission === true && source.requireAdaptiveBeforeResubmission === true,
