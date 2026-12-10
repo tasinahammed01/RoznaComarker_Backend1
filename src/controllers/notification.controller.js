@@ -136,6 +136,7 @@ async function resolveUserForSse(req) {
 
   const user = await User.findById(userId);
   if (!user || user.isActive === false) return null;
+  if (require('../middlewares/jwtAuth.middleware').issuedBeforeRoleChange(payload, user)) return null;
 
   return user;
 }
