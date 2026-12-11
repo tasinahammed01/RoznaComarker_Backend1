@@ -21,6 +21,7 @@
     "migrate:teacher-annotations": "node scripts/migrateTeacherAnnotations.js",
     "report:score-review": "node scripts/countScoreReviewState.js",
     "report:rubric-marks": "node scripts/reportRubricMarks.js",
+    "report:suggestion-messages": "node scripts/reportSuggestionMessages.js",
     "verify:runtime": "node scripts/verify-runtime-contract.js",
     "verify:production-security": "node scripts/verify-production-security.js --dry-run",
     "test": "jest --runInBand",

@@ -103,7 +103,7 @@ async function regenerateCorrections({ submissionId, specs }) {
 }
 
 /** Builds and saves one submission with canonical corrections and a current evaluation. */
-async function seedSubmission({ submissionId, fileId, feedbackId, mode, studentId, guestToken, uploadRoot, teacher, assignment }) {
+async function seedSubmission({ submissionId, fileId, feedbackId, mode, studentId, guestToken, uploadRoot, teacher, assignment, specs = AI_SPECS }) {
   const Submission = require('../../src/models/Submission');
   const Feedback = require('../../src/models/SubmissionFeedback');
   const File = require('../../src/models/File');
@@ -123,7 +123,7 @@ async function seedSubmission({ submissionId, fileId, feedbackId, mode, studentI
     fileContentIdentity: `fixture-${mode}`, submittedAt: FIXED, status: 'submitted', draftNumber: 1,
     ...(mode === 'guest' ? { guest: { displayName: 'Guest Student', normalizedEmail: 'guest.student@example.com', accessHash: access.hash(guestToken),
       expiresAt: new Date('2099-01-01T00:00:00.000Z') } } : {}) });
-  const sourceHash = await applyOcrAndCorrections(doc, { fileId, assignment, teacher, ocrJobId: `job-${mode}` });
+  const sourceHash = await applyOcrAndCorrections(doc, { fileId, assignment, teacher, specs, ocrJobId: `job-${mode}` });
   await doc.save();
   const rubricHash = evaluation.hashRubric(assignment), policyHash = evaluationPolicyHash(teacher.aiConfig);
   // Structured feedback exactly as the canonical evaluation stores it: examples and scoring audit reference correction ids.
@@ -146,7 +146,7 @@ async function seedSubmission({ submissionId, fileId, feedbackId, mode, studentI
 }
 
 /** Seeds the whole fixture. Returns ids, the guest token and the users. */
-async function seedAnnotationFixture({ uploadRoot }) {
+async function seedAnnotationFixture({ uploadRoot, specs }) {
   const User = require('../../src/models/user.model');
   const Class = require('../../src/models/class.model');
   const Assignment = require('../../src/models/assignment.model');
@@ -159,7 +159,7 @@ async function seedAnnotationFixture({ uploadRoot }) {
   const assignment = await Assignment.create({ _id: IDS.assignment, title: 'Weekend essay', class: IDS.class, teacher: teacher._id,
     instructions: 'Describe your weekend.', qrToken: 'fixture-qr', allowGuestSubmission: true });
   const guestToken = 'G'.repeat(43);
-  const common = { uploadRoot, teacher, assignment };
+  const common = { uploadRoot, teacher, assignment, ...(specs ? { specs } : {}) };
   const registered = await seedSubmission({ ...common, submissionId: IDS.registered, fileId: IDS.fileRegistered, feedbackId: IDS.feedbackRegistered, mode: 'registered', studentId: student._id });
   const guest = await seedSubmission({ ...common, submissionId: IDS.guest, fileId: IDS.fileGuest, feedbackId: IDS.feedbackGuest, mode: 'guest', guestToken });
   return { IDS, teacher, otherTeacher, student, assignment, registered, guest, guestToken, WORDS };

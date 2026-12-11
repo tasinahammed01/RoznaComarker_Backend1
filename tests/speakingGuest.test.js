@@ -347,14 +347,15 @@ describe('the guest\'s own result and playback', () => {
     expect(JSON.stringify(ready.body)).not.toContain('dee.guest@example.com');
   });
 
-  test('error suggestions hidden by the teacher: the guest result has no correction or suggestion, the score stays', async () => {
+  test('error suggestions hidden by the teacher: the guest result keeps the marked error without its suggestion, the score stays', async () => {
     await Assignment.updateOne({ _id: f.assignment._id }, { $set: { hideSuggestionsFromStudents: true } });
     const { id, token, recordingId } = await guestUpload();
     await transcribed(recordingId, TEXT);
-    await mark(recordingId, h.output({ corrections: [{ category: 'GRAMMAR', symbol: 'AGR', quotedText: 'there are', occurrence: 1, suggestedText: 'there is', message: 'HIDDEN_SUGGESTION_SENTINEL here.' }] }));
+    await mark(recordingId, h.output({ corrections: [{ category: 'GRAMMAR', symbol: 'AGR', quotedText: 'there are', occurrence: 1, suggestedText: 'HIDDEN_SUGGESTION_SENTINEL', message: 'Check the verb here.' }] }));
     const ready = await result(id, token);
     expect(ready.status).toBe(200);
-    expect(ready.body.data.result).toEqual(expect.objectContaining({ state: 'ready', corrections: [], suggestionsHidden: true,
+    expect(ready.body.data.result).toEqual(expect.objectContaining({ state: 'ready', suggestionsHidden: true,
+      corrections: [expect.objectContaining({ symbol: 'AGR', quotedText: 'there are', message: 'Check the verb here.' })],
       result: expect.objectContaining({ overallScore: expect.any(Number) }) }));
     expect(JSON.stringify(ready.body)).not.toMatch(/HIDDEN_SUGGESTION_SENTINEL|suggestedText/);
     const stored = await Submission.findById(id).lean();

@@ -175,7 +175,7 @@ async function downloadSubmissionPdf(req, res, next) {
         generate: async cacheOutputPath => {
           const memoryBefore = process.memoryUsage().rss;
           const { viewModel, diagnostics, timings } = await buildPersistedSubmissionFeedbackReport({
-            // Hidden suggestions: the unchanged builder gets inputs without corrections or suggestions (the cache key carries hideSuggestions).
+            // Hidden suggestions: the unchanged builder gets every marked error without its suggestion (the cache key carries hideSuggestions).
             ...(hideSuggestions ? await hiddenSuggestionPdfInputs({ submission, submissionFeedback, feedback }) : { submission, submissionFeedback, feedback }),
             identity, marksVisible, resolvedLegend, abortSignal: abortController.signal
           });
