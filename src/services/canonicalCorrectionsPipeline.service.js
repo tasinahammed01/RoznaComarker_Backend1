@@ -126,6 +126,48 @@ function buildCorrectionReviewIdentity({ assignment = {}, policy, model = requir
     policyHash: teacherPolicy.evaluationPolicyHash(policy), assignment: semantic.compactAssignment(context) });
 }
 
+/**
+ * The title and instructions the corrections were reviewed with, kept apart from the rubric (stored as correctionGenerationConfig.contextHash),
+ * so a re-evaluation can tell a rubric change from a title or instructions change. One rule for both the full assignment and the
+ * { title, description } context the pipelines pass: the description field first, then the instructions.
+ */
+function correctionContextHash(assignment = {}) {
+  const context = typeof assignment?.toObject === 'function' ? assignment.toObject() : (assignment || {});
+  return inputIdentity.hash({ title: context.title || '', text: context.description || context.instructions || '' });
+}
+
+/**
+ * Why the stored correction review no longer matches (the CORRECTION_REVIEW_OUT_OF_DATE check in canonicalEvaluation.generate) and what a
+ * teacher's re-evaluation may do about it:
+ *   mode 'current'  it still matches: nothing to decide
+ *   mode 'score'    re-score the existing corrections under the current rubric (error marks stay). reason 'rubric': only the rubric (or, for
+ *                   results stored before contextHash existed, possibly also the title or instructions: those cannot be told apart, and are
+ *                   re-scored by decision); reason 'release': only our model or prompt version changed, which never makes a teacher's
+ *                   corrections wrong, so an old essay is never stuck as outdated after a release
+ *   mode 'full'     the corrections themselves are out of date: reason 'settings' (the AI grading settings changed, or cannot be compared)
+ *                   or 'context' (the title or instructions changed). Needs a full re-analysis; its error marks may change.
+ * `policy` is the AI grading policy the run would use now (canonicalEvaluation.resolveAssessmentPolicy).
+ */
+function correctionReviewChange({ submission = {}, assignment = {}, policy = {} } = {}) {
+  const config = submission.correctionGenerationConfig || {};
+  const model = submission.semanticModel || config.model;
+  const prompt = submission.semanticPromptVersion || config.promptVersion;
+  // The same three checks, with the same model defaults, as canonicalEvaluation.generate.
+  const gateway = require('./aiGateway.service');
+  const unsupportedModel = Boolean(model && !CORRECTION_MODELS.includes(model));
+  const promptChanged = Boolean(prompt && prompt !== correctionContract(model || gateway.CORRECTION_MODEL).promptVersion);
+  let identityChanged = false;
+  if (config.reviewIdentity) {
+    try { identityChanged = unsupportedModel || config.reviewIdentity !== buildCorrectionReviewIdentity({ assignment, policy, model: model || gateway.ASSESSMENT_MODEL }); }
+    catch { identityChanged = true; }
+  }
+  if (!unsupportedModel && !promptChanged && !identityChanged) return { mode: 'current', reason: null };
+  if (config.reviewIdentity && !config.policyHash) return { mode: 'full', reason: 'settings' };
+  if (config.policyHash && config.policyHash !== teacherPolicy.evaluationPolicyHash(policy)) return { mode: 'full', reason: 'settings' };
+  if (config.contextHash && config.contextHash !== correctionContextHash(assignment)) return { mode: 'full', reason: 'context' };
+  return { mode: 'score', reason: identityChanged ? 'rubric' : 'release' };
+}
+
 function hasHolisticCoverageMismatch(categoryScores = {}, statistics = {}) {
   return holisticCoverageMismatchCategories(categoryScores, statistics).length > 0;
 }
@@ -467,6 +509,7 @@ async function generateAndPersist(doc, { assignment = {}, force = false, correct
       reasoningEffort: semanticConfig.thinkingLevel, topP: null, seed: null, responseFormat: semanticConfig.responseFormat,
       promptVersion: correctionContract().promptVersion, schemaVersion: correctionContract().schemaVersion,
       coordinatorVersion: semanticCoordinator.VERSION, policyHash: assessmentPolicy.policyHash,
+      contextHash: correctionContextHash(assignment),
       reviewIdentity: buildCorrectionReviewIdentity({ assignment, policy: assessmentPolicy.policy,
         model: semanticRun?.model || terminalAttempt?.model || semanticConfig.model }) },
     correctionVersion: canonical.VERSION, correctionTranscriptLayoutVersion: CANONICAL_TRANSCRIPT_LAYOUT_VERSION,
@@ -694,6 +737,6 @@ function buildSemanticSourceKey(baseSourceKey, env = process.env) {
 }
 
 module.exports = { wordsFromSubmission, orderedPageIdentity, buildCorrectionSourceHash, plannedSemanticAttempts, correctionSourceKind,
-  buildCorrectionReviewIdentity,
+  buildCorrectionReviewIdentity, correctionContextHash, correctionReviewChange,
   buildSemanticSourceKey, hasHolisticCoverageMismatch, holisticCoverageMismatchCategories,
   blockEvaluationAfterCorrectionFailure, generateAndPersist, safePersistenceError };

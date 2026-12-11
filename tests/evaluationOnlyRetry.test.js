@@ -1,8 +1,8 @@
 jest.mock('../src/models/Submission', () => ({ findById: jest.fn(), updateOne: jest.fn() }));
 jest.mock('../src/models/assignment.model', () => ({ findById: jest.fn() }));
 jest.mock('../src/models/SubmissionFeedback', () => ({ exists: jest.fn() }));
-jest.mock('../src/services/canonicalEvaluation.service', () => ({ generate: jest.fn() }));
-jest.mock('../src/services/canonicalCorrectionsPipeline.service', () => ({ generateAndPersist: jest.fn() }));
+jest.mock('../src/services/canonicalEvaluation.service', () => ({ generate: jest.fn(), resolveAssessmentPolicy: jest.fn(async () => ({ policy: {}, policyHash: 'p' })) }));
+jest.mock('../src/services/canonicalCorrectionsPipeline.service', () => ({ generateAndPersist: jest.fn(), correctionReviewChange: jest.fn(() => ({ mode: 'current', reason: null })) }));
 jest.mock('../src/services/ocrPipeline.service', () => ({ runOcrAndPersist: jest.fn(), runOcrAndPersistForFiles: jest.fn() }));
 jest.mock('../src/services/upload.service', () => ({ assertTeacherOwnsClassOrThrow: jest.fn() }));
 
