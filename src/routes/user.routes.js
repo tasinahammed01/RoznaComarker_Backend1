@@ -126,6 +126,18 @@ router.post(
   userController.deleteMyAccount
 );
 
+// The account owner changes their own role between student and teacher (selfRoleChange.service.js).
+router.get('/me/role-change', verifyJwtToken, userController.getMyRoleChangeCheck);
+router.post(
+  '/me/role-change',
+  verifyJwtToken,
+  createUserRateLimiter({ limit: 10, windowMs: 15 * 60 * 1000, event: 'API_RATE_LIMITED', reason: 'self_role_change' }),
+  body('to').isString().isIn(['student', 'teacher']).withMessage('to must be student or teacher'),
+  body('requestId').isString().trim().isLength({ min: 8, max: 100 }).withMessage('requestId is required'),
+  handleValidationResult,
+  userController.changeMyRole
+);
+
 router.patch(
   '/me',
   verifyJwtToken,
