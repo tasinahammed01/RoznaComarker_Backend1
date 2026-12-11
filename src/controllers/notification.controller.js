@@ -163,12 +163,22 @@ async function streamMyNotifications(req, res) {
 
     registerStream({ userId: user._id, res });
 
-    // keep-alive ping
-    const timer = setInterval(() => {
+    // keep-alive ping. Each ping first reads the account again: a stream opened before the account was suspended, removed or had its
+    // role changed (by another server process, which cannot close this one) ends here; its reconnect is then refused.
+    const openedAt = Date.now();
+    const timer = setInterval(async () => {
       try {
+        const now = await User.findById(user._id).select('isActive roleChangedAt sessionsRevokedAt').lean();
+        const cutAt = Math.max(0, ...[now?.roleChangedAt, now?.sessionsRevokedAt].map(t => (t ? new Date(t).getTime() : 0)));
+        if (!now || now.isActive === false || cutAt > openedAt) {
+          clearInterval(timer);
+          res.end();
+          return;
+        }
         res.write('event: ping\ndata: {}\n\n');
       } catch {
-        // ignore
+        // The account could not be read now (database): keep the stream open and check again at the next ping.
+        try { res.write('event: ping\ndata: {}\n\n'); } catch { /* closed */ }
       }
     }, 25000);
 

@@ -46,9 +46,22 @@ function publishSystemEvent({ event, payload }) {
 
 function connectedUserCount() { return userStreams.size; }
 
+/** Ends every open stream of one account (suspended, removed or role changed); the browser's reconnect is then refused. */
+function closeUserStreams(userId) {
+  const set = userStreams.get(String(userId));
+  if (!set) return 0;
+  let closed = 0;
+  for (const res of Array.from(set)) {
+    try { res.end(); closed += 1; } catch { /* already closed */ }
+  }
+  userStreams.delete(String(userId));
+  return closed;
+}
+
 module.exports = {
   registerStream,
   publishToUser,
   publishSystemEvent,
-  connectedUserCount
+  connectedUserCount,
+  closeUserStreams
 };

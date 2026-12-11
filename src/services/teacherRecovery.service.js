@@ -87,9 +87,12 @@ async function sendLink(teacherId, submissionId, { now = new Date(), env = proce
   if (!result.sent) {
     await audit({ ...base, emailMasked, result: 'failed', reason: result.reason });
     if (result.reason === 'address_changed') throw fail(503, 'ADDRESS_CHANGED', 'The email address was changed at the same moment, so no link was sent. Please try again.');
-    throw result.reason === 'no_submission'
-      ? fail(409, 'GUEST_ACCESS_REVOKED', 'Guest access to this submission was revoked, so a new link would not open it.')
-      : fail(502, 'EMAIL_FAILED', 'The email could not be sent. Nothing was changed; please try again.', { emailMasked });
+    if (result.reason === 'no_submission') throw fail(409, 'GUEST_ACCESS_REVOKED', 'Guest access to this submission was revoked, so a new link would not open it.');
+    // A wrong mail password or missing mail settings: trying again cannot help until it is fixed on the server, so say so.
+    if (require('./mailHealth.service').isSetupFailure(result.code)) {
+      throw fail(502, 'EMAIL_SERVICE_UNAVAILABLE', 'Email sending is not working on our side right now, so no link was sent. The student\'s work and existing links are safe. Please try again later.', { emailMasked });
+    }
+    throw fail(502, 'EMAIL_FAILED', 'The email could not be sent. Nothing was changed; please try again.', { emailMasked });
   }
   await audit({ ...base, emailMasked, result: 'sent' });
   logger.info({ event: 'teacher_recovery_link_sent' });

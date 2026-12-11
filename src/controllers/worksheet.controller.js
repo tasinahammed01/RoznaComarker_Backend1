@@ -1820,6 +1820,10 @@ async function submitWorksheet(req, res) {
     if (resolved.error)
       return sendError(res, resolved.error.statusCode, resolved.error.message);
     const assignment = resolved.assignment;
+    // A suspended or removed teacher's assignment takes no new work (accountStatus.service.js).
+    if (!await require("../services/accountStatus.service").teacherAcceptsWork(assignment.teacher)) {
+      return sendError(res, 403, "This class is not accepting new work right now. Contact your teacher.");
+    }
     // classDoc is needed for the teacher notification (to pass classId to the frontend)
     const classDoc = resolved.classDoc;
     const { now, isLate, status } = computeDeadlineStatus(assignment);

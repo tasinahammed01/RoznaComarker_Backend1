@@ -20,6 +20,8 @@ async function sourceContext(req){
   if(!req.user?._id||!id&&!qrToken||id&&!require('mongoose').isValidObjectId(id))throw forbidden();
   const assignment=await Assignment.findOne(id?{_id:id,isActive:true}:{qrToken,isActive:true}).lean();
   if(!assignment||!await Class.exists({_id:assignment.class,isActive:true})||!await Membership.exists({student:req.user._id,class:assignment.class,status:'active'}))throw forbidden();
+  const accounts=require('../services/accountStatus.service');
+  if(!await accounts.teacherAcceptsWork(assignment.teacher))throw Object.assign(Error(accounts.NOT_ACCEPTING_WORK.message),{status:accounts.NOT_ACCEPTING_WORK.status,code:accounts.NOT_ACCEPTING_WORK.code});
   return {assignment,ownerId:String(req.user._id),uploaderId:String(req.user._id)};
 }
 async function basicFor(file,userId,sourceRequired){
@@ -70,7 +72,7 @@ async function preflightImage(req, res) {
     return res.json({success:true,data:withPreflightProgress(source.withSourceCheck(basic.result,state))});
   } catch(error){
     guestDiagnostic.update(req,{errorCode:error.code});
-    if(error.status===403)return res.status(403).json({success:false,code:error.code,message:'Assignment access is required for handwriting verification.'});
+    if(error.status===403)return res.status(403).json({success:false,code:error.code,message:error.code==='TEACHER_ACCOUNT_INACTIVE'?error.message:'Assignment access is required for handwriting verification.'});
     const source=require('../services/gptVisionExact/preflight');
     return res.json({success:true,data:withPreflightProgress(source.withSourceCheck({ready:false,checks:[]},source.ui(error)))});
   } finally {

@@ -10,8 +10,23 @@ const logger = require('../utils/logger');
 // Teacher uploads are never emailed here: their students are emailed only when the teacher chose "Save and send".
 // A guest's recording (sourceKind 'audio', stage 10): its speaking assignment, its speaking page and the speaking wording.
 const NOT_TEACHER_UPLOAD = { 'teacherUpload.uploadedBy': { $exists: false } };
+let pauseLogged = false;
 async function run({ batchSize = 10 } = {}) {
   if (!require('../config/guestSubmission').guestSubmissionEnabled()) return;
+  // While mail fails for a reason no retry can fix (a wrong password, missing settings: mailHealth), every attempt would only fail again
+  // and log in to the mail server once more. The queue waits, checking the login (no message) at most every 15 minutes; the first check
+  // or send that works resumes it. Nothing is lost: the emails stay queued (resultEmailSentAt is still empty).
+  const mailHealth = require('./mailHealth.service');
+  if (mailHealth.setupFailureActive()) {
+    const resumed = await mailHealth.probeIfDue(() => require('./email.service').verifyConnection());
+    if (!resumed) {
+      if (!pauseLogged) logger.warn({ event: 'guest_result_email_paused', code: mailHealth.snapshot().setupFailure?.code || null });
+      pauseLogged = true;
+      return;
+    }
+  }
+  if (pauseLogged) logger.info({ event: 'guest_result_email_resumed' });
+  pauseLogged = false;
   const now = new Date();
   const candidates = await Submission.find({ submissionMode: 'guest', assessmentStatus: 'complete', ...NOT_TEACHER_UPLOAD,
     'guest.revokedAt': null, 'guest.resultEmailSentAt': null,
@@ -39,6 +54,8 @@ async function run({ batchSize = 10 } = {}) {
           : { 'guest.resultEmailNextAttemptAt': new Date(Date.now() + 15 * 60 * 1000) },
         $unset: { 'guest.resultEmailLeaseUntil': 1 }
       });
+      // The same setup failure would fail every other email in this batch too: they wait with the queue.
+      if (!delivery.success && mailHealth.setupFailureActive()) break;
     } catch {
       await Submission.updateOne({ _id: candidate._id }, { $set: { 'guest.resultEmailNextAttemptAt': new Date(Date.now() + 15 * 60 * 1000) } }).catch(() => {});
       logger.warn({ event: 'guest_result_email_deferred' });

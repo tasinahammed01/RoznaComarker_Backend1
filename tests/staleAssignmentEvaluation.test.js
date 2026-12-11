@@ -3,8 +3,10 @@ jest.mock('../src/models/SubmissionFeedback', () => ({ find: jest.fn(), exists: 
 jest.mock('../src/models/user.model', () => ({ findById: jest.fn() }));
 jest.mock('../src/services/canonicalEvaluation.service', () => ({
   hashRubric: jest.fn(() => 'current-rubric'),
+  resolveAssessmentPolicy: jest.fn(async () => ({ policy: { strictness: 'balanced', checks: {} }, policyHash: 'current-policy' })),
   generate: jest.fn().mockResolvedValue({ status: 'completed' })
 }));
+jest.mock('../src/services/assessmentCreditRouter.service', () => ({ canRunAssessment: jest.fn(async () => ({ allowed: true, availableCredits: 10 })) }));
 jest.mock('../src/services/assignmentRubric.service', () => ({
   normalizeAssignmentRubric: jest.fn(() => ({ status: 'none' })),
   hashNormalizedRubric: jest.fn()
@@ -88,6 +90,10 @@ describe('assignment stale evaluation service', () => {
     expect(summary).toEqual({
       assignmentId: 'assignment-1',
       eligibleCount: 1,
+      rescoreCount: 1,
+      fullCount: 0,
+      fullReasons: { settings: 0, context: 0 },
+      creditsNeeded: 1,
       skippedOverrideCount: 1,
       skippedProcessingCount: 1,
       skippedNotReadyCount: 1
@@ -168,9 +174,11 @@ describe('assignment stale evaluation service', () => {
       expect.objectContaining({ $set: expect.objectContaining({ evaluationStatus: 'processing' }) })
     );
     await new Promise((resolve) => setImmediate(resolve));
+    // The same assignment context every correction pipeline passes (reevaluation.correctionAssignment), and a teacher's re-score.
     expect(canonicalEvaluation.generate).toHaveBeenCalledWith(expect.objectContaining({
       submission: eligible,
-      assignment
+      assignment: { title: 'Essay', description: '', rubric: null, rubrics: null },
+      allowRescoreOnOutdatedReview: true
     }));
   });
 

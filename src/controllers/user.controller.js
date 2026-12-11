@@ -369,7 +369,11 @@ async function getUserByFirebaseUid(req, res) {
   }
 }
 
+// The older admin route: the same rules as suspending from the Accounts page (accountStatus.service.js): not the admin's own account or
+// another admin, sessions ended, Firebase disabled, one audit entry. The response is the public account only (no firebaseUid, payment or
+// internal fields). Calling it again for a suspended account changes nothing.
 async function deactivateUser(req, res) {
+  const accounts = require('../services/accountStatus.service');
   try {
     const { id } = req.params;
 
@@ -377,18 +381,11 @@ async function deactivateUser(req, res) {
       return sendError(res, 400, 'Invalid user id');
     }
 
-    const user = await User.findByIdAndUpdate(
-      id,
-      { $set: { isActive: false } },
-      { new: true }
-    );
-
-    if (!user) {
-      return sendError(res, 404, 'User not found');
-    }
-
-    return sendSuccess(res, user);
+    const result = await accounts.changeStatus({ admin: req.user, targetId: id, action: 'suspend',
+      requestId: `legacy-deactivate:${require('crypto').randomUUID()}`, reason: 'Deactivated through PATCH /api/users/:id/deactivate' });
+    return sendSuccess(res, result.user);
   } catch (err) {
+    if (err instanceof accounts.AccountActionError) return res.status(err.status).json({ success: false, code: err.code, message: err.message });
     return sendError(res, 500, 'Failed to deactivate user');
   }
 }
@@ -404,7 +401,33 @@ async function claimMyReferral(req, res) {
   }
 }
 
+/** Bug 2: whether the signed-in account may delete itself now, and what stops it (selfDeletion.service.js). */
+async function getMyDeletionCheck(req, res) {
+  try {
+    return res.json({ success: true, data: await require('../services/selfDeletion.service').check(req.user) });
+  } catch (err) {
+    return sendError(res, 500, 'Could not check your account. Please try again.');
+  }
+}
+
+/** Bug 2: the account owner deletes their own account (soft; restorable by an admin). Confirmed by typing DELETE. */
+async function deleteMyAccount(req, res) {
+  const selfDeletion = require('../services/selfDeletion.service');
+  try {
+    const data = await selfDeletion.removeSelf({ userId: req.user._id, requestId: req.body.requestId, confirm: req.body.confirm });
+    return res.json({ success: true, data });
+  } catch (err) {
+    if (err instanceof selfDeletion.SelfDeletionError) {
+      return res.status(err.status).json({ success: false, code: err.code, message: err.message, ...(err.blockers ? { blockers: err.blockers } : {}) });
+    }
+    require('../utils/logger').error({ event: 'account.self_remove_failed', userId: String(req.user?._id), error: err?.message });
+    return res.status(500).json({ success: false, code: 'ACCOUNT_DELETE_FAILED', message: 'Your account could not be deleted. Nothing was changed. Please try again.' });
+  }
+}
+
 module.exports = {
+  getMyDeletionCheck,
+  deleteMyAccount,
   createOrGetUser,
   setMyRole,
   getMe,

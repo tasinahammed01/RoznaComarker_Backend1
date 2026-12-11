@@ -3,6 +3,7 @@ const express = require('express');
 const userController = require('../controllers/user.controller');
 const { verifyJwtToken } = require('../middlewares/jwtAuth.middleware');
 const { requireRole } = require('../middlewares/role.middleware');
+const { createUserRateLimiter } = require('../middlewares/rateLimit.middleware');
 
 const {
   upload,
@@ -112,6 +113,18 @@ router.get(
 );
 
 router.get('/me', verifyJwtToken, userController.getMe);
+
+// Bug 2: the account owner deletes their own account (soft; selfDeletion.service.js).
+router.get('/me/deletion', verifyJwtToken, userController.getMyDeletionCheck);
+router.post(
+  '/me/deletion',
+  verifyJwtToken,
+  createUserRateLimiter({ limit: 10, windowMs: 15 * 60 * 1000, event: 'API_RATE_LIMITED', reason: 'self_delete_account' }),
+  body('confirm').optional({ nullable: true }).isString().isLength({ max: 40 }),
+  body('requestId').isString().trim().isLength({ min: 8, max: 100 }).withMessage('requestId is required'),
+  handleValidationResult,
+  userController.deleteMyAccount
+);
 
 router.patch(
   '/me',

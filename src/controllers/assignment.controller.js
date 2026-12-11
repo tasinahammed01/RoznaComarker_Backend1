@@ -2098,7 +2098,8 @@ async function retryStaleEvaluations(req, res) {
     if (!assignment) return sendError(res, 404, 'Assignment not found');
     return res.status(202).json({
       success: true,
-      data: await staleAssignmentEvaluation.start(assignment)
+      // confirmFull: the teacher confirmed the full re-analyses (error marks may change) shown before starting
+      data: await staleAssignmentEvaluation.start(assignment, { user: req.user, confirmFull: req.body?.confirmFull === true })
     });
   } catch (err) {
     return sendError(res, 500, err?.message || 'Failed to start stale evaluations');

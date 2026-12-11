@@ -141,6 +141,8 @@ async function prepareStudentUpload({ user, assignmentId, requestId, env = proce
   if (!found) throw fail(404, 'ASSIGNMENT_NOT_FOUND', 'Assignment not found.');
   const { assignment, classDoc } = found;
   if (!await Membership.exists({ student: user._id, class: classDoc._id, status: 'active' })) throw fail(403, 'NOT_CLASS_MEMBER', 'Not class member');
+  const accounts = require('../accountStatus.service');
+  if (!await accounts.teacherAcceptsWork(assignment.teacher)) throw fail(accounts.NOT_ACCEPTING_WORK.status, accounts.NOT_ACCEPTING_WORK.code, accounts.NOT_ACCEPTING_WORK.message);
 
   // The same request again: its stored result (no file is read or kept).
   const previous = await AudioRecording.findOne({ owner: user._id, requestId }).select('_id submissionId').lean();
