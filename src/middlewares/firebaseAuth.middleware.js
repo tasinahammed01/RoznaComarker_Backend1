@@ -103,6 +103,8 @@ async function verifyFirebaseToken(req, res, next) {
       'auth/id-token-expired', 'auth/id-token-revoked', 'auth/user-disabled', 'auth/user-not-found',
       'auth/tenant-id-mismatch'].includes(err?.code);
     logger.error({ event: 'firebase.idTokenVerification.failed', code: invalid ? err.code : 'AUTH_PROVIDER_UNAVAILABLE' });
+    // An admin suspended or removed the account (accountStatus.service.js disables it in Firebase): say so, as for isActive false.
+    if (err?.code === 'auth/user-disabled') return loginError(res, 403, 'ACCOUNT_INACTIVE', require('../constants/accountStatus').BLOCKED_MESSAGE);
     return loginError(res, invalid ? 401 : 503, invalid ? 'AUTH_INVALID' : 'AUTH_PROVIDER_UNAVAILABLE',
       invalid ? 'Invalid or expired token' : 'Authentication provider is temporarily unavailable');
   }
@@ -112,7 +114,7 @@ async function verifyFirebaseToken(req, res, next) {
   try {
     const { user, isNew } = await createOrGetUserFromFirebase(decodedToken);
     if (!user) return loginError(res, 401, 'AUTH_INVALID', 'Invalid token payload');
-    if (user.isActive === false) return loginError(res, 403, 'ACCOUNT_INACTIVE', 'Account is inactive');
+    if (user.isActive === false) return loginError(res, 403, 'ACCOUNT_INACTIVE', require('../constants/accountStatus').BLOCKED_MESSAGE);
     req.user = user;
     req.isNewUser = isNew;
     req.firebase = decodedToken;

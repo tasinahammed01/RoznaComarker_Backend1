@@ -126,6 +126,16 @@ const userSchema = new mongoose.Schema(
       type: Boolean,
       default: true
     },
+    // Admin account status (accountStatus.service.js). Not set on accounts no admin has acted on: read as 'active', or as 'suspended'
+    // when isActive is false (accounts deactivated before this field existed). Suspended and removed accounts also have isActive false,
+    // so every existing isActive check refuses them. statusChange records the last admin action and its request id.
+    accountStatus: { type: String, enum: ['active', 'suspended', 'removed'], default: undefined },
+    statusChange: {
+      from: { type: String }, to: { type: String }, at: { type: Date },
+      by: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }, requestId: { type: String }
+    },
+    // Tokens issued before this time are refused (jwtAuth.middleware.js), as for roleChangedAt: set when the account is suspended or removed.
+    sessionsRevokedAt: { type: Date },
     // Semantic baseline for the teacher dashboard activity summary. This is
     // deliberately separate from updatedAt and authentication timestamps.
     teacherActivityLastViewedAt: {

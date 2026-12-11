@@ -57,6 +57,8 @@ async function prepareAttempt({ sessionId, taskId, actor, requestId, env = proce
   }
   const assignment = await Assignment.findById(session.assignmentId).select('_id teacher class').lean();
   if (!assignment?.teacher) throw notFound();
+  // A suspended or removed teacher's assignment takes no new practice (it would use that teacher's minutes); as the guest intake: not found.
+  if (!await require('../accountStatus.service').teacherAcceptsWork(assignment.teacher)) throw notFound();
   const classDoc = await Class.findById(assignment.class).select('_id institutionId').lean();
   if (await usage.minutesLeft(assignment.teacher, { env, purpose: usage.PRACTICE }) < MIN_DURATION_SECONDS) {
     logger.metric({ event: 'speaking_coach_minutes_unavailable', sessionId: String(session._id) });

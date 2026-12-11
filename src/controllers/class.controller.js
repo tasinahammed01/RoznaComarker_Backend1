@@ -391,7 +391,7 @@ async function joinByCode(req, res) {
     const anyClass = await Class.findOne({
       joinCode: { $in: [normalizedJoinCode, normalizedJoinCode.toUpperCase()] },
       isActive: true,
-    }).select("_id name description status createdAt updatedAt");
+    }).select("_id name description status teacher createdAt updatedAt");
 
     if (!anyClass) {
       return sendError(res, 404, "Invalid join code");
@@ -399,8 +399,13 @@ async function joinByCode(req, res) {
     if (isArchivedClass(anyClass)) {
       return sendError(res, 409, 'This class is archived and is no longer accepting new students.', 'CLASS_ARCHIVED');
     }
+    // A suspended or removed teacher's class takes no new members (accountStatus.service.js); the teacher id is not sent.
+    if (!await require('../services/accountStatus.service').teacherAcceptsWork(anyClass.teacher)) {
+      return sendError(res, 403, 'This class is not accepting new students right now. Contact your teacher.', 'TEACHER_ACCOUNT_INACTIVE');
+    }
 
-    return sendSuccess(res, anyClass);
+    const { teacher: _teacher, ...shown } = anyClass.toJSON();
+    return sendSuccess(res, shown);
   } catch (err) {
     return sendError(res, 500, "Failed to verify join code");
   }

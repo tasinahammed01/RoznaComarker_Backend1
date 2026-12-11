@@ -369,7 +369,11 @@ async function getUserByFirebaseUid(req, res) {
   }
 }
 
+// The older admin route: the same rules as suspending from the Accounts page (accountStatus.service.js): not the admin's own account or
+// another admin, sessions ended, Firebase disabled, one audit entry. The response is the public account only (no firebaseUid, payment or
+// internal fields). Calling it again for a suspended account changes nothing.
 async function deactivateUser(req, res) {
+  const accounts = require('../services/accountStatus.service');
   try {
     const { id } = req.params;
 
@@ -377,18 +381,11 @@ async function deactivateUser(req, res) {
       return sendError(res, 400, 'Invalid user id');
     }
 
-    const user = await User.findByIdAndUpdate(
-      id,
-      { $set: { isActive: false } },
-      { new: true }
-    );
-
-    if (!user) {
-      return sendError(res, 404, 'User not found');
-    }
-
-    return sendSuccess(res, user);
+    const result = await accounts.changeStatus({ admin: req.user, targetId: id, action: 'suspend',
+      requestId: `legacy-deactivate:${require('crypto').randomUUID()}`, reason: 'Deactivated through PATCH /api/users/:id/deactivate' });
+    return sendSuccess(res, result.user);
   } catch (err) {
+    if (err instanceof accounts.AccountActionError) return res.status(err.status).json({ success: false, code: err.code, message: err.message });
     return sendError(res, 500, 'Failed to deactivate user');
   }
 }
