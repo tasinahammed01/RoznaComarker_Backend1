@@ -775,6 +775,11 @@ async function submitStudySession(req, res) {
         message: "Previous submission returned (first-only policy)",
       });
     }
+    // A suspended or removed teacher's set takes no new work (accountStatus.service.js).
+    const set = mongoose.Types.ObjectId.isValid(id) ? await FlashcardSet.findById(id).select("ownerId").lean() : null;
+    if (set && !await require("../services/accountStatus.service").teacherAcceptsWork(set.ownerId)) {
+      return sendError(res, 403, "This class is not accepting new work right now. Contact your teacher.", "TEACHER_ACCOUNT_INACTIVE");
+    }
 
     const submission = await FlashcardSubmission.create({
       flashcardSetId: id,

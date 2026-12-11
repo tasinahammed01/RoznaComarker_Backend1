@@ -62,6 +62,10 @@ async function joinClassByCode(req, res) {
     if (!teacher) {
       return sendError(res, 404, 'Teacher not found', 'TEACHER_NOT_FOUND');
     }
+    // A suspended or removed teacher's class takes no new members (accountStatus.service.js).
+    if (teacher.isActive === false) {
+      return sendError(res, 403, 'This class is not accepting new students right now. Contact your teacher.', 'TEACHER_ACCOUNT_INACTIVE');
+    }
 
     const existing = await Membership.findOne({
       student: studentId,

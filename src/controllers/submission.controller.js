@@ -501,6 +501,8 @@ async function upsertSubmission(args) {
   if(submissionAccess.isGuest(req.guestAccessContext))return upsertSubmissionLocked(args);
   if(!req.user?._id)return sendError(res,401,'Unauthorized');
   if(!await Class.exists({_id:assignment.class,isActive:true})||!await assertStudentMembership(req.user._id,assignment.class)) {await cleanupUnpersistedRequestFiles(req);return sendError(res,403,'Not class member');}
+  // A suspended or removed teacher's class takes no new work (accountStatus.service.js); the student's existing work stays readable.
+  {const accounts=require('../services/accountStatus.service');if(!await accounts.teacherAcceptsWork(assignment.teacher)){await cleanupUnpersistedRequestFiles(req);return sendError(res,accounts.NOT_ACCEPTING_WORK.status,accounts.NOT_ACCEPTING_WORK.message,accounts.NOT_ACCEPTING_WORK.code);}}
   const Lease=require('../models/SubmissionUploadLease'),id=String(req.user._id)+':'+assignment._id,owner=crypto.randomUUID();
   try{await Lease.updateOne({_id:id},{$setOnInsert:{until:new Date(0)}},{upsert:true});}catch(e){if(e.code!==11000)throw e;}
   const locked=await Lease.findOneAndUpdate({_id:id,until:{$lte:new Date()}},{$set:{owner,until:new Date(Date.now()+900000)}},{returnDocument:'after'});

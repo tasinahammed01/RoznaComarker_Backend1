@@ -17,6 +17,7 @@
     "audit:audio-storage": "node scripts/auditAudioStorage.js",
     "migrate:submission-writing-model-indexes": "node scripts/migrateSubmissionWritingModelIndexes.js",
     "migrate:annotation-indexes": "node scripts/migrateAnnotationIndexes.js",
+    "migrate:admin-account-indexes": "node scripts/migrateAdminAccountIndexes.js",
     "migrate:assignment-ai-grading": "node scripts/migrateAssignmentAiGrading.js",
     "migrate:teacher-annotations": "node scripts/migrateTeacherAnnotations.js",
     "report:score-review": "node scripts/countScoreReviewState.js",
