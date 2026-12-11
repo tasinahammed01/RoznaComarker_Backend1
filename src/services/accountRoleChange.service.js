@@ -56,9 +56,14 @@ async function complete(user, admin, requestId) {
     adminUserId: admin._id, action: ACTION, targetType: 'User', targetId: String(user._id), changedFields: ['role'],
     before: { role: 'student' }, after: { role: 'teacher' }, idempotencyKey: key, status: 'COMPLETED',
     reason: 'Admin changed a student account to a teacher account' } }, { upsert: true, new: true, setDefaultsOnInsert: true });
+  await teacherSetup(user);
+}
+
+/** A new teacher's setup, as at sign-up: free plan, credit wallet, onboarding bonus (same event key: granted at most once per account).
+ *  Also used by the account owner's own role change (selfRoleChange.service.js). Every step can run again safely. */
+async function teacherSetup(user) {
   await ensureActivePlan(user);
   await getOrCreateWallet(user);
-  // The bonus a teacher gets when choosing the teacher role at sign-up (same event key: granted at most once per account).
   try {
     await require('./bonusReward.service').grantConfiguredBonus({ eventType: 'ONBOARDING_COMPLETION', eventKey: String(user._id), userId: user._id, sourceId: user._id });
   } catch (error) {
@@ -99,4 +104,4 @@ async function search({ q = '', page = 1, limit = 25 }) {
   return { users: users.map(publicUser), pagination: { page, limit, total, pages: Math.max(1, Math.ceil(total / limit)) } };
 }
 
-module.exports = { changeStudentToTeacher, preview, search, studentData, RoleChangeError, ACTION };
+module.exports = { changeStudentToTeacher, preview, search, studentData, teacherSetup, RoleChangeError, ACTION };
