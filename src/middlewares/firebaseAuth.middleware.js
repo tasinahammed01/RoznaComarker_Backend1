@@ -57,6 +57,13 @@ async function createOrGetUserFromFirebase(decodedToken) {
     return { user: existingUser, isNew: false };
   }
 
+  // Bug 2: the email of a removed account (removed by an admin or deleted by its owner) cannot start a new account while the removed one
+  // exists. Answered with the removed account, which verifyFirebaseToken refuses (ACCOUNT_INACTIVE); nothing is created or changed.
+  const removed = await User.findOne({ email: normalizedEmail, accountStatus: 'removed' });
+  if (removed) {
+    return { user: removed, isNew: false };
+  }
+
   try {
     const createdUser = await User.create({
       firebaseUid: normalizedFirebaseUid,

@@ -266,4 +266,6 @@ async function search({ q = '', page = 1, limit = 25, role, status }) {
 }
 
 module.exports = { changeStatus, previewChangeToStudent, changeTeacherToStudent, auditLog, search, accountStatusOf, statusFilter, publicAccount,
-  assertTargetAllowed, assertAdminsRemain, AccountActionError, ACTIONS, REASON_MAX, teacherAcceptsWork, NOT_ACCEPTING_WORK };
+  assertTargetAllowed, assertAdminsRemain, AccountActionError, ACTIONS, REASON_MAX, teacherAcceptsWork, NOT_ACCEPTING_WORK,
+  // also used by the account owner's own deletion (selfDeletion.service.js)
+  syncFirebase, closeStreams, writeAudit };
