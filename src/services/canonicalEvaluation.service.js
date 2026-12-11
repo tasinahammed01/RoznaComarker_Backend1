@@ -308,7 +308,7 @@ async function persistProvisionalScore({ submission, assignment, sourceHash, job
 
 async function generate({ submission, assignment, prelockedJobId = null, allowDegradedCorrections = false,
   preparedRubricAssessment = null, preparedRubricRequired = false, assessmentPolicy = null,
-  preparedRubricAttempted = false, deadlineAt = null }) {
+  preparedRubricAttempted = false, deadlineAt = null, allowRescoreOnOutdatedReview = false }) {
   if (!require('../utils/sourceFidelity').eligible(submission)) return {status:'blocked',errorCode:'OCR_SOURCE_REVIEW_REQUIRED'};
   const totalStartedAt = Date.now();
   const sourceHash = submission.correctionSourceHash;
@@ -354,11 +354,17 @@ async function generate({ submission, assignment, prelockedJobId = null, allowDe
     || (correctionModel && !require('./aiGateway.service').CORRECTION_MODELS.includes(correctionModel))
     || (correctionConfig?.reviewIdentity && correctionConfig.reviewIdentity !== require('./canonicalCorrectionsPipeline.service')
       .buildCorrectionReviewIdentity({ assignment, policy, model: correctionModel || ASSESSMENT_MODEL }));
-  if (correctionReviewStale) {
+  // A teacher's re-evaluation (allowRescoreOnOutdatedReview) may re-score corrections reviewed under another rubric or an older release;
+  // corrections reviewed under other AI grading settings, title or instructions still need a full re-analysis (correctionReviewChange).
+  const reviewChange = correctionReviewStale && allowRescoreOnOutdatedReview
+    ? require('./canonicalCorrectionsPipeline.service').correctionReviewChange({ submission, assignment, policy }) : null;
+  if (correctionReviewStale && reviewChange?.mode !== 'score') {
+    if (allowRescoreOnOutdatedReview) logger.warn({ event: 'reevaluation_refused', submissionId: String(submission._id),
+      errorCode: 'CORRECTION_REVIEW_OUT_OF_DATE', reason: reviewChange?.reason || null });
     await submission.constructor.updateOne({ _id: submission._id, correctionSourceHash: sourceHash,
       ...(submission.evaluationJobId ? { evaluationJobId: submission.evaluationJobId } : { evaluationStatus: { $ne: 'processing' } }) },
     { $set: { evaluationStatus: 'stale', evaluationErrorCode: 'CORRECTION_REVIEW_OUT_OF_DATE' } });
-    return { status: 'blocked', sourceHash, policyHash, errorCode: 'CORRECTION_REVIEW_OUT_OF_DATE' };
+    return { status: 'blocked', sourceHash, policyHash, errorCode: 'CORRECTION_REVIEW_OUT_OF_DATE', reviewChange: reviewChange?.reason || null };
   }
   const recoverableDetailed = persistedFeedback?.evaluationStatus === 'completed'
     && persistedFeedback?.analysisInputHash === expectedAnalysisHash

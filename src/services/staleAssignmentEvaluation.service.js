@@ -9,6 +9,7 @@ const { CANONICAL_TRANSCRIPT_LAYOUT_VERSION } = require('../utils/ocrTranscriptN
 const { currentEvaluationSettings } = require('./evaluationSettingsContext.service');
 const { buildCanonicalResultState } = require('./canonicalResultState.service');
 const logger = require('../utils/logger');
+const reevaluation = require('./reevaluation.service');
 
 const DEFAULT_CONCURRENCY = 3;
 
@@ -67,6 +68,16 @@ async function classify(assignment) {
     result.eligible.push(submission);
   }
   result.eligibleCount = result.eligible.length;
+  // What each re-evaluation needs (reevaluation.plan): a re-score of the existing corrections, or a full re-analysis. The AI grading policy is
+  // the assignment's, the same for all its essays.
+  result.context = reevaluation.correctionAssignment(assignment);
+  const policy = result.eligible.length ? (await canonicalEvaluation.resolveAssessmentPolicy(result.eligible[0])).policy : null;
+  result.plans = new Map(result.eligible.map(submission => [String(submission._id),
+    reevaluation.plan({ submission, assignment: result.context, policy })]));
+  const full = [...result.plans.values()].filter(plan => plan.mode === 'full');
+  result.rescoreCount = result.eligibleCount - full.length;
+  result.fullCount = full.length;
+  result.fullReasons = { settings: full.filter(plan => plan.reason === 'settings').length, context: full.filter(plan => plan.reason === 'context').length };
   return result;
 }
 
@@ -86,23 +97,52 @@ async function summarize(assignment) {
   return {
     assignmentId: String(assignment._id),
     eligibleCount: classified.eligibleCount,
+    // re-scored with the current rubric (error marks stay) / full re-analysis (error marks may change), 1 credit each
+    rescoreCount: classified.rescoreCount,
+    fullCount: classified.fullCount,
+    fullReasons: classified.fullReasons,
+    creditsNeeded: classified.eligibleCount,
     skippedOverrideCount: classified.skippedOverrideCount,
     skippedProcessingCount: classified.skippedProcessingCount,
     skippedNotReadyCount: classified.skippedNotReadyCount
   };
 }
 
-async function start(assignment, { concurrency = DEFAULT_CONCURRENCY } = {}) {
+/**
+ * Starts the re-evaluations. `confirmFull`: the teacher confirmed the full re-analyses (their error marks may change); without it those
+ * essays are not started (needsConfirmationCount). Credits are checked once: essays beyond the available credits are refused, not queued.
+ */
+async function start(assignment, { concurrency = DEFAULT_CONCURRENCY, user = null, confirmFull = false } = {}) {
   const classified = await classify(assignment);
   const queued = [];
   let skippedProcessingCount = classified.skippedProcessingCount;
   let skippedOverrideCount = classified.skippedOverrideCount;
+  let skippedNotReadyCount = classified.skippedNotReadyCount;
+  let needsConfirmationCount = 0, refusedNoCreditsCount = 0, fullQueuedCount = 0;
+  const fullIds = [];
+
+  let budget = Infinity;
+  if (classified.eligible.length) {
+    const credit = await require('./assessmentCreditRouter.service').canRunAssessment({ teacherUserId: assignment.teacher,
+      submissionId: classified.eligible[0]._id, assignmentId: assignment._id, ...(user ? { user } : {}) });
+    budget = !credit?.allowed ? 0 : Number.isFinite(Number(credit.availableCredits)) ? Number(credit.availableCredits) : Infinity;
+  }
 
   for (const submission of classified.eligible) {
     if (await SubmissionFeedback.exists({ submissionId: submission._id, overriddenByTeacher: true })) {
       skippedOverrideCount += 1;
       continue;
     }
+    const plan = classified.plans.get(String(submission._id));
+    if (plan.mode === 'full' && !confirmFull) { needsConfirmationCount += 1; continue; }
+    if (budget < 1) { refusedNoCreditsCount += 1; continue; }
+    if (plan.mode === 'full') {
+      if (submission.ocrCoordinateSpaceReviewRequired === true) { skippedNotReadyCount += 1; continue; }
+      if (!await reevaluation.startFullReanalysis(submission, assignment)) { skippedProcessingCount += 1; continue; }
+      fullQueuedCount += 1; budget -= 1; fullIds.push(String(submission._id));
+      continue;
+    }
+    const previousStatus = submission.evaluationStatus;
     const jobId = crypto.randomUUID();
     const accepted = await Submission.updateOne({
       _id: submission._id,
@@ -121,15 +161,19 @@ async function start(assignment, { concurrency = DEFAULT_CONCURRENCY } = {}) {
     }
     submission.evaluationStatus = 'processing';
     submission.evaluationJobId = jobId;
-    queued.push({ submission, jobId });
+    queued.push({ submission, jobId, previousStatus });
+    budget -= 1;
   }
 
   if (queued.length) {
     setImmediate(() => runBounded(queued, Math.max(1, Math.min(5, Number(concurrency) || DEFAULT_CONCURRENCY)),
-      async ({ submission, jobId }) => {
+      async ({ submission, jobId, previousStatus }) => {
+        let result = null, failure = null;
         try {
-          await canonicalEvaluation.generate({ submission, prelockedJobId: jobId, assignment });
+          result = await canonicalEvaluation.generate({ submission, prelockedJobId: jobId, assignment: classified.context,
+            allowRescoreOnOutdatedReview: true });
         } catch (error) {
+          failure = error;
           logger.error({
             message: 'Bulk stale evaluation failed',
             assignmentId: String(assignment._id),
@@ -137,6 +181,7 @@ async function start(assignment, { concurrency = DEFAULT_CONCURRENCY } = {}) {
             error: error?.message || String(error)
           });
         }
+        await reevaluation.settle({ submissionId: submission._id, jobId, previousStatus, result, error: failure, source: 'bulk' });
       }).catch((error) => logger.error({
         message: 'Bulk stale evaluation worker failed',
         assignmentId: String(assignment._id),
@@ -147,11 +192,16 @@ async function start(assignment, { concurrency = DEFAULT_CONCURRENCY } = {}) {
   return {
     assignmentId: String(assignment._id),
     eligibleCount: classified.eligibleCount,
-    startedCount: queued.length,
+    // startedCount: everything queued (re-scores + full re-analyses), kept for older pages
+    startedCount: queued.length + fullQueuedCount,
+    rescoreQueuedCount: queued.length,
+    fullQueuedCount,
+    needsConfirmationCount,
+    refusedNoCreditsCount,
     skippedOverrideCount,
     skippedProcessingCount,
-    skippedNotReadyCount: classified.skippedNotReadyCount,
-    submissionIds: queued.map(({ submission }) => String(submission._id))
+    skippedNotReadyCount,
+    submissionIds: [...queued.map(({ submission }) => String(submission._id)), ...fullIds]
   };
 }
 

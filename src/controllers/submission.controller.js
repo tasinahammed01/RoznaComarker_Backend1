@@ -1430,19 +1430,9 @@ async function regenerateCanonicalCorrections(req, res) {
       correctionStatus: 'processing', processingActive: true, automaticPollingAllowed: true, manualRetryAllowed: false, terminal: false
     }});
     const assignment = await Assignment.findById(submission.assignment).lean();
-    const accepted = await Submission.updateOne({ _id: submission._id, correctionStatus: { $ne: 'processing' } }, { $set: {
-      correctionStatus: 'processing', correctionError: null, semanticStatus: 'pending', semanticAttempt: 0,
-      semanticNextRetryAt: null, semanticErrorCode: null, evaluationStatus: 'stale',
-      evaluationErrorCode: null, evaluationError: null, evaluationSourceHash: null
-    }});
-    if (!accepted.modifiedCount) return res.status(409).json({ success: false, message: 'Correction generation is already processing', data: {
+    if (!await require('../services/reevaluation.service').startFullReanalysis(submission, assignment)) return res.status(409).json({ success: false, message: 'Correction generation is already processing', data: {
       correctionStatus: 'processing', processingActive: true, automaticPollingAllowed: true, manualRetryAllowed: false, terminal: false
     }});
-    submission.correctionStatus = 'processing';
-    setImmediate(() => canonicalCorrectionsPipeline.generateAndPersist(submission, { force: true, assignment: assignment ? {
-      title: assignment.title || '', description: assignment.description || assignment.instructions || '',
-      rubric: assignment.rubric || null, rubrics: assignment.rubrics || null
-    } : {} }).catch((error) => logger.error({ message: 'Authorized correction regeneration failed', submissionId: String(submission._id), error: error?.message || error })));
     return res.status(202).json({ success: true, data: { correctionStatus: 'processing', processingActive: true,
       automaticPollingAllowed: true, manualRetryAllowed: false, terminal: false } });
   } catch (err) { return sendError(res, err?.statusCode || 500, err?.message || 'Failed to regenerate corrections'); }
@@ -1512,6 +1502,17 @@ async function retryCanonicalEvaluation(req, res) {
       || !correctionsCurrent || !statisticsCurrent) {
       return sendError(res, 409, 'Canonical corrections are not ready for evaluation-only retry');
     }
+    // Re-score the existing corrections, unless they were reviewed under other AI grading settings, title or instructions: then the page asks
+    // the teacher to confirm a full re-analysis (regenerate), whose error marks may change.
+    const reevaluation = require('../services/reevaluation.service');
+    const assignment = await Assignment.findById(submission.assignment).lean();
+    const context = reevaluation.correctionAssignment(assignment);
+    const plan = reevaluation.plan({ submission, assignment: context, policy: (await canonicalEvaluation.resolveAssessmentPolicy(submission)).policy });
+    if (plan.mode === 'full') return res.status(409).json({ success: false, code: 'FULL_REANALYSIS_REQUIRED', data: { reason: plan.reason },
+      message: plan.reason === 'context'
+        ? 'The title or instructions changed after this essay was marked, so its corrections must be made again. A full re-analysis uses 1 Assessment Credit, and its error marks may change.'
+        : 'The AI grading settings changed after this essay was marked, so its corrections must be made again. A full re-analysis uses 1 Assessment Credit, and its error marks may change.' });
+    const previousStatus = submission.evaluationStatus;
     const jobId = crypto.randomUUID();
     const accepted = await Submission.updateOne({ _id: submission._id, correctionSourceHash: submission.correctionSourceHash,
       correctionStatus: 'completed', semanticStatus: 'completed', correctionVersion: correctionCanonical.VERSION,
@@ -1520,20 +1521,23 @@ async function retryCanonicalEvaluation(req, res) {
       evaluationStatus: 'processing', evaluationJobId: jobId, evaluationError: null, evaluationErrorCode: null
     } });
     if (!accepted.modifiedCount) return res.status(409).json({ success: false, message: 'Evaluation is already processing' });
-    const assignment = await Assignment.findById(submission.assignment).lean();
     submission.evaluationStatus = 'processing';
     submission.evaluationJobId = jobId;
-    setImmediate(() => canonicalEvaluation.generate({ submission, prelockedJobId: jobId, assignment: assignment ? {
-      title: assignment.title || '', description: assignment.description || assignment.instructions || '',
-      rubric: assignment.rubric || null, rubrics: assignment.rubrics || null
-    } : {} }).then((result) => logger.info({ message: 'Authorized evaluation-only retry finished',
-      submissionId: String(submission._id), status: result?.status || 'superseded',
-      provider: result?.provider || null, model: result?.model || null, errorCode: result?.errorCode || null }))
-      .catch((error) => logger.error({ message: 'Authorized evaluation-only retry crashed',
-        submissionId: String(submission._id), errorCode: error?.code || 'EVALUATION_RETRY_FAILED' })));
+    setImmediate(() => canonicalEvaluation.generate({ submission, prelockedJobId: jobId, assignment: context, allowRescoreOnOutdatedReview: true })
+      .then(async (result) => {
+        logger.info({ message: 'Authorized evaluation-only retry finished',
+          submissionId: String(submission._id), status: result?.status || 'superseded',
+          provider: result?.provider || null, model: result?.model || null, errorCode: result?.errorCode || null });
+        await reevaluation.settle({ submissionId: submission._id, jobId, previousStatus, result, source: 'essay_page' });
+      })
+      .catch(async (error) => {
+        logger.error({ message: 'Authorized evaluation-only retry crashed',
+          submissionId: String(submission._id), errorCode: error?.code || 'EVALUATION_RETRY_FAILED' });
+        await reevaluation.settle({ submissionId: submission._id, jobId, previousStatus, error, source: 'essay_page' });
+      }));
     return res.status(202).json({ success: true, data: {
       evaluationStatus: 'processing', processingActive: true, automaticPollingAllowed: true,
-      manualRetryAllowed: false, terminal: false
+      manualRetryAllowed: false, terminal: false, mode: 'score'
     } });
   } catch (err) {
     return sendError(res, err?.statusCode || 500, err?.message || 'Failed to retry evaluation');

@@ -70,6 +70,9 @@ async function start() {
   audioWorker = require('./services/audio/processing').startAudioWorkerIfEnabled();
   // Similarity checks (SIMILARITY_ENABLED, default off): null while off, so nothing starts.
   similarityWorker = require('./services/similarity/worker').startSimilarityWorkerIfEnabled();
+  // Mail: one SMTP login check at startup (no message is sent; never blocks the start). Logs email_configuration_failed with a safe code
+  // when it fails, and the admin warning shows it (mailHealth).
+  void require('./services/email.service').testEmailConfig().catch(() => {});
   // The speaking assessor's own contract (not part of the runtime contract fingerprint): one line, versions only.
   { const speakingPrompt = require('./services/audio/speakingAssessmentPrompt'); logger.info({ event: 'speaking_assessment_contract', promptVersion: speakingPrompt.PROMPT_VERSION, schemaVersion: speakingPrompt.SCHEMA_VERSION }); }
   const pdfEngine = String(process.env.PDF_REPORT_ENGINE || "puppeteer").toLowerCase();

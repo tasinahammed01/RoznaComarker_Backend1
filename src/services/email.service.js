@@ -2,6 +2,8 @@ const nodemailer = require('nodemailer');
 const logger = require('../utils/logger');
 const { emailBrandHeaderHtml, emailPreheaderHtml } = require('./emailBrand.service');
 const { emailReadiness, safeEmailFailure, smtpTransportOptions } = require('./emailReadiness.service');
+// Every send tells mailHealth what happened (a safe code only): the admin warning and the paused "feedback ready" queue read it.
+const mailHealth = require('./mailHealth.service');
 const escapeHtml = value => String(value == null ? '' : value).replace(/[&<>"']/g, char =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 
@@ -100,10 +102,12 @@ async function sendRecoveryAccessEmail({ event, ...content }) {
     const outcome = deliveryOutcome(await getTransporter().sendMail(recoveryAccessMessage(content)), content.to);
     if (!outcome.delivered) throw notDelivered(outcome);
     logger.info({ event: `${event}_sent`, provider: 'smtp' });
+    mailHealth.record(event);
     return { success: true };
   } catch (error) {
     const code = error.deliveryCode || safeEmailFailure(error);
     logger.warn({ event: `${event}_failed`, code });
+    mailHealth.record(event, code);
     return { success: false, code };
   }
 }
@@ -173,11 +177,13 @@ async function sendInvitationEmail({ to, className, classCode, joinUrl, teacherN
     const outcome = deliveryOutcome(result, to);
     if (!outcome.delivered) throw notDelivered(outcome);
     logger.info({ event: 'class_invitation_email_sent', provider: 'smtp' });
+    mailHealth.record('class_invitation_email');
     return { success: true, messageId: result.messageId };
     
   } catch (error) {
     const code = error.deliveryCode || safeEmailFailure(error);
     logger.error({ event: 'class_invitation_email_failed', code });
+    mailHealth.record('class_invitation_email', code);
     return { success: false, error: code };
   }
 }
@@ -188,11 +194,23 @@ async function testEmailConfig() {
     const transporter = getTransporter();
     await transporter.verify();
     logger.info('Email service is ready');
+    mailHealth.recordStartupCheck();
     return { success: true };
   } catch (error) {
     const code = safeEmailFailure(error);
     logger.error({ event: 'email_configuration_failed', code });
+    mailHealth.recordStartupCheck(code);
     return { success: false, error: code };
+  }
+}
+
+// The SMTP login only (no message is sent): the check the paused "feedback ready" queue runs to see whether mail works again.
+async function verifyConnection() {
+  try {
+    await getTransporter().verify();
+    return { success: true };
+  } catch (error) {
+    return { success: false, code: safeEmailFailure(error) };
   }
 }
 
@@ -221,18 +239,24 @@ module.exports = {
       delivery = outcome.details;
       if (!outcome.delivered) throw notDelivered(outcome);
       logger.info({ event: 'teacher_upload_feedback_email_sent', provider: 'smtp', ...delivery });
+      mailHealth.record('teacher_upload_feedback_email');
       return { success: true, delivery };
     } catch (error) {
       const code = error.deliveryCode || safeEmailFailure(error);
       const replied = delivery || (Number(error?.responseCode) ? { acceptedCount: 0, rejectedCount: 0, responseCode: Number(error.responseCode), enhancedStatus: null, messageId: null } : null);
       logger.warn({ event: 'teacher_upload_feedback_email_failed', code, ...(replied || {}) });
+      mailHealth.record('teacher_upload_feedback_email', code);
       return { success: false, code, ...(replied ? { delivery: replied } : {}) };
     }
   },
   async sendTeacherSubmissionEmail({ to, assignmentTitle, studentName }) {
     try {
       const readiness = emailReadiness();
-      if (!readiness.ready) return { success: false, code: readiness.code };
+      if (!readiness.ready) {
+        logger.warn({ event: 'teacher_submission_email_failed', code: readiness.code });
+        mailHealth.record('teacher_submission_email', readiness.code);
+        return { success: false, code: readiness.code };
+      }
       const result = await getTransporter().sendMail({
         from: `"${process.env.MAIL_FROM_NAME || 'Rubrilo'}" <${process.env.MAIL_FROM_EMAIL || process.env.SMTP_USER}>`,
         to, subject: 'Rubrilo: assignment submitted',
@@ -242,11 +266,18 @@ module.exports = {
           + `<p>${escapeHtml(studentName)} (Guest) submitted <strong>${escapeHtml(assignmentTitle)}</strong>.</p><p>Open the assignment submissions in Rubrilo to review it.</p></div>`
       });
       const outcome = deliveryOutcome(result, to);
-      if (!outcome.delivered) return { success: false, code: outcome.code };
+      if (!outcome.delivered) {
+        logger.warn({ event: 'teacher_submission_email_failed', code: outcome.code });
+        mailHealth.record('teacher_submission_email', outcome.code);
+        return { success: false, code: outcome.code };
+      }
+      mailHealth.record('teacher_submission_email');
       return { success: true };
     } catch (error) {
-      logger.warn({ event: 'teacher_submission_email_failed', code: safeEmailFailure(error) });
-      return { success: false };
+      const code = safeEmailFailure(error);
+      logger.warn({ event: 'teacher_submission_email_failed', code });
+      mailHealth.record('teacher_submission_email', code);
+      return { success: false, code };
     }
   },
   // Recovery portal link (all submissions of an address). Neutral: no assignment titles, names, scores or feedback.
@@ -295,10 +326,12 @@ module.exports = {
       const outcome = deliveryOutcome(await getTransporter().sendMail(message), to);
       if (!outcome.delivered) throw notDelivered(outcome);
       logger.info({ event: 'guest_confirmation_email_sent', provider: 'smtp' });
+      mailHealth.record(resultReady ? 'guest_result_email' : 'guest_confirmation_email');
       return { success: true };
     } catch (error) {
       const code = error.deliveryCode || safeEmailFailure(error);
       logger.warn({ event: 'guest_confirmation_email_failed', code });
+      mailHealth.record(resultReady ? 'guest_result_email' : 'guest_confirmation_email', code);
       return { success: false, code };
     }
   },
@@ -307,5 +340,6 @@ module.exports = {
   deliveryOutcome,
   getTransporter,
   testEmailConfig,
+  verifyConnection,
   emailReadiness
 };
