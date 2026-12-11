@@ -6,7 +6,7 @@ const Assignment = require('../models/assignment.model');
 const Submission = require('../models/Submission');
 const SubmissionFeedback = require('../models/SubmissionFeedback');
 const SubmissionRevision = require('../models/SubmissionRevision');
-const { showMarksToStudent } = require('./assignmentAccessPolicy.service');
+const { showMarksToStudent, suggestionsHidden } = require('./assignmentAccessPolicy.service');
 
 // Phase B2: every draft is compared on the scores the student was shown (the teacher's final values, when there are any).
 const { finalFeedback } = require('./teacherEvaluation.service');
@@ -291,8 +291,11 @@ async function comparisonForSubmission(submissionId, user, { againstDraft = null
   if (!submission) throw Object.assign(new Error('Submission not found'), { statusCode: 404 });
   if (!await authorizeSubmission(submission, user)) throw Object.assign(new Error('Submission not found'), { statusCode: 404 });
   const studentView = user?.role === 'student' || accessContext.isGuest(user);
+  let hideSuggestions = false;
   if (studentView) {
-    const assignment = await Assignment.findById(submission.assignment).select('showMarksToStudent').lean();
+    const assignment = await Assignment.findById(submission.assignment).select('showMarksToStudent hideSuggestionsFromStudents').lean();
+    // "Hide error suggestions from students": the issues keep their original text, not the suggestions (suggestionWithholding.service.js).
+    hideSuggestions = suggestionsHidden(assignment);
     if (!showMarksToStudent(assignment)) {
       return unavailable('MARKS_HIDDEN', 'Your teacher has not released marks for this assignment yet.', {
         currentSubmissionId: String(submission._id)
@@ -319,7 +322,8 @@ async function comparisonForSubmission(submissionId, user, { againstDraft = null
     const revisions = await SubmissionRevision.find({ sourceSubmissionId: submission._id }).select('draftNumber submittedAt evaluationStatus assessmentStatus feedbackSnapshot').lean();
     result = { ...result, earlierDrafts: earlierDraftsOf(revisions, Number(submission.draftNumber) || 1) };
   }
-  return studentView ? forStudent(result) : result;
+  if (!studentView) return result;
+  return hideSuggestions ? require('./suggestionWithholding.service').withholdSuggestions(forStudent(result)) : forStudent(result);
 }
 
 function progressFromHistory(entries) {

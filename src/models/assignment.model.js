@@ -117,8 +117,8 @@ const assignmentSchema = new Schema(
       type: Boolean,
       default: true
     },
-    // "Hide error suggestions from students" (essays and speaking). On: students and guests never receive the correction list or any
-    // suggestion, on every student surface (studentCorrectionView.service.js withholdSuggestions). Scores, rubric and all other feedback are
+    // "Hide error suggestions from students" (essays and speaking). On: students and guests still receive every marked error, but never its
+    // suggested correction, on every student surface (suggestionWithholding.service.js withholdSuggestions). Scores, rubric and all other feedback are
     // unchanged; the teacher still sees everything. Stored only when on: absent = off (every assignment made before it, and every one
     // with it off, keeps byte-identical payloads). No default, no index.
     hideSuggestionsFromStudents: { type: Boolean },

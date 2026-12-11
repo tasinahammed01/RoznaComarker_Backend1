@@ -86,9 +86,9 @@ async function readResult(context) {
   const state = stateOf({ recording, submission, feedback, audience });
   const marksVisible = audience === 'teacher' || context.assignment?.showMarksToStudent !== false;
   const ready_ = state === 'ready' && feedback;
-  // "Hide error suggestions from students": the student and the guest get no correction or suggestion (the teacher gets them all).
+  // "Hide error suggestions from students": the student and the guest get every correction without its suggestion (the teacher gets them all).
   const hideSuggestions = audience !== 'teacher' && suggestionsHidden(context.assignment);
-  const corrections = ready_ && !hideSuggestions ? buildStudentCorrectionView(submission, { overlay: null }).corrections.map(c => pick(c, CORRECTION_FIELDS)) : [];
+  const corrections = ready_ ? buildStudentCorrectionView(submission, { overlay: null }).corrections.map(c => pick(c, CORRECTION_FIELDS)) : [];
   // Speech-to-text out of service (our account or configuration, never the recording): one fixed message and reason, no code, no provider.
   const sttUnavailable = state === 'transcription_failed' && OPERATIONAL_CODES.includes(recording?.lastErrorCode);
   const out = {

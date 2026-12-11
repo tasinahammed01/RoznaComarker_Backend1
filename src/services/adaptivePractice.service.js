@@ -162,7 +162,7 @@ async function loadOwnedSource(submissionId, studentId) {
   const assignment = await Assignment.findById(submission.assignment).select('title instructions showMarksToStudent hideSuggestionsFromStudents').lean();
   const visibleFeedback = correctionView.studentPayload(feedback, await correctionView.loadStudentCorrectionView(submission));
   // "Hide error suggestions from students": no correction example reaches the prompt, so no practice item quotes a suggestion.
-  const shownFeedback = suggestionsHidden(assignment) ? require('./suggestionWithholding.service').withholdSuggestions(visibleFeedback) : visibleFeedback;
+  const shownFeedback = suggestionsHidden(assignment) ? require('./suggestionWithholding.service').withholdCorrections(visibleFeedback) : visibleFeedback;
   const weakSkills = assessedSkills
     .filter((skill) => skill.percentage < ADAPTIVE_PRACTICE_THRESHOLD)
     .map((skill) => ({ ...skill, weakness: weaknessContext(shownFeedback, skill) }));

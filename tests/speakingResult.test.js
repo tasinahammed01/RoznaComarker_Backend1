@@ -87,15 +87,19 @@ describe('a ready result', () => {
     expect(data.corrections).toHaveLength(2);
   });
 
-  test('error suggestions hidden by the teacher (hideSuggestionsFromStudents): the student gets no correction or suggestion; the score and the rest unchanged; the teacher still gets them', async () => {
+  test('error suggestions hidden by the teacher (hideSuggestionsFromStudents): the student gets every correction without its suggestion; the score and the rest unchanged; the teacher still gets them', async () => {
     const { submission } = await assessedSubmission();
     const off = (await result(submission._id, f.student.token)).body.data;
     expect(off.corrections).toHaveLength(2);
     await Assignment.updateOne({ _id: f.assignment._id }, { $set: { hideSuggestionsFromStudents: true } });
     const on = (await result(submission._id, f.student.token)).body.data;
-    expect(on.corrections).toEqual([]);
+    // The same marked errors (position, code, original text, "What to improve"), without the suggested correction.
+    expect(on.corrections).toEqual(off.corrections.map(({ suggestedText: _s, ...kept }) => kept));
+    expect(on.corrections.map(c => c.message)).toEqual(['Use has with it.', 'We say on foot.']);
     expect(on.suggestionsHidden).toBe(true);
-    expect(JSON.stringify(on)).not.toMatch(/Use has with it|We say on foot|on foot|suggestedText/);
+    // "It has" is only a suggestion. ("on foot" stays: the free-text message "We say on foot." names it; messages are not changed.)
+    expect(JSON.stringify(off)).toMatch(/It has/);
+    expect(JSON.stringify(on)).not.toMatch(/It has|suggestedText/);
     const { corrections: _a, ...offRest } = off;
     const { corrections: _b, suggestionsHidden: _c, ...onRest } = on;
     expect(onRest).toEqual(offRest);   // the score, the criteria, the comments, the fluency: identical
