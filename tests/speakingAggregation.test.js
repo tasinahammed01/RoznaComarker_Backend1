@@ -80,7 +80,7 @@ describe('progress and summaries exclude speaking explicitly', () => {
 describe('essay staleness and recovery ignore speaking', () => {
   test('the stale-evaluation pass counts nothing for a speaking result (even if called directly)', async () => {
     expect(await stale.summarize(f.assignment)).toEqual({ assignmentId: String(f.assignment._id), eligibleCount: 0, skippedOverrideCount: 0, skippedProcessingCount: 0,
-      skippedNotReadyCount: 0 });
+      skippedNotReadyCount: 0, rescoreCount: 0, fullCount: 0, fullReasons: { settings: 0, context: 0 }, creditsNeeded: 0 });
   });
 
   test('a teacher\'s AI-settings change (essay policy) leaves the speaking result completed', async () => {
