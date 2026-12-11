@@ -3,10 +3,12 @@ const express = require('express');
 const { verifyFirebaseToken } = require('../middlewares/firebaseAuth.middleware');
 const { verifyJwtToken } = require('../middlewares/jwtAuth.middleware');
 const { signJwt } = require('../utils/jwt');
+const User = require('../models/user.model');
 const { issueToken: issueSseToken } = require('../services/sseToken.service');
 
 const {
   createAuthIpRateLimiter,
+  createEmailRateLimiter,
   createUserRateLimiter
 } = require('../middlewares/rateLimit.middleware');
 
@@ -62,6 +64,30 @@ router.post('/request-password-reset', (_req, res) => res.status(410).json({
  *                   success: false
  *                   message: Authorization token missing
  */
+// Sign-up with an email Firebase already has (auth/email-already-in-use): whether that email is a removed account (deleted by its owner or
+// removed by an admin), so the page can say "This email belongs to a deleted account". Firebase already tells anyone that the email is in
+// use; this adds only the removed state. Active, suspended and unknown emails all answer false. Reads only; rate limited per address
+// and per email.
+const SIGNUP_EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+router.post(
+  '/signup-email-status',
+  createAuthIpRateLimiter({ windowMs: 15 * 60 * 1000, limit: 30, event: 'API_RATE_LIMITED', scope: 'signup_email_status', reason: 'too_many_ip_checks' }),
+  createEmailRateLimiter({ windowMs: 15 * 60 * 1000, limit: 10, event: 'API_RATE_LIMITED', reason: 'signup_email_status' }),
+  async (req, res) => {
+    const raw = req.body?.email;
+    const email = typeof raw === 'string' ? raw.normalize('NFKC').trim().toLowerCase() : '';
+    if (!email || email.length > 320 || !SIGNUP_EMAIL.test(email)) {
+      return res.status(400).json({ success: false, code: 'INVALID_EMAIL', message: 'Please enter a valid email address.' });
+    }
+    try {
+      const removed = await User.exists({ email, accountStatus: 'removed' });
+      return res.json({ success: true, data: { removedAccount: Boolean(removed) } });
+    } catch (err) {
+      return res.status(503).json({ success: false, code: 'CHECK_UNAVAILABLE', message: 'Please try again.' });
+    }
+  }
+);
+
 router.post(
   '/login',
   createAuthIpRateLimiter({
