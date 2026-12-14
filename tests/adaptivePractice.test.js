@@ -536,7 +536,7 @@ describe('adaptive practice', () => {
     expect((await service.generateSession(submission._id, studentId, { retry: true })).state).toBe('ready');
   });
 
-  it('keeps today\'s code and message for every other generation failure', async () => {
+  it('keeps the code and the retry message for every other generation failure', async () => {
     const logger = require('../src/utils/logger');
     const errorLog = jest.spyOn(logger, 'error').mockImplementation(() => {});
     const { studentId, submission } = await seed({ CONTENT: { score: 10, maxScore: 20 } });
@@ -544,13 +544,13 @@ describe('adaptive practice', () => {
       code: 'AI_ATTEMPT_TIMEOUT', httpStatus: null }] });
     jest.spyOn(generationAI, 'generate').mockRejectedValue(timeout);
     await expect(service.generateSession(submission._id, studentId)).rejects.toMatchObject({ status: 502, code: 'AI_GENERATION_FAILED',
-      message: 'Adaptive practice could not be generated. Please try again.' });
+      message: "We couldn't create your practice just now. Please wait a minute and try again." });
     expect((await AdaptivePracticeSession.findOne().lean()).generation).toMatchObject({ errorCode: 'AI_CHAIN_EXHAUSTED',
-      errorMessage: 'Adaptive practice could not be generated. Please try again.' });
+      errorMessage: "We couldn't create your practice just now. Please wait a minute and try again." });
     expect(errorLog).not.toHaveBeenCalled();
   });
 
-  it('the generate route shows the refused-request message; other 5xx errors keep the generic one', async () => {
+  it('the generate route shows its own sentence for a refused and for a failed generation, never an error\'s text', async () => {
     const controller = require('../src/controllers/adaptivePractice.controller');
     const res = () => { const r = {}; r.status = jest.fn(() => r); r.json = jest.fn(() => r); return r; };
     const req = { params: { submissionId: 'id' }, user: { _id: 'student' }, body: { retry: true } };
@@ -561,7 +561,7 @@ describe('adaptive practice', () => {
     expect(refusedRes.json).toHaveBeenCalledWith({ success: false, code: 'AI_REQUEST_REJECTED', message: service.REQUEST_REJECTED_MESSAGE });
     spy.mockRejectedValueOnce(new service.AdaptivePracticeError(502, 'AI_GENERATION_FAILED', 'internal detail'));
     const otherRes = res(); await controller.generateSession(req, otherRes);
-    expect(otherRes.json).toHaveBeenCalledWith({ success: false, code: 'AI_GENERATION_FAILED', message: 'Adaptive practice is temporarily unavailable.' });
+    expect(otherRes.json).toHaveBeenCalledWith({ success: false, code: 'AI_GENERATION_FAILED', message: "We couldn't create your practice just now. Please wait a minute and try again." });
     spy.mockRejectedValueOnce(Object.assign(new Error('raw provider text'), { status: 500, code: 'AI_REQUEST_REJECTED' }));
     const forgedRes = res(); await controller.generateSession(req, forgedRes);
     expect(forgedRes.json).toHaveBeenCalledWith({ success: false, code: 'AI_REQUEST_REJECTED', message: 'Adaptive practice is temporarily unavailable.' });
