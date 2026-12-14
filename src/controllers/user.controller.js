@@ -37,7 +37,8 @@ function toUserLookupDto(user) {
 async function mayLookupUser(requester, target) {
   if (!requester || !target) return false;
   if (requester.role === 'admin' || String(requester._id) === String(target._id)) return true;
-  if (requester.role !== 'teacher' || target.role !== 'student') return false;
+  // A class member may have changed their own role to teacher meanwhile: the active membership decides, never for an admin account.
+  if (requester.role !== 'teacher' || target.role === 'admin') return false;
 
   const classIds = await Class.find({ teacher: requester._id, isActive: true }).distinct('_id');
   if (!classIds.length) return false;

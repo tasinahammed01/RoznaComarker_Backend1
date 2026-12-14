@@ -55,7 +55,7 @@ async function ownedContext(teacherId, assignmentId) {
 
 /** As the essay flow: a class member gets a registered submission; any other address (with or without an account elsewhere) a guest one. */
 async function matchStudent(ctx, email) {
-  const user = await User.findOne({ email, role: 'student' }).select('_id').lean();
+  const user = await User.findOne({ email }).select('_id').lean();   // any role: a member may have changed their own role to teacher
   if (user && await Membership.exists({ student: user._id, class: ctx.classDoc._id, status: 'active' })) return { kind: 'member', userId: user._id };
   return { kind: 'guest' };
 }
