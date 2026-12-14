@@ -11,13 +11,15 @@
  * One call per generation (no retry), plus one repair call only when the activity count is wrong. No database is opened and nothing is
  * stored. Before each call the script checks that the call cannot take the total past $0.50 (a call is assumed to cost at most twice the
  * dearest call so far, and at least $0.05); a refused or failed call is counted at that estimate, because it may still be billed; and it
- * stops when a call reports no cost, because the cap cannot be kept without it. It prints only outcome codes and counts: never essay
+ * stops when a call reports no cost, because the cap cannot be kept without it. It reports the rate of each validation code. It prints only outcome codes and counts: never essay
  * text, generated text, provider messages or keys.
  * OPENROUTER_API_KEY and ASSESSMENT_AI_MODEL (Gemini by default) come from the environment, or backend/.env (never printed).
  */
 const path = require('path');
 
 const CAP_USD = 0.5, MIN_RESERVE_USD = 0.05;
+const MAX_OUTPUT_TOKENS = 16000;   // the first call is sent before any price is known: an output limit above this could pass the cap alone
+const WATCHED_CODES = ['INVALID_FILL_BLANK', 'INVALID_QUESTION_COUNT'];   // seen in production: listed even at 0
 const SKILL_COUNTS = [1, 3, 5];
 const ASSIGNMENT = { title: 'Opinion essay', instructions: 'Write about 150 words giving your opinion and one reason with an example.' };
 // Made-up essays with deliberate errors (grammar, word choice, punctuation, linking). Never real student writing.
@@ -88,7 +90,7 @@ async function generateOne({ essay, skillCount, env, state }) {
       const repairMessages = [{ role: 'system', content: 'Repair the structurally invalid Adaptive Practice response. Return the complete canonical JSON array with exactly one activity for every authoritative targetId. Do not add targets.' },
         { role: 'user', content: `Authoritative targets: ${JSON.stringify(targets)}\nValidation errors: ${JSON.stringify(error.diagnostics)}\nRetain only safe matching activities from: ${JSON.stringify(error.activities || [])}` }];
       return generationAI.repair(repairMessages, { provider: meta.provider, model: meta.model, env, fetchImpl: state.fetch, validate: check, responseSchema })
-        .then(result => result.value || check(result.content));
+        .then(result => result.value || check(result.content)).catch(() => { throw error; });   // as production: a failed repair keeps the count error
     }
   };
   const before = { calls: state.calls, spent: state.spent };
@@ -131,6 +133,9 @@ async function main(argv, io = {}) {
   const generationAI = require('../src/services/adaptivePracticeGenerationAI.service');
   const current = generationAI.config(env);
   if (!current.configured) { stderr.write('The assessment model is not configured (OPENROUTER_API_KEY, ASSESSMENT_AI_MODEL). Nothing was sent.\n'); return 2; }
+  if (current.maxOutputTokens > MAX_OUTPUT_TOKENS) {
+    stderr.write(`ADAPTIVE_PRACTICE_AI_MAX_OUTPUT_TOKENS is above ${MAX_OUTPUT_TOKENS}: one call could pass the $0.50 cap. Nothing was sent.\n`); return 2;
+  }
   const wire = require('../src/services/adaptivePracticeWireSchema.service');
   const projected = wire.forModel(current.model, { type: 'string', maxLength: 1 }).maxLength === undefined;
   stdout.write(`Model: ${current.model} | schema sent: ${projected ? 'generation-only (no length or item-count limits)' : 'full'}\n\n`);
@@ -164,6 +169,11 @@ async function main(argv, io = {}) {
   stdout.write(`Generations passed: ${ran.filter(r => r.code === 'PASSED').length} of ${runs.length}\n`);
   stdout.write(`Refused by the provider (AI_PROVIDER_INVALID_REQUEST): ${ran.filter(r => r.failure === 'AI_PROVIDER_INVALID_REQUEST').length}\n`);
   stdout.write(`Invalid outputs refused by the server: ${invalid.length}${tally.size ? ` (${[...tally].map(([code, count]) => `${code} ${count}`).join(', ')})` : ''}\n`);
+  stdout.write(`Validation codes (generations that ended with each code, of ${ran.length} that ran):\n`);
+  for (const code of [...new Set([...WATCHED_CODES, ...tally.keys()])]) {
+    const count = tally.get(code) || 0;
+    stdout.write(`  ${code}: ${count} of ${ran.length} (${Math.round(count / ran.length * 100)}%)\n`);
+  }
   stdout.write(`Other failures: ${ran.filter(r => r.failure && !['AI_PROVIDER_INVALID_REQUEST', 'AI_OUTPUT_VALIDATION_FAILED', 'STOPPED'].includes(r.failure)).length}\n`);
   stdout.write(`Count repairs: ${ran.filter(r => r.repaired).length}\n`);
   stdout.write(`Calls: ${state.calls} | cost ${usd(state.spent)} of the $0.50 cap${state.estimated ? ' (includes estimated refused or failed calls)' : ''} | stopped at the cap: ${state.capped ? 'yes' : 'no'}`

@@ -104,6 +104,49 @@ test('an invalid output is refused by the server and counted with its code (the 
   expect(out).toContain('Invalid outputs refused by the server: 9 (INVALID_QUESTION_FIELD_LENGTH 9)');
 });
 
+test('the rate of each validation code across the 9 generations, with the two seen on the server always listed', async () => {
+  // essay #1: fill-blank without an answer, one question too few, good; essay #2: fill-blank; the rest good
+  let call = 0;
+  const fetchImpl = jest.fn(async (url, request) => {
+    const parsed = JSON.parse(answer(targetsOf(JSON.parse(request.body)))); call += 1;
+    const questions = parsed.activities[0].questions;
+    if (call === 1 || call === 4) questions.find(q => q.questionType === 'fill_blank').acceptedAnswers = [];
+    if (call === 2) questions.pop();
+    return reply(JSON.stringify(parsed));
+  });
+  expect(await check.main(['--yes-paid'], io(fetchImpl))).toBe(0);
+  expect(fetchImpl).toHaveBeenCalledTimes(9);
+  expect(out).toContain('Generations passed: 6 of 9');
+  expect(out).toContain('Validation codes (generations that ended with each code, of 9 that ran):\n'
+    + '  INVALID_FILL_BLANK: 2 of 9 (22%)\n  INVALID_QUESTION_COUNT: 1 of 9 (11%)\n');
+});
+
+test('no validation failure: the two codes are reported at 0%', async () => {
+  await check.main(['--yes-paid'], io(provider()));
+  expect(out).toContain('  INVALID_FILL_BLANK: 0 of 9 (0%)\n  INVALID_QUESTION_COUNT: 0 of 9 (0%)\n');
+});
+
+test('the rates use the generations that ran, not the ones the cap held back', async () => {
+  await check.main(['--yes-paid'], io(provider({ tooLong: true, cost: 0.1 })));
+  expect(out).toContain('of 4 that ran):');
+  expect(out).toContain('  INVALID_QUESTION_FIELD_LENGTH: 4 of 4 (100%)\n');
+});
+
+test('a failed count repair is counted as INVALID_ACTIVITY_COUNT, the code production stores', async () => {
+  await check.main(['--yes-paid'], io(provider({ drop: 1 })));
+  expect(out).toContain('  INVALID_ACTIVITY_COUNT: 9 of 9 (100%)\n');
+  expect(out).not.toContain('AI_CHAIN_EXHAUSTED');
+});
+
+test('refuses an output limit so large that one call could pass the cap', async () => {
+  const fetchImpl = provider();
+  expect(await check.main(['--yes-paid'], io(fetchImpl, { ADAPTIVE_PRACTICE_AI_MAX_OUTPUT_TOKENS: '16001' }))).toBe(2);
+  expect(fetchImpl).not.toHaveBeenCalled();
+  expect(err).toContain('ADAPTIVE_PRACTICE_AI_MAX_OUTPUT_TOKENS');
+  expect(err).toContain('Nothing was sent');
+  expect(await check.main(['--yes-paid'], io(fetchImpl, { ADAPTIVE_PRACTICE_AI_MAX_OUTPUT_TOKENS: '16000' }))).toBe(0);
+});
+
 test('a wrong activity count is repaired once, as in production, with the generation-only schema', async () => {
   let first = true;
   const fetchImpl = jest.fn(async (url, request) => {
