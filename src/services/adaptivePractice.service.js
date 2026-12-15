@@ -515,7 +515,8 @@ async function generateSession(submissionId, studentId, options = {}) {
   }
   if (!session) return sessionResponse('generating', sanitizeAdaptiveSession(await AdaptivePracticeSession.findOne(key).lean(), source.marksVisible), source.assessedSkills, source);
 
-  // Try Again may take over a generation older than the limit while the first one still runs: only the latest may write its result.
+  // Try Again may take over a generation older than the limit while the first one still runs: a late failure must not replace what
+  // the newer one wrote. (A late success is kept: it writes good practice, and a save after a newer one is refused by the version check.)
   const superseded = async () => !(await AdaptivePracticeSession.exists({ _id: session._id, status: 'generating',
     'generation.startedAt': initial.generation.startedAt }));
   let providerAttemptCount = 0;
@@ -563,7 +564,6 @@ async function generateSession(submissionId, studentId, options = {}) {
       responseSchema, validate: validateWithRepair
     });
     const activities = result.value || validateAiResponse(result.content, source.weakSkills, evidenceCandidates);
-    if (await superseded()) return getCurrentSession(submissionId, studentId);
     timings.responseParsingMs = Date.now() - validationStarted;
     providerAttemptCount = result.metadata?.attemptCount || 1;
     retryCount = Math.max(0, providerAttemptCount - (result.metadata?.fallbackIndex || 0) - 1);

@@ -178,6 +178,12 @@ describe('a generation left unfinished by a server stop', () => {
     expect(after).toHaveLength(1);
     expect(String(after[0]._id)).toBe(JSON.parse(stored)[0]._id);
   });
+  it('practice created long ago is still practice, for the student and the teacher', async () => {
+    const d = await seed(); provider(GOOD); await d.press();
+    await Session.collection.updateOne({ submissionId: d.submission._id }, { $set: { updatedAt: new Date(Date.now() - 24 * 60 * 60 * 1000) } });
+    expect((await d.reload()).body.data.state).toBe('ready');
+    expect((await d.panel()).body.data).toMatchObject({ state: 'in-progress', notice: null });
+  });
   it('younger than 2 minutes: still generating, and a press does not start a second one', async () => {
     const d = await seed(); provider(503); await d.press(); await leaveGenerating(d, 2 * 60 * 1000 - 10000); const fetchMock = provider(GOOD);
     expect((await d.reload()).body.data.state).toBe('generating');
