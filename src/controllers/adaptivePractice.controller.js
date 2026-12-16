@@ -13,10 +13,13 @@ const sendToStudent = (res, status, data) => send(res, status, withoutInternal(d
 
 function handleError(res, error) {
   const status = Number(error?.status) || 500;
+  // A 5xx message is generic, except the service's own fixed sentences for a generation that failed.
+  const fixed = error instanceof service.AdaptivePracticeError && ({ AI_REQUEST_REJECTED: service.REQUEST_REJECTED_MESSAGE,
+    AI_GENERATION_FAILED: service.GENERATION_FAILED_MESSAGE })[error.code];
   return res.status(status).json({
     success: false,
     code: error?.code || 'ADAPTIVE_PRACTICE_ERROR',
-    message: status >= 500 ? 'Adaptive practice is temporarily unavailable.' : error.message
+    message: fixed || (status >= 500 ? 'Adaptive practice is temporarily unavailable.' : error.message)
   });
 }
 

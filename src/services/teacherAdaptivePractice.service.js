@@ -7,6 +7,7 @@ const Class = require('../models/class.model');
 const AdaptivePracticeSession = require('../models/AdaptivePracticeSession');
 const AdaptivePracticeAttempt = require('../models/AdaptivePracticeAttempt');
 const adaptivePractice = require('./adaptivePractice.service');
+const accessContext = require('./submissionAccessContext.service');
 const { ADAPTIVE_PRACTICE_PASS_THRESHOLD } = require('../constants/adaptivePractice.constants');
 const { normalizePractice, questionAttemptKey } = require('../utils/adaptivePracticeQuestions');
 
@@ -20,7 +21,7 @@ function validId(value, code = 'INVALID_ID') {
 
 async function loadAuthorizedSubmission(submissionId, teacherId) {
   validId(submissionId, 'INVALID_SUBMISSION_ID');
-  const submission = await Submission.findById(submissionId).select('_id student assignment class').lean();
+  const submission = await Submission.findById(submissionId).select('_id student submissionMode assignment class').lean();
   if (!submission) throw new TeacherAdaptivePracticeError(404, 'SUBMISSION_NOT_FOUND', 'Submission not found.');
   const assignment = await Assignment.findById(submission.assignment).select('_id teacher class').lean();
   if (!assignment) throw new TeacherAdaptivePracticeError(404, 'ASSIGNMENT_NOT_FOUND', 'Assignment not found.');
@@ -33,21 +34,33 @@ async function loadAuthorizedSubmission(submissionId, teacherId) {
   return { submission, assignment };
 }
 
-function emptyProgress(submissionId) {
-  return { state: 'not-started', sourceStatus: 'current', submissionId: String(submissionId), sessionId: null,
+function emptyProgress(submissionId, notice) {
+  return { state: 'not-started', sourceStatus: 'current', notice, submissionId: String(submissionId), sessionId: null,
     summary: { totalActivities: 0, improvedActivities: 0, progressPercentage: 0, totalAttempts: 0, lastPracticedAt: null }, skills: [] };
 }
 
 async function selectSession(submission, sessions) {
-  if (!sessions.length) return { session: null, sourceStatus: 'current' };
+  let reassessed = false;
+  let assessmentStale = false;
   try {
-    const current = await adaptivePractice.loadOwnedSource(submission._id, submission.student);
+    // The owner's own source: the caller has already authorized this teacher, and a guest submission has no student account.
+    const owner = submission.submissionMode === 'guest' ? accessContext.guestContext(submission) : submission.student;
+    const current = await adaptivePractice.loadOwnedSource(submission._id, owner);
     const matching = sessions.find((session) => session.sourceFingerprint === current.sourceFingerprint);
-    if (matching) return { session: matching, sourceStatus: 'current' };
-  } catch {
+    if (matching) return { session: matching, sourceStatus: 'current', reassessed, assessmentStale };
+    reassessed = true;
+  } catch (error) {
+    assessmentStale = error?.code === 'STALE_EVALUATION';
     // Current assessment source may be incomplete; historical monitoring remains read-only and available.
   }
-  return { session: sessions[0], sourceStatus: 'outdated' };
+  return { session: sessions[0] || null, sourceStatus: sessions.length ? 'outdated' : 'current', reassessed, assessmentStale };
+}
+
+/** The one thing the teacher should know about this practice, or null. A name only: no error code reaches the page. */
+function practiceNotice(state, { sourceStatus, reassessed, assessmentStale }) {
+  if (assessmentStale) return 'assessment-stale';
+  if (state === 'failed') return reassessed ? 'failed-reassessed' : 'failed';
+  return sourceStatus === 'outdated' && state !== 'generating' ? 'earlier-version' : null;
 }
 
 async function getProgress(submissionId, teacherId) {
@@ -57,7 +70,7 @@ async function getProgress(submissionId, teacherId) {
     .select('_id submissionId studentId assignmentId status sourceFingerprint sourceSnapshot targetSkills activities.activityId activities.skillId activities.category activities.questions.questionId createdAt updatedAt')
     .lean();
   const selected = await selectSession(submission, sessions);
-  if (!selected.session) return emptyProgress(submission._id);
+  if (!selected.session) return emptyProgress(submission._id, practiceNotice('not-started', selected));
   const session = selected.session;
   const attempts = await AdaptivePracticeAttempt.find({ sessionId: session._id, studentId: session.studentId })
     .sort({ createdAt: 1, attemptNumber: 1 })
@@ -88,8 +101,9 @@ async function getProgress(submissionId, teacherId) {
   const improvedActivities = skills.filter((skill) => skill.improved).length;
   const totalActivities = skills.length;
   const lastAttempt = attempts.at(-1);
-  let state = session.status === 'generating' ? 'generating' : session.status === 'failed' ? 'failed' : totalActivities > 0 && improvedActivities === totalActivities ? 'completed' : 'in-progress';
-  return { state, sourceStatus: selected.sourceStatus, submissionId: String(submission._id), sessionId: String(session._id),
+  const abandoned = adaptivePractice.generationAbandoned(session);
+  let state = session.status === 'failed' || abandoned ? 'failed' : session.status === 'generating' ? 'generating' : totalActivities > 0 && improvedActivities === totalActivities ? 'completed' : 'in-progress';
+  return { state, sourceStatus: selected.sourceStatus, notice: practiceNotice(state, selected), submissionId: String(submission._id), sessionId: String(session._id),
     summary: { totalActivities, improvedActivities, progressPercentage: totalActivities ? Math.round(improvedActivities / totalActivities * 100) : 0,
       totalAttempts: attempts.length, lastPracticedAt: lastAttempt ? (lastAttempt.createdAt || lastAttempt.updatedAt) : null }, skills };
 }

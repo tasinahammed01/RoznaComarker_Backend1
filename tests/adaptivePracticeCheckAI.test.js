@@ -2,14 +2,14 @@
 
 const service = require('../src/services/adaptivePracticeCheckAI.service');
 
+// The check uses the assessment configuration: one model (ASSESSMENT_AI_MODEL, Gemini by default), no fallbacks.
 const env = {
-  ASSESSMENT_AI_PRIMARY_PROVIDER: 'openrouter', ASSESSMENT_AI_PRIMARY_MODEL: 'openai/gpt-4.1',
-  ASSESSMENT_AI_FALLBACK_1_PROVIDER: 'openrouter', ASSESSMENT_AI_FALLBACK_1_MODEL: 'openai/gpt-4.1-mini',
   ASSESSMENT_AI_ATTEMPT_TIMEOUT_MS: '60000', ASSESSMENT_AI_TOTAL_BUDGET_MS: '120000',
-  ASSESSMENT_AI_PRIMARY_RETRIES: '1', ASSESSMENT_AI_FALLBACK_RETRIES: '0', ASSESSMENT_AI_RETRY_DELAY_MS: '0',
+  ASSESSMENT_AI_PRIMARY_RETRIES: '1', ASSESSMENT_AI_RETRY_DELAY_MS: '0',
   ADAPTIVE_PRACTICE_AI_MAX_OUTPUT_TOKENS: '3000',
   OPENROUTER_API_KEY: 'router-test-key', OPENROUTER_BASE_URL: 'https://router.test/v1'
 };
+const GEMINI = 'google/gemini-3.8-flash';
 
 function response(payload, status = 200, retryAfter = null) {
   return {
@@ -21,7 +21,7 @@ function response(payload, status = 200, retryAfter = null) {
 }
 
 describe('adaptive practice assessment-chain checker', () => {
-  it('uses GPT-4.1 and JSON mode', async () => {
+  it('uses the assessment model (Gemini by default) and JSON mode', async () => {
     const fetchImpl = jest.fn(async () => response({
       choices: [{ finish_reason: 'stop', message: { content: '{"score":1}' } }],
       usage: { prompt_tokens: 10, completion_tokens: 3 }
@@ -31,7 +31,7 @@ describe('adaptive practice assessment-chain checker', () => {
     const [url, options] = fetchImpl.mock.calls[0];
     expect(url).toBe('https://router.test/v1/chat/completions');
     expect(options.headers).toMatchObject({ Authorization: 'Bearer router-test-key' });
-    expect(JSON.parse(options.body)).toMatchObject({ model: 'openai/gpt-4.1', max_tokens: 3000,
+    expect(JSON.parse(options.body)).toMatchObject({ model: GEMINI, max_tokens: 3000,
       response_format: { type: 'json_object' } });
   });
 
@@ -53,14 +53,17 @@ describe('adaptive practice assessment-chain checker', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 
-  it('rejects missing, placeholder, wrong-provider, and unsupported-model configuration', async () => {
+  it('rejects a missing key and unsupported assessment models before any request', async () => {
     for (const overrides of [
       { OPENROUTER_API_KEY: '' },
-      { ASSESSMENT_AI_PRIMARY_PROVIDER: 'unsupported' },
-      { ASSESSMENT_AI_FALLBACK_1_PROVIDER: 'google' }
+      { ASSESSMENT_AI_MODEL: 'openai/gpt-4.1' },
+      { ASSESSMENT_AI_MODEL: 'google/unsupported-model' }
     ]) {
       await expect(service.generateCheckCompletion([], { env: { ...env, ...overrides }, fetchImpl: jest.fn() }))
         .rejects.toMatchObject({ code: 'ADAPTIVE_CHECK_AI_NOT_CONFIGURED', status: 503 });
     }
+    const fetchImpl = jest.fn();
+    await expect(service.generateCheckCompletion([], { env: { ...env, ASSESSMENT_AI_MODEL: 'openai/gpt-4.1' }, fetchImpl })).rejects.toThrow();
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 });

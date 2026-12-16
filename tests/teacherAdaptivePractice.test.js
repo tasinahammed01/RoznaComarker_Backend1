@@ -30,7 +30,7 @@ async function createAttempt(session, data, activityId, number, status, score, d
 
 describe('teacher adaptive practice monitoring', () => {
   beforeAll(async () => { await connectInMemoryMongo(); process.env.JWT_SECRET = 'teacher-adaptive-test-secret'; app = express(); app.use(express.json()); app.use('/api/adaptive-practice', routes); });
-  afterAll(disconnectInMemoryMongo); beforeEach(async () => { await clearDatabase(); jest.restoreAllMocks(); await Plan.create({ name: 'Free', price: 0, durationDays: 30, billingType: 'monthly', limits: { classes: 10, assignments: 10, students: 10, submissions: 10, storageMB: 10 } }); });
+  afterAll(disconnectInMemoryMongo); beforeEach(async () => { await clearDatabase(); jest.restoreAllMocks(); await Plan.create({ name: 'Free', slug: 'free', price: 0, durationDays: 30, billingType: 'monthly', limits: { classes: 10, assignments: 10, students: 10, submissions: 10, storageMB: 10 } }); });
 
   it('authorizes only the assignment/class teacher', async () => { const d = await seed(); expect((await service.getProgress(d.submission._id, d.teacher._id)).state).toBe('not-started'); await expect(service.getProgress(d.submission._id, d.otherTeacher._id)).rejects.toMatchObject({ status: 403 }); });
   it('returns 200 not-started when no session exists', async () => { const d = await seed(); const r = await request(app).get(`/api/adaptive-practice/teacher/submissions/${d.submission._id}/progress`).set('Authorization', `Bearer ${signJwt(d.teacher)}`); expect(r.status).toBe(200); expect(r.body.data).toMatchObject({ state: 'not-started', skills: [], summary: { totalActivities: 0, totalAttempts: 0 } }); });
