@@ -1,53 +1,45 @@
 'use strict';
 // The account owner changes their own role between student and teacher (client request).
-// Allowed only for an account with nothing tied to its role: no classes owned (any status), no classes joined (also left ones),
-// no submissions, no institution role and no renewing paid subscription. Otherwise refused with counts: an administrator can still
-// change the account (accountRoleChange.service.js / accountStatus.service.js, unchanged).
+// Classes, memberships and submissions do not stop it, and nothing is deleted: what belongs to the other role is not shown until the
+// person changes back. Refused only from teacher to student, while a paid subscription still renews (its pages are teacher pages, so it
+// could not be cancelled) or while the person has an institution role; the message says how to fix it. Student to teacher is always allowed.
+// The classes of a teacher who became a student are paused (teacherAcceptsWork in accountStatus.service.js: no new work or members; their
+// marking is blocked, not free: canonicalEvaluation.service.js, speakingAssessment.service.js). The admin role change is unchanged.
 // Same mechanism as the admin change: one atomic update of the same user record (login, email, firebaseUid and _id unchanged), with
 // roleChangedAt so the JWT middleware refuses every session issued before the change (the person signs in again with the new role).
 // A new teacher gets the same setup as at sign-up (teacherSetup: free plan, wallet, onboarding bonus once per account).
 const User = require('../models/user.model');
-const Class = require('../models/class.model');
-const Membership = require('../models/membership.model');
-const Submission = require('../models/Submission');
-const FlashcardSubmission = require('../models/FlashcardSubmission');
-const WorksheetSubmission = require('../models/WorksheetSubmission');
 const InstitutionMember = require('../models/InstitutionMember');
 const { teacherSetup } = require('./accountRoleChange.service');
 const { closeStreams, writeAudit, statusFilter } = require('./accountStatus.service');
-const { renewingSubscription } = require('./selfDeletion.service');
+const { renewingSubscription, activeClassesOf } = require('./selfDeletion.service');
 const logger = require('../utils/logger');
 
 const ACTION = 'USER_ROLE_CHANGED_SELF';
 const OTHER = { student: 'teacher', teacher: 'student' };
-const BLOCKED_MESSAGE = 'Your account already has classes, submissions, an institution role or a paid subscription, so you cannot change your role yourself. Please contact an administrator.';
+const FIX_SUBSCRIPTION = 'Your paid subscription still renews. Turn off renewal first on the Account & Plan page.';
+const FIX_INSTITUTION = 'You have a role in an institution. Ask your institution administrator to remove you first.';
 
 class SelfRoleChangeError extends Error {
   constructor(status, code, message, blockers) { super(message); this.status = status; this.code = code; this.blockers = blockers; }
 }
 
-/** Everything that ties the account to its current role (counts only). */
+/** What stops this change (only a teacher becoming a student can be stopped). */
 async function blockersOf(user) {
-  const id = user._id;
-  const [ownedClasses, joinedClasses, essays, flashcards, worksheets, institutionRoles] = await Promise.all([
-    Class.countDocuments({ teacher: id }),                                    // archived and deactivated classes count too
-    Membership.countDocuments({ student: id }),                               // left classes count too
-    Submission.countDocuments({ student: id }),
-    FlashcardSubmission.countDocuments({ userId: id, assignmentId: { $ne: null } }),  // self-practice is not class work
-    WorksheetSubmission.countDocuments({ studentId: id }),
-    InstitutionMember.countDocuments({ userId: id, status: { $in: ['ACTIVE', 'INVITED'] } })
-  ]);
-  return { ownedClasses, joinedClasses, submissions: essays + flashcards + worksheets, institutionRoles, paidSubscription: renewingSubscription(user) };
+  if (user.role !== 'teacher') return { institutionRoles: 0, paidSubscription: false };
+  return { institutionRoles: await InstitutionMember.countDocuments({ userId: user._id, status: { $in: ['ACTIVE', 'INVITED'] } }),
+    paidSubscription: renewingSubscription(user) };
 }
 
-const isBlocked = b => Boolean(b.ownedClasses || b.joinedClasses || b.submissions || b.institutionRoles || b.paidSubscription);
+const isBlocked = b => Boolean(b.institutionRoles || b.paidSubscription);
+const blockedMessage = b => [b.paidSubscription && FIX_SUBSCRIPTION, b.institutionRoles && FIX_INSTITUTION].filter(Boolean).join(' ');
 
-/** Whether the signed-in account may change its own role now, to which role, and what stops it. */
+/** Whether the signed-in account may change its own role now, to which role, and what stops it. activeClasses: classes that pause when a teacher becomes a student. */
 async function check(user) {
   const role = user.role || null;
   const to = OTHER[role] || null;
-  const blockers = await blockersOf(user);
-  return { allowed: Boolean(to) && !isBlocked(blockers), role, to, blockers };
+  const [blockers, activeClasses] = await Promise.all([blockersOf(user), role === 'teacher' ? activeClassesOf(user._id) : 0]);
+  return { allowed: Boolean(to) && !isBlocked(blockers), role, to, blockers, activeClasses };
 }
 
 async function complete(user, from, to, requestId) {
@@ -73,7 +65,7 @@ async function change({ userId, to, requestId }) {
   }
   if (user.role !== from) throw new SelfRoleChangeError(409, 'NO_ROLE', 'Choose your role first.');
   const blockers = await blockersOf(user);
-  if (isBlocked(blockers)) throw new SelfRoleChangeError(409, 'ROLE_CHANGE_BLOCKED', BLOCKED_MESSAGE, blockers);
+  if (isBlocked(blockers)) throw new SelfRoleChangeError(409, 'ROLE_CHANGE_BLOCKED', blockedMessage(blockers), blockers);
   const now = new Date();
   const changed = await User.findOneAndUpdate({ _id: user._id, role: from, ...statusFilter('active') }, { $set: {
     role: to, roleChangedAt: now, roleChange: { from, to, at: now, by: user._id, requestId } } }, { returnDocument: 'after' });
@@ -90,4 +82,4 @@ async function change({ userId, to, requestId }) {
   return { role: to, signInAgain: true };
 }
 
-module.exports = { check, change, blockersOf, SelfRoleChangeError, ACTION, BLOCKED_MESSAGE };
+module.exports = { check, change, blockersOf, SelfRoleChangeError, ACTION };

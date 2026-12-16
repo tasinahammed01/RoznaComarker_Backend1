@@ -6,8 +6,8 @@
 // grades, classes, assignments, the wallet and audit logs are kept. The same email cannot start a new account while the removed one exists
 // (firebaseAuth.middleware.js). A permanent anonymize step after a retention period is not built.
 //
-// Refused while: the account is an admin (admins use the Accounts page); a teacher still has active classes (archive them first); or a
-// paid subscription still renews (Stripe: active, trialing, past_due, unpaid, incomplete or paused without cancel at period end; PayPal:
+// Refused while: the account is an admin (admins use the Accounts page); the account still owns active classes, whatever its role
+// now (archive them first, as a teacher); or a paid subscription still renews (Stripe: active, trialing, past_due, unpaid, incomplete or paused without cancel at period end; PayPal:
 // ACTIVE or SUSPENDED). Switching renewal off is enough: the rest of the paid period is not used. Confirmed by typing DELETE (checked here).
 //
 // Never half deleted: the change is one conditional update of the user (from active to removed). Firebase and the audit entry follow; if
@@ -31,18 +31,20 @@ function renewingSubscription(user) {
   return stripe || PAYPAL_RENEWING.includes(user.paypalSubscriptionStatus);
 }
 
+/** Classes the account owns that are neither archived nor deactivated. */
+const activeClassesOf = userId => Class.countDocuments({ teacher: userId, status: { $ne: 'archived' }, isActive: { $ne: false } });
+
 /** Whether the account may be deleted now, and what stops it (counts only). */
 async function check(user) {
-  const activeClasses = user.role === 'teacher'
-    ? await Class.countDocuments({ teacher: user._id, status: { $ne: 'archived' }, isActive: { $ne: false } }) : 0;
+  const activeClasses = await activeClassesOf(user._id);
   const paidSubscription = renewingSubscription(user);
   return { allowed: user.role !== 'admin' && !activeClasses && !paidSubscription, role: user.role || 'student',
     blockers: { activeClasses, paidSubscription }, confirmWord: CONFIRM_WORD };
 }
 
-function blockedMessage({ activeClasses, paidSubscription }) {
+function blockedMessage({ activeClasses, paidSubscription }, role) {
   const steps = [];
-  if (activeClasses) steps.push(`archive your ${activeClasses} active class${activeClasses === 1 ? '' : 'es'}`);
+  if (activeClasses) steps.push(`${role === 'student' ? 'change your role back to teacher and ' : ''}archive your ${activeClasses} active class${activeClasses === 1 ? '' : 'es'}`);
   if (paidSubscription) steps.push('cancel your subscription');
   const text = `${steps.join(' and ')} before deleting your account.`;
   return text.charAt(0).toUpperCase() + text.slice(1);
@@ -58,7 +60,7 @@ async function removeSelf({ userId, requestId, confirm }) {
   if (user.role === 'admin') throw new SelfDeletionError(403, 'ADMIN_CANNOT_SELF_DELETE', 'Admin accounts cannot be deleted here.');
   if (accounts.accountStatusOf(user) !== 'active') throw new SelfDeletionError(409, 'ACCOUNT_NOT_ACTIVE', 'This account is not active.');
   const state = await check(user);
-  if (!state.allowed) throw new SelfDeletionError(409, 'ACCOUNT_DELETE_BLOCKED', blockedMessage(state.blockers), state.blockers);
+  if (!state.allowed) throw new SelfDeletionError(409, 'ACCOUNT_DELETE_BLOCKED', blockedMessage(state.blockers, state.role), state.blockers);
 
   const now = new Date();
   const removed = await User.findOneAndUpdate({ _id: user._id, ...accounts.statusFilter('active') }, { $set: {
@@ -74,4 +76,4 @@ async function removeSelf({ userId, requestId, confirm }) {
   return { removed: true };
 }
 
-module.exports = { check, removeSelf, renewingSubscription, SelfDeletionError, CONFIRM_WORD };
+module.exports = { check, removeSelf, renewingSubscription, activeClassesOf, SelfDeletionError, CONFIRM_WORD };

@@ -194,6 +194,14 @@ async function resolveAssessmentPolicy(submission) {
     teacherId: classDoc?.teacher || null, teacherRole: teacher?.role || null });
 }
 
+/** Blocked code of a class whose owner is now a student account (the code such a class already answers new work with). */
+const OWNER_PAUSED = 'TEACHER_ACCOUNT_INACTIVE';
+/** True when the owner of the class is a student account now: only a teacher's credits can be charged, so nothing is marked (it would be free). */
+async function ownerIsStudent(teacherId) {
+  if (!teacherId) return false;
+  return (await User.findById(teacherId).select('role').lean())?.role === 'student';
+}
+
 async function prepareRubricAssessment({ submission, assignment, sourceHash, deadlineAt = null, authoritativeCorrections = false,
   assessmentPolicy = null, referenceContext = undefined }) {
   if (!require('../utils/sourceFidelity').eligible(submission)) throw Object.assign(Error('OCR_SOURCE_REVIEW_REQUIRED'),{code:'OCR_SOURCE_REVIEW_REQUIRED'});
@@ -318,7 +326,9 @@ async function generate({ submission, assignment, prelockedJobId = null, allowDe
   if (!sourceHash || (!correctionCountsAuthoritativeForScoring && !allowDegradedCorrections)) return { status: 'superseded' };
   const snapshot = assessmentPolicy || await resolveAssessmentPolicy(submission);
   const classDoc = { teacher: snapshot.teacherId };
-  const accountingEnabled = snapshot.teacherRole === 'teacher';
+  // Read again when the caller resolved the policy earlier: the owner may have changed their role while the corrections were being made.
+  const ownerPaused = assessmentPolicy ? await ownerIsStudent(snapshot.teacherId) : snapshot.teacherRole === 'student';
+  const accountingEnabled = snapshot.teacherRole === 'teacher' && !ownerPaused;
   const { policy, policyHash } = snapshot;
   const customRubricResult = normalizeAssignmentRubric(assignment || {});
   const rubricHash = customRubricResult.status === 'valid' ? hashNormalizedRubric(customRubricResult) : hashRubric(assignment);
@@ -380,7 +390,7 @@ async function generate({ submission, assignment, prelockedJobId = null, allowDe
       corrections: submission.writingCorrections || [], statistics: stats,
       categoryScores: persistedFeedback.rubricScores, sourceHash, transcript: normalizedTranscript(submission)
     });
-  if (submission.evaluationStatus === 'processing' && submission.evaluationJobId && recoverableDetailed
+  if (!ownerPaused && submission.evaluationStatus === 'processing' && submission.evaluationJobId && recoverableDetailed
     && persistedFeedback?.evaluationJobId === submission.evaluationJobId && !persistedFeedback?.overriddenByTeacher) {
     const recovered = await submission.constructor.updateOne({ _id: submission._id, correctionSourceHash: sourceHash,
       evaluationStatus: 'processing', evaluationJobId: submission.evaluationJobId }, { $set: {
@@ -395,8 +405,10 @@ async function generate({ submission, assignment, prelockedJobId = null, allowDe
       model: persistedFeedback.evaluationModel || null, overallScore: Number(persistedFeedback.overallScore), recovered: true,
       timings: { detailedFeedbackMs: 0 } };
   }
+  // A result saved by a run that stopped before its charge is not released for free either; every other current result stays readable.
+  const unchargedWhilePaused = ownerPaused && ['started', 'processing'].includes(submission.assessmentStatus);
   const existingCurrent = isEvaluationFresh(submission, { sourceHash, rubricHash, policyHash });
-  if (existingCurrent) {
+  if (existingCurrent && !unchargedWhilePaused) {
     const existingFeedback = await SubmissionFeedback.findOne({ submissionId: submission._id }).lean();
     const validDetailed = existingFeedback?.evaluationStatus === 'completed'
       && existingFeedback?.analysisInputHash === expectedAnalysisHash
@@ -417,6 +429,13 @@ async function generate({ submission, assignment, prelockedJobId = null, allowDe
       return { status: 'reused', sourceHash, provider: existingFeedback.evaluationProvider || null,
         model: existingFeedback.evaluationModel || null, overallScore: Number(existingFeedback.overallScore), errorCode: null };
     }
+  }
+  if (ownerPaused) {
+    await submission.constructor.updateOne({ _id: submission._id, correctionSourceHash: sourceHash }, { $set: {
+      evaluationStatus: 'blocked', evaluationErrorCode: OWNER_PAUSED, evaluationError: null } });
+    logger.info({ event: 'credit.assessment.not_charged', userId: String(classDoc?.teacher),
+      submissionId: String(submission._id), assessmentId: sourceHash, reason: 'owner_is_student' });
+    return { status: 'blocked', sourceHash, errorCode: OWNER_PAUSED };
   }
   const creditState = accountingEnabled
     ? submission.submissionMode === 'guest'
@@ -722,8 +741,16 @@ async function generate({ submission, assignment, prelockedJobId = null, allowDe
       model: error?.model || null, errorCode: error?.validationCode || error?.code || 'CANONICAL_EVALUATION_FAILED',
       durationMs: Date.now() - totalStartedAt });
     if (error?.code === 'ANALYSIS_JOB_SUPERSEDED') return { status: 'superseded', sourceHash };
-    if (error?.code === 'ASSESSMENT_COMPLETION_FAILED') return { status: 'failed', sourceHash,
-      errorCode: error.componentCode || error.code, assessmentRunId: jobId, assessmentStatus: 'failed' };
+    if (error?.code === 'ASSESSMENT_COMPLETION_FAILED') {
+      // The owner became a student during this run, so it could not be charged: the result is not left as a free mark.
+      if (await ownerIsStudent(classDoc.teacher)) {
+        await submission.constructor.updateOne({ _id: submission._id, correctionSourceHash: sourceHash, evaluationJobId: jobId }, { $set: {
+          evaluationStatus: 'blocked', evaluationErrorCode: OWNER_PAUSED } });
+        return { status: 'blocked', sourceHash, errorCode: OWNER_PAUSED };
+      }
+      return { status: 'failed', sourceHash,
+        errorCode: error.componentCode || error.code, assessmentRunId: jobId, assessmentStatus: 'failed' };
+    }
     // A valid feedback write followed by an interrupted status update is
     // intentionally left recoverable by the idempotent path above.
     if (feedbackPersisted) {
@@ -818,4 +845,4 @@ module.exports = { VERSION, analysisInputHash, stable, hashRubric, hashBuiltInCo
   correctionCoverageState,
   rubricCoverageDiagnostics,
   isEvaluationFresh, preparedRubricDiagnostics, validatePreparedRubric,
-  prepareRubricAssessment, persistProvisionalScore, generate };
+  OWNER_PAUSED, prepareRubricAssessment, persistProvisionalScore, generate };

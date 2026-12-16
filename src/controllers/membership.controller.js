@@ -62,8 +62,12 @@ async function joinClassByCode(req, res) {
     if (!teacher) {
       return sendError(res, 404, 'Teacher not found', 'TEACHER_NOT_FOUND');
     }
-    // A suspended or removed teacher's class takes no new members (accountStatus.service.js).
-    if (teacher.isActive === false) {
+    // A teacher who changed their role to student cannot join their own class.
+    if (String(teacher._id) === String(studentId)) {
+      return sendError(res, 403, 'You cannot join your own class.', 'OWN_CLASS');
+    }
+    // The class of a suspended or removed teacher, or of one who is now a student, takes no new members (teacherAcceptsWork).
+    if (teacher.isActive === false || teacher.role === 'student') {
       return sendError(res, 403, 'This class is not accepting new students right now. Contact your teacher.', 'TEACHER_ACCOUNT_INACTIVE');
     }
 
