@@ -50,6 +50,8 @@ router.post('/paypal/orders/capture', verifyJwtToken, requireRole('teacher'), bo
 router.post('/paypal/orders/cancel', verifyJwtToken, requireRole('teacher'), body('checkoutAttemptId').isUUID(4),
   body().custom(value => Object.keys(value || {}).every(key => key === 'checkoutAttemptId')),
   handleValidationResult, paypalPlanPurchaseController.cancel);
+// Before '/paypal/orders/:attemptId', which would read 'pending' as an attempt id.
+router.get('/paypal/orders/pending', verifyJwtToken, requireRole('teacher'), paypalPlanPurchaseController.pending);
 router.get('/paypal/orders/:attemptId', verifyJwtToken, requireRole('teacher'), require('express-validator').param('attemptId').isUUID(4),
   handleValidationResult, paypalPlanPurchaseController.status);
 router.post(
