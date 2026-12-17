@@ -270,7 +270,7 @@ describe('the audio folder is never served publicly', () => {
 
   test('no express.static mount in app.js points at the audio folder (or at the uploads root)', () => {
     const text = fs.readFileSync(path.join(__dirname, '..', 'src', 'app.js'), 'utf8');
-    const mounts = [...text.matchAll(/express\.static\(\s*path\.join\(\s*uploadsRoot,\s*"([^"]+)"\s*\)\s*\)/g)].map(m => m[1]);
+    const mounts = [...text.matchAll(/express\.static\(\s*path\.join\(\s*uploadsRoot,\s*"([^"]+)"\s*\)\s*(?:,\s*UNIQUE_IMAGES\s*)?\)/g)].map(m => m[1]);
     expect(mounts.sort()).toEqual(['avatars', 'class-banners', 'flashcards', 'templates']);
     expect(text.match(/express\.static\(/g)).toHaveLength(4);
   });
