@@ -87,4 +87,24 @@ describe('localhost CORS configuration', () => {
     const response = await request(app()).get('/health').set('Origin', 'null');
     expect(response.status).toBe(403);
   });
+
+  test('browsers may remember an allowed preflight for two hours', async () => {
+    const response = await request(app()).options('/health')
+      .set('Origin', 'http://localhost:4200')
+      .set('Access-Control-Request-Method', 'GET')
+      .set('Access-Control-Request-Headers', 'authorization');
+    expect(response.status).toBe(204);
+    expect(response.headers['access-control-max-age']).toBe('7200');
+    expect(response.headers.vary).toMatch(/Origin/);
+  });
+
+  test('a rejected origin is still refused, and its refusal is never remembered as allowed', async () => {
+    const response = await request(app()).options('/health')
+      .set('Origin', 'http://localhost:4300')
+      .set('Access-Control-Request-Method', 'GET')
+      .set('Access-Control-Request-Headers', 'authorization');
+    expect(response.status).toBe(403);
+    expect(response.headers['access-control-allow-origin']).toBeUndefined();
+    expect(response.headers['access-control-max-age']).toBeUndefined();
+  });
 });
