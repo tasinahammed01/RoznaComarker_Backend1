@@ -10,6 +10,7 @@ const { requireRole } = require('../middlewares/role.middleware');
 const { createSensitiveRateLimiter, createUserRateLimiter } = require('../middlewares/rateLimit.middleware');
 const { createUserConcurrencyGuard } = require('../middlewares/concurrency.middleware');
 const assignmentReportController = require('../controllers/assignmentReport.controller');
+const settingsReevaluationController = require('../controllers/settingsReevaluation.controller');
 
 const { body, param } = require('express-validator');
 const { handleValidationResult } = require('../middlewares/validation.middleware');
@@ -328,6 +329,32 @@ router.get(
   param('id').isMongoId().withMessage('Invalid assignment id'),
   handleValidationResult,
   assignmentController.getStaleEvaluationSummary
+);
+
+// Re-evaluate after the AI grading settings changed (writing and speaking; owning teacher only, 404 to anyone else).
+// services/settingsReevaluation.service.js: the count is read-only; the start is confirmed by the teacher, 1 credit per submission.
+router.get(
+  '/:id/evaluations/settings-summary',
+  verifyJwtToken,
+  requireRole('teacher'),
+  param('id').isMongoId().withMessage('Invalid assignment id'),
+  handleValidationResult,
+  settingsReevaluationController.getSummary
+);
+
+router.post(
+  '/:id/evaluations/settings-reevaluate',
+  createSensitiveRateLimiter(),
+  verifyJwtToken,
+  requireRole('teacher'),
+  createUserRateLimiter({ limit: Number(process.env.SETTINGS_REEVALUATION_RATE_LIMIT_MAX) || 10, windowMs: 15 * 60 * 1000, event: 'AI_GENERATION_RATE_LIMITED',
+    reason: 'settings_reevaluate_user' }),
+  param('id').isMongoId().withMessage('Invalid assignment id'),
+  body('requestId').isString().matches(/^[A-Za-z0-9]{8,32}$/).withMessage('requestId must be 8 to 32 letters or digits'),
+  body('settingsVersion').isString().isLength({ min: 1, max: 64 }).withMessage('settingsVersion is required'),
+  body('includeReviewed').optional().isBoolean({ strict: true }).withMessage('includeReviewed must be true or false'),
+  handleValidationResult,
+  settingsReevaluationController.postReevaluate
 );
 
 // Whole-assignment report (teacher only; 404 to anyone else). Light aggregated numbers, never raw submissions.

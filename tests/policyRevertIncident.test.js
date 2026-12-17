@@ -2,7 +2,7 @@
 // Starting the isolated Mongo process can exceed Jest's 5s default on Windows CI.
 jest.setTimeout(60000);
 // The policy revert incident (results hidden after A -> B -> A settings saves) cannot happen any more: AI grading settings are per assignment and a
-// change applies to new grading only. Changing an assignment's settings, or changing them back, never marks a stored result out of date, never hides
+// change is used by new grading (older results change only on a re-evaluation the teacher chooses). Changing an assignment's settings, or changing them back, never marks a stored result out of date, never hides
 // its score, never re-assesses and never charges.
 const { connectInMemoryMongo, disconnectInMemoryMongo, clearDatabase } = require('./helpers/testServer');
 const User = require('../src/models/user.model');

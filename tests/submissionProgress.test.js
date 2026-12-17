@@ -33,7 +33,7 @@ test.each(['source','version'])('stale %s cannot receive the completed fast path
   expect(state.processingProgress.completed).toBe(false);expect(state.processingProgress.percent).toBeLessThan(100);
   expect(state.processingProgress.active).toBe(false);
 });
-// AI grading settings belong to the assignment and a change applies to new grading only: a result graded with other settings stays
+// AI grading settings belong to the assignment and a change is used by new grading (older results change only on a re-evaluation the teacher chooses): a result graded with other settings stays
 // complete with its score (canonicalResultState.test.js covers the rule).
 test('a result graded with other AI grading settings keeps the completed fast path and its score',()=>{
   const f={...feedback(),evaluationPolicyHash:'old'};
