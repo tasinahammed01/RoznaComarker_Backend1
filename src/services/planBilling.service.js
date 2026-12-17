@@ -106,11 +106,28 @@ async function createQuote({ userId, planSlug, billingPeriod, promoCode, now = n
   return quoteDto(quote);
 }
 function quoteDto(quote) { return { quoteId: String(quote._id), expiresAt: quote.expiresAt, ...quote.snapshot }; }
+// What the owner may see of an unfinished checkout: never the PayPal order id,
+// request keys, quote, fingerprint or user id.
+function pendingSummary(attempt) {
+  if (!attempt) return null;
+  return { attemptId: attempt.attemptId, planSlug: attempt.planSlug, billingPeriod: attempt.billingPeriod,
+    amount: attempt.expectedAmount, currency: attempt.currency, status: attempt.status, expiresAt: attempt.checkoutExpiresAt || null };
+}
+const ownPendingAttempt = (userId, attemptId, session = null) =>
+  Attempt.findOne({ userId, attemptId, purpose: 'plan_purchase' }).session(session).lean();
+async function pendingCheckout(userId) {
+  const account = await Account.findOne({ userId }).lean();
+  if (!account?.pendingAttempt) return null;
+  return pendingSummary(await ownPendingAttempt(userId, account.pendingAttempt));
+}
 async function prepareAttempt({ user, planSlug, billingPeriod, quoteId, attemptId, providerEnvironment, lease }) {
   if (!quoteId) quoteId = (await createQuote({ userId: user._id, planSlug, billingPeriod })).quoteId;
   return transaction(async session => {
     const account = await lock(user._id, session);
-    if (account.pendingAttempt && account.pendingAttempt !== attemptId) throw fail('BILLING_CHECKOUT_PENDING', 'Finish or cancel the existing plan checkout first.', 409);
+    if (account.pendingAttempt && account.pendingAttempt !== attemptId) {
+      throw Object.assign(fail('BILLING_CHECKOUT_PENDING', 'Finish or cancel the existing plan checkout first.', 409),
+        { pendingCheckout: pendingSummary(await ownPendingAttempt(user._id, account.pendingAttempt, session)) });
+    }
     const quote = await Quote.findOne({ _id: quoteId, userId: user._id, kind: 'purchase', expiresAt: { $gt: new Date() } }).session(session);
     if (!quote || quote.snapshot.planSlug !== planSlug || quote.snapshot.billingPeriod !== billingPeriod) throw fail('BILLING_QUOTE_EXPIRED', 'Refresh your price quote before paying.', 409);
     const ctx = await context(user._id, new Date(), session);
@@ -251,5 +268,5 @@ async function assignAdmin({ actor, quoteId, operationId }) {
     return entitlement;
   });
 }
-module.exports = { transaction, createQuote, quoteDto, prepareAttempt, assertCaptureAllowed, fulfill, cancel,
+module.exports = { transaction, createQuote, quoteDto, pendingCheckout, prepareAttempt, assertCaptureAllowed, fulfill, cancel,
   expireReservations, lookup, previewAdmin, assignAdmin, context, rank, recurring, adminTier, adminPeriods, QUOTE_MS, ORDER_MS };
