@@ -189,7 +189,7 @@ describe('adaptive practice attempts', () => {
     const globalSpy = jest.spyOn(aiGeneration, 'generateChatCompletion');
     const geminiSpy = jest.spyOn(checkAI, 'generateCheckCompletion').mockResolvedValue(result());
     const checked = await service.checkResponse(session._id, activityId, studentId, { response: 'However, these ideas now connect clearly.' });
-    expect(checked.attempt.checking).toMatchObject({ provider: 'openrouter', model: 'openai/gpt-4.1' });
+    expect(checked.attempt.checking).toMatchObject({ provider: 'openrouter', model: 'google/gemini-3.8-flash' });
     expect(geminiSpy).toHaveBeenCalledTimes(1);
     expect(globalSpy).not.toHaveBeenCalled();
   });

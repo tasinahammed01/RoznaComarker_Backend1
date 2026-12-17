@@ -219,20 +219,20 @@ async function changeTeacherToStudent({ admin, targetId, requestId, reason }) {
   throw new AccountActionError(409, 'ROLE_CHANGED_MEANWHILE', 'This account was changed meanwhile. Search again to see its current role.');
 }
 
-// ---- New work for a suspended or removed teacher ----
+// ---- New work for a suspended or removed teacher, or one who changed their own role to student ----
 
-/** Sent when a class, assignment or set belongs to a suspended or removed teacher: no new work or member; existing work stays readable. */
+/** Sent when a class, assignment or set belongs to a suspended or removed teacher, or to one who is now a student: no new work or member; existing work stays readable. */
 const NOT_ACCEPTING_WORK = Object.freeze({ status: 403, code: 'TEACHER_ACCOUNT_INACTIVE', message: 'This class is not accepting new work right now. Contact your teacher.' });
 
-/** True when the teacher's account is active (the guest intake checks the same: isActive not false). */
+/** True when the owner's account is active and is not a student account now (the guest intake checks the same). */
 async function teacherAcceptsWork(teacherId) {
   if (!teacherId) return false;
-  return Boolean(await User.exists({ _id: teacherId, isActive: { $ne: false } }));
+  return Boolean(await User.exists({ _id: teacherId, isActive: { $ne: false }, role: { $ne: 'student' } }));
 }
 
 // ---- Audit log of one account ----
 
-const AUDIT_ACTIONS = ['USER_SUSPENDED', 'USER_UNSUSPENDED', 'USER_REMOVED', 'USER_RESTORED', 'USER_ROLE_CHANGED', 'USER_DEACTIVATED'];
+const AUDIT_ACTIONS = ['USER_SUSPENDED', 'USER_UNSUSPENDED', 'USER_REMOVED', 'USER_RESTORED', 'USER_ROLE_CHANGED', 'USER_ROLE_CHANGED_SELF', 'USER_DEACTIVATED'];
 
 async function auditLog(targetId, { limit = 50 } = {}) {
   const user = await User.findById(targetId).select('_id').lean();

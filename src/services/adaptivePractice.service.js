@@ -31,6 +31,11 @@ const {
   ADAPTIVE_SKILLS
 } = require('../constants/adaptivePractice.constants');
 
+// Shown to the student when the AI provider refuses the generation request itself (see generateSession).
+const REQUEST_REJECTED_MESSAGE = "Practice couldn't be created right now. This is not caused by your writing. Please try again later.";
+const GENERATION_FAILED_MESSAGE = "We couldn't create your practice just now. Please wait a minute and try again.";
+const STALE_EVALUATION_MESSAGE = 'Your teacher needs to update this assessment before practice can be created.';
+
 class AdaptivePracticeError extends Error {
   constructor(status, code, message) {
     super(message);
@@ -150,7 +155,7 @@ async function loadOwnedSource(submissionId, studentId) {
     throw new AdaptivePracticeError(202, 'ANALYSIS_PROCESSING', 'Writing analysis is still processing.');
   }
   if (submission.evaluationStatus !== 'completed' || !sourceHashMatch) {
-    throw new AdaptivePracticeError(400, 'STALE_EVALUATION', 'The evaluation does not match the latest canonical corrections.');
+    throw new AdaptivePracticeError(400, 'STALE_EVALUATION', STALE_EVALUATION_MESSAGE);
   }
   const transcript = getNormalizedSubmissionTranscript(submission);
   if (!transcript) throw new AdaptivePracticeError(400, 'TRANSCRIPT_NOT_AVAILABLE', 'A usable transcript is required to generate practice.');
@@ -234,13 +239,25 @@ async function findReusableSession(source, studentId, options = {}) {
   return session;
 }
 
+/** A generation that has run past the takeover limit (the server stopped, for example): generateSession may start it again. */
+function generationAbandoned(session) {
+  return session?.status === 'generating' && Date.now() - new Date(session.updatedAt).getTime() >= ADAPTIVE_PRACTICE_STALE_MS;
+}
+
+/** The session as the student reads it after a failure: the current sentence for its code, whatever was stored. Nothing is written. */
+function withFailureMessage(session) {
+  return { ...session, generation: { ...session.generation, errorMessage: session.generation?.errorCode === 'AI_REQUEST_REJECTED'
+    ? REQUEST_REJECTED_MESSAGE : GENERATION_FAILED_MESSAGE } };
+}
+
 async function getCurrentSession(submissionId, studentId) {
   const source = await loadOwnedSource(submissionId, studentId);
   if (!source.weakSkills.length) return sessionResponse('no-weaknesses', null, source.assessedSkills, source);
   const sessionDocument = await findReusableSession(source, studentId);
   const session = sessionDocument?.toObject();
   if (!session) return sessionResponse('idle', null, source.assessedSkills, source);
-  return sessionResponseWithProgress(session.status === 'ready' ? 'ready' : session.status === 'failed' ? 'failed' : 'generating', session, source.marksVisible, source.assessedSkills, source);
+  if (session.status === 'failed' || generationAbandoned(session)) return sessionResponseWithProgress('failed', withFailureMessage(session), source.marksVisible, source.assessedSkills, source);
+  return sessionResponseWithProgress(session.status === 'ready' ? 'ready' : 'generating', session, source.marksVisible, source.assessedSkills, source);
 }
 
 function bounded(value, max) {
@@ -456,8 +473,8 @@ async function generateSession(submissionId, studentId, options = {}) {
   const key = { submissionId: source.submission._id, ...accessContext.ownerFields(studentId), sourceFingerprint: source.sourceFingerprint };
   let session = await findReusableSession(source, studentId);
   if (session?.status === 'ready') return sessionResponseWithProgress('ready', session.toObject(), source.marksVisible, source.assessedSkills, source);
-  if (session?.status === 'generating' && Date.now() - session.updatedAt.getTime() < ADAPTIVE_PRACTICE_STALE_MS) return sessionResponse('generating', sanitizeAdaptiveSession(session.toObject(), source.marksVisible), source.assessedSkills, source);
-  if (session?.status === 'failed' && !options.retry) return sessionResponse('failed', sanitizeAdaptiveSession(session.toObject(), source.marksVisible), source.assessedSkills, source);
+  if (session?.status === 'generating' && !generationAbandoned(session)) return sessionResponse('generating', sanitizeAdaptiveSession(session.toObject(), source.marksVisible), source.assessedSkills, source);
+  if (session?.status === 'failed' && !options.retry) return sessionResponse('failed', sanitizeAdaptiveSession(withFailureMessage(session.toObject()), source.marksVisible), source.assessedSkills, source);
 
   const promptStarted = Date.now();
   const canonicalTranscript = source.transcript.slice(0, ADAPTIVE_PRACTICE_MAX_TRANSCRIPT_CHARS);
@@ -498,6 +515,10 @@ async function generateSession(submissionId, studentId, options = {}) {
   }
   if (!session) return sessionResponse('generating', sanitizeAdaptiveSession(await AdaptivePracticeSession.findOne(key).lean(), source.marksVisible), source.assessedSkills, source);
 
+  // Try Again may take over a generation older than the limit while the first one still runs: a late failure must not replace what
+  // the newer one wrote. (A late success is kept: it writes good practice, and a save after a newer one is refused by the version check.)
+  const superseded = async () => !(await AdaptivePracticeSession.exists({ _id: session._id, status: 'generating',
+    'generation.startedAt': initial.generation.startedAt }));
   let providerAttemptCount = 0;
   let repairAttemptCount = 0;
   let retryCount = 0;
@@ -581,16 +602,27 @@ async function generateSession(submissionId, studentId, options = {}) {
     logger.metric({ event: 'adaptive_practice_generation_timing', feature: 'adaptive_practice_generation', outcome: 'ready', submissionId: String(source.submission._id), provider: session.generation.provider, model: session.generation.model, ...session.generation.metrics });
     return sessionResponseWithProgress('ready', session.toObject(), source.marksVisible, source.assessedSkills, source);
   } catch (error) {
+    if (await superseded()) return getCurrentSession(submissionId, studentId);
     const attempts = Array.isArray(error?.attempts) ? error.attempts : [];
     providerAttemptCount = Number(error?.attemptCount) || attempts.length || providerAttemptCount;
     const terminalAttempt = attempts[attempts.length - 1];
     if (terminalAttempt?.provider) session.generation.provider = terminalAttempt.provider;
     if (terminalAttempt?.model) session.generation.model = terminalAttempt.model;
+    // The provider refused the request itself (HTTP 400): not a temporary outage, and Try Again cannot help until the
+    // request is fixed. Its own code, an error-level log (codes and ids only), and a message that does not blame the writing.
+    const rejected = !(error instanceof AdaptivePracticeError)
+      && [error?.code, terminalAttempt?.code].includes('AI_PROVIDER_INVALID_REQUEST');
     session.status = 'failed';
     session.activities = [];
     session.generation.completedAt = new Date();
-    session.generation.errorCode = error.code || 'AI_GENERATION_FAILED';
-    session.generation.errorMessage = 'Adaptive practice could not be generated. Please try again.';
+    session.generation.errorCode = rejected ? 'AI_REQUEST_REJECTED' : error.code || 'AI_GENERATION_FAILED';
+    session.generation.errorMessage = rejected ? REQUEST_REJECTED_MESSAGE : GENERATION_FAILED_MESSAGE;
+    if (rejected) {
+      logger.error({ message: 'Adaptive practice request refused by the AI provider', code: 'AI_REQUEST_REJECTED',
+        submissionId: String(source.submission._id), provider: terminalAttempt?.provider || null, model: terminalAttempt?.model || null,
+        httpStatus: terminalAttempt?.httpStatus || null, schemaName: 'adaptive_practice_activities',
+        providerErrorMessage: typeof terminalAttempt?.providerErrorMessage === 'string' ? terminalAttempt.providerErrorMessage.slice(0, 300) : null });
+    }
     session.generation.metrics = { ...(session.generation.metrics || {}), ...timings, attemptCount: providerAttemptCount,
       providerAttemptCount, repairAttemptCount, totalAttemptCount: providerAttemptCount + repairAttemptCount,
       retryCount, retryDelayMs, finalErrorCode: error.code || 'AI_GENERATION_FAILED',
@@ -602,10 +634,11 @@ async function generateSession(submissionId, studentId, options = {}) {
     await session.save();
     logger.metric({ event: 'adaptive_practice_generation_timing', feature: 'adaptive_practice_generation', outcome: 'failed', submissionId: String(source.submission._id), provider: session.generation.provider, model: session.generation.model, errorCode: session.generation.errorCode, ...session.generation.metrics });
     if (error instanceof AdaptivePracticeError) throw error;
-    throw new AdaptivePracticeError(502, 'AI_GENERATION_FAILED', 'Adaptive practice could not be generated. Please try again.');
+    if (rejected) throw new AdaptivePracticeError(502, 'AI_REQUEST_REJECTED', REQUEST_REJECTED_MESSAGE);
+    throw new AdaptivePracticeError(502, 'AI_GENERATION_FAILED', GENERATION_FAILED_MESSAGE);
   }
 }
 
-module.exports = { AdaptivePracticeError, calculateSkills, serializeAdaptiveSkills, buildGenerationSourceFingerprint, loadOwnedSource,
+module.exports = { AdaptivePracticeError, REQUEST_REJECTED_MESSAGE, GENERATION_FAILED_MESSAGE, STALE_EVALUATION_MESSAGE, generationAbandoned, calculateSkills, serializeAdaptiveSkills, buildGenerationSourceFingerprint, loadOwnedSource,
   getCurrentSession, getAdaptiveCompletionForResubmission, generateSession, validateAiResponse, validateQuestion, buildMessages, buildTargets, activitySchema,
   targetDiagnostics };

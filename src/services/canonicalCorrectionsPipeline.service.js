@@ -234,6 +234,16 @@ async function generateAndPersist(doc, { assignment = {}, force = false, correct
     semanticMetrics.increment('semanticJobsReused');
     return { reused: true, semanticSourceKey };
   }
+  // The owner of the class is now a student account: the assessment cannot be charged, so no AI runs. The work waits as "blocked" (a state no
+  // worker picks up) until the owner is a teacher again and marks it. Finished results are left as they are.
+  if (!retryJobId && assessmentPolicy.teacherRole === 'student') {
+    const code = canonicalEvaluation.OWNER_PAUSED;
+    await doc.constructor.updateOne({ _id: doc._id, ocrJobId: doc.ocrJobId, evaluationStatus: { $ne: 'completed' } }, { $set: {
+      correctionStatus: 'failed', semanticStatus: 'failed', semanticErrorCode: code, semanticNextRetryAt: null, correctionUpdatedAt: new Date(),
+      evaluationStatus: 'blocked', evaluationErrorCode: code, evaluationError: null, assessmentStatus: 'failed', assessmentErrorCode: code } });
+    logger.info({ event: 'credit.assessment.not_charged', submissionId: String(doc._id), reason: 'owner_is_student' });
+    return { reused: false, semanticSucceeded: false, correctionsAvailable: false, correctionsCompleteness: 'none', errorCode: code };
+  }
   const jobId = retryJobId || crypto.randomUUID();
   const semanticMaxAttempts = plannedSemanticAttempts(semanticConfig);
   if (!retryJobId) {

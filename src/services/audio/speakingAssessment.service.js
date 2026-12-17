@@ -36,6 +36,7 @@ const aiGradingSettings = require('../assignmentAiGrading.service');
 
 const ASSESSMENT_VERSION = 'speaking-rubric-v1';
 const EVALUATION_VERSION = 'speaking-evaluation-v1';
+const OWNER_PAUSED = 'TEACHER_ACCOUNT_INACTIVE';   // blocked code of a class whose owner is now a student account (as for essays)
 const SOURCE_VERSION = 'speaking-source-v1';
 const SCORING_VERSION = 'speaking-scoring-v1';
 const DEFAULT_MIN_WORDS = 30;
@@ -254,6 +255,15 @@ async function runOnce(recordingId, { now = () => new Date(), env = process.env,
     return { status: 'completed', reused: true };
   }
 
+  // The owner changed their role to student: only a teacher's credits can be charged, so nothing is marked (it would be free).
+  const blockPaused = async match => {
+    await Submission.updateOne(match, { $set: { evaluationStatus: 'blocked', evaluationErrorCode: OWNER_PAUSED, evaluationError: null } });
+    await finish();
+    log({ event: 'speaking_assessment_blocked', ...context, code: OWNER_PAUSED, charged: false });
+    return { status: 'blocked', code: OWNER_PAUSED };
+  };
+  if (teacher?.role === 'student') return blockPaused(current);
+
   // Credits: the same wallet the charge will use.
   if (accountingEnabled) {
     let credit;
@@ -345,7 +355,11 @@ async function runOnce(recordingId, { now = () => new Date(), env = process.env,
     let charged = false;
     if (accountingEnabled) {
       try { await assessmentCompletion.complete({ runId, teacherId, submissionId, sourceHash }); charged = true; }
-      catch (error) { log({ event: 'speaking_assessment_charge_failed', ...context, code: safeCode(error) }); }
+      catch (error) {
+        log({ event: 'speaking_assessment_charge_failed', ...context, code: safeCode(error) });
+        // The owner became a student during this run: the result is not left as a free mark.
+        if ((await User.findById(teacherId).select('role').lean())?.role === 'student') return await blockPaused({ ...current, evaluationJobId: runId });
+      }
     }
     await finish();
     log({ event: 'speaking_assessment_completed', ...context, overallScore, corrections: corrections.length, droppedCorrections: value.droppedCorrections,

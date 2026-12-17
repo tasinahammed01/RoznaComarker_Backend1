@@ -1,7 +1,7 @@
 'use strict';
 // Client request: a user changes their own role between student and teacher (selfRoleChange.service.js, GET/POST /api/users/me/role-change).
-// Allowed only for an account with no classes (owned or joined), no submissions, no institution role and no renewing paid subscription;
-// otherwise refused with counts and "contact an administrator". Same record (login, email, id); sessions issued before the change are
+// Classes, memberships and submissions no longer stop it (second client request). Only a teacher with a renewing subscription or an
+// institution role is refused, with how to fix it; student to teacher is always allowed. Nothing is deleted. Same record (login, email, id); sessions issued before the change are
 // refused (roleChangedAt), so the person signs in again with the new role. A new teacher gets the same setup as at sign-up (free plan,
 // wallet, onboarding bonus) and the bonus is never granted twice. One audit entry per change. The admin role change is unchanged.
 // Firebase Admin is a mock. Synthetic people only.
@@ -30,7 +30,7 @@ const { seedTestPlans } = require('./helpers/seedTestPlans');
 const tokenFor = (user, secondsAgo = 5) => jwt.sign({ id: String(user._id), firebaseUid: user.firebaseUid, role: user.role,
   iat: Math.floor(Date.now() / 1000) - secondsAgo }, process.env.JWT_SECRET, { expiresIn: '1h' });
 const bearer = token => ({ Authorization: `Bearer ${token}` });
-const NONE = { ownedClasses: 0, joinedClasses: 0, submissions: 0, institutionRoles: 0, paidSubscription: false };
+const NONE = { institutionRoles: 0, paidSubscription: false };
 
 describe('self-service role change', () => {
   let admin; let student; let teacher; let other;
@@ -55,7 +55,7 @@ describe('self-service role change', () => {
   afterEach(() => { delete process.env.BONUS_REWARD_ONBOARDING_ENABLED; delete process.env.BONUS_REWARD_ONBOARDING_AMOUNT; });
 
   test('reproduction: a student with no data becomes a teacher; same account, old session refused, set up as at sign-up, audited', async () => {
-    expect((await check(student)).body.data).toEqual({ allowed: true, role: 'student', to: 'teacher', blockers: NONE });
+    expect((await check(student)).body.data).toEqual({ allowed: true, role: 'student', to: 'teacher', blockers: NONE, activeClasses: 0 });
     const res = await change(student, { to: 'teacher' });
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ success: true, data: { role: 'teacher', signInAgain: true } });
@@ -95,39 +95,88 @@ describe('self-service role change', () => {
     expect(await AdminAuditLog.countDocuments({ targetId: String(other._id) })).toBe(0);
   });
 
-  test('refused with counts while the account has classes, memberships or submissions; nothing changes', async () => {
+  /** Every collection this change could touch. */
+  const counts = async () => Object.fromEntries(await Promise.all([User, Class, Assignment, Membership, Submission, FlashcardSubmission]
+    .map(async model => [model.modelName, await model.countDocuments()])));
+  async function accountsWithWork() {
     const klass = await Class.create({ name: 'Writing 7B', teacher: teacher._id, joinCode: 'RC7B' });
     await Class.create({ name: 'Old', teacher: teacher._id, joinCode: 'RCOLD', status: 'archived' });
+    const left = await Class.create({ name: 'Left', teacher: teacher._id, joinCode: 'RCLEFT' });
     const assignment = await Assignment.create({ title: 'My town', class: klass._id, teacher: teacher._id, qrToken: 'rc-qr', resourceType: 'essay' });
-    await Membership.create({ class: klass._id, student: student._id, status: 'left' });
+    await Membership.create({ class: klass._id, student: student._id, status: 'active' });
+    await Membership.create({ class: left._id, student: student._id, status: 'left' });
     await Submission.create({ class: klass._id, assignment: assignment._id, student: student._id, status: 'submitted', submittedAt: new Date() });
-    await FlashcardSubmission.create({ userId: student._id, flashcardSetId: assignment._id, assignmentId: assignment._id, score: 80, timeTaken: 10, results: [] })
-      .catch(() => {});
-    const studentState = (await check(student)).body.data;
-    expect(studentState.allowed).toBe(false);
-    expect(studentState.blockers).toMatchObject({ joinedClasses: 1, ownedClasses: 0, institutionRoles: 0, paidSubscription: false });
-    expect(studentState.blockers.submissions).toBeGreaterThanOrEqual(1);
-    const res = await change(student, { to: 'teacher' });
-    expect(res.status).toBe(409);
-    expect(res.body).toMatchObject({ success: false, code: 'ROLE_CHANGE_BLOCKED', blockers: studentState.blockers });
-    expect(res.body.message).toMatch(/contact an administrator/i);
-    expect((await check(teacher)).body.data.blockers).toMatchObject({ ownedClasses: 2 });   // archived classes count too
-    expect((await change(teacher, { to: 'student' })).status).toBe(409);
-    expect(await reload(student)).toMatchObject({ role: 'student' });
-    expect(await reload(teacher)).toMatchObject({ role: 'teacher' });
-    expect(await AdminAuditLog.countDocuments()).toBe(0);
+  }
+
+  test('reproduction: a student with joined classes, a left class and submitted work can become a teacher', async () => {
+    await accountsWithWork();
+    const before = await counts();
+    expect((await check(student)).body.data).toEqual({ allowed: true, role: 'student', to: 'teacher', blockers: NONE, activeClasses: 0 });
+    expect((await change(student, { to: 'teacher' })).body).toEqual({ success: true, data: { role: 'teacher', signInAgain: true } });
+    expect(await reload(student)).toMatchObject({ role: 'teacher' });
+    expect(await counts()).toEqual(before);
+    expect(await Membership.countDocuments({ student: student._id, status: 'active' })).toBe(1);
+  });
+
+  test('reproduction: a teacher with classes can become a student; the check says how many classes will pause (not archived ones)', async () => {
+    await accountsWithWork();
+    const before = await counts();
+    expect((await check(teacher)).body.data).toEqual({ allowed: true, role: 'teacher', to: 'student', blockers: NONE, activeClasses: 2 });
+    expect((await change(teacher, { to: 'student' })).status).toBe(200);
+    expect(await reload(teacher)).toMatchObject({ role: 'student' });
+    expect(await counts()).toEqual(before);
+    expect(await Class.countDocuments({ teacher: teacher._id })).toBe(3);
+  });
+
+  test('switch there and back: the old token is refused, the new one works, the old role gets 403, nothing is deleted', async () => {
+    await accountsWithWork();
+    const before = await counts();
+    const asStudent = tokenFor(student);
+    const get = (url, token) => request(app).get(url).set(bearer(token));
+    expect((await get('/api/memberships/mine', asStudent)).body.data).toHaveLength(1);
+    expect((await change(student, { to: 'teacher' })).status).toBe(200);
+    const oldToken = await get('/api/memberships/mine', asStudent);
+    expect(oldToken.status).toBe(401);
+    expect(oldToken.body).toMatchObject({ code: 'AUTH_EXPIRED' });
+    const asTeacher = tokenFor(await reload(student), 0);
+    expect((await get('/api/classes/mine', asTeacher)).status).toBe(200);
+    expect((await get('/api/memberships/mine', asTeacher)).status).toBe(403);
+    // A token that claims the old role but is signed now: the stored role decides.
+    expect((await get('/api/memberships/mine', tokenFor({ ...student.toObject(), role: 'student' }, 0))).status).toBe(403);
+    await new Promise(r => setTimeout(r, 1100));   // the second change is a second later, so asTeacher is older than it
+    expect((await change(await reload(student), { to: 'student', requestId: 'role-change-back' }, 0)).status).toBe(200);
+    await new Promise(r => setTimeout(r, 1100));
+    const back = tokenFor(await reload(student), 0);
+    expect((await get('/api/classes/mine', asTeacher)).status).toBe(401);
+    expect((await get('/api/classes/mine', back)).status).toBe(403);
+    expect((await get('/api/memberships/mine', back)).body.data).toHaveLength(1);
+    expect(await counts()).toEqual(before);
   });
 
   test.each([
-    ['an institution role', async u => InstitutionMember.create({ institutionId: u._id, userId: u._id, role: 'TEACHER', status: 'ACTIVE' }), { institutionRoles: 1 }],
-    ['a renewing Stripe subscription', async u => User.updateOne({ _id: u._id }, { $set: { stripeSubscriptionId: 'sub_rc', stripeSubscriptionStatus: 'active' } }), { paidSubscription: true }],
-    ['an active PayPal subscription', async u => User.updateOne({ _id: u._id }, { $set: { paypalSubscriptionId: 'I-RC', paypalSubscriptionStatus: 'ACTIVE' } }), { paidSubscription: true }]
-  ])('refused with %s', async (_name, setup, blockers) => {
+    ['an institution role', /institution/i, async u => InstitutionMember.create({ institutionId: u._id, userId: u._id, role: 'TEACHER', status: 'ACTIVE' }), { institutionRoles: 1 }],
+    ['a renewing Stripe subscription', /turn off renewal first/i, async u => User.updateOne({ _id: u._id }, { $set: { stripeSubscriptionId: `sub_${u._id}`, stripeSubscriptionStatus: 'active' } }), { paidSubscription: true }],
+    ['an active PayPal subscription', /turn off renewal first/i, async u => User.updateOne({ _id: u._id }, { $set: { paypalSubscriptionId: `I-${u._id}`, paypalSubscriptionStatus: 'ACTIVE' } }), { paidSubscription: true }]
+  ])('teacher to student is refused with %s, and the message says how to fix it; a student with the same is allowed', async (_name, fix, setup, blockers) => {
     await setup(teacher);
+    expect((await check(teacher)).body.data).toMatchObject({ allowed: false, blockers });
     const res = await change(teacher, { to: 'student' });
     expect(res.status).toBe(409);
     expect(res.body).toMatchObject({ code: 'ROLE_CHANGE_BLOCKED', blockers });
+    expect(res.body.message).toMatch(fix);
+    expect(res.body.message).not.toMatch(/contact an administrator|data/i);
     expect(await reload(teacher)).toMatchObject({ role: 'teacher' });
+    await setup(student);
+    expect((await check(student)).body.data).toMatchObject({ allowed: true, blockers: NONE });
+    expect((await change(student, { to: 'teacher' })).status).toBe(200);
+  });
+
+  test('both reasons: the message names both steps', async () => {
+    await User.updateOne({ _id: teacher._id }, { $set: { paypalSubscriptionStatus: 'ACTIVE' } });
+    await InstitutionMember.create({ institutionId: teacher._id, userId: teacher._id, role: 'TEACHER', status: 'INVITED' });
+    const { message } = (await change(teacher, { to: 'student' })).body;
+    expect(message).toMatch(/turn off renewal first/i);
+    expect(message).toMatch(/institution/i);
   });
 
   test('a subscription with renewal switched off does not block', async () => {
@@ -192,10 +241,18 @@ describe('self-service role change', () => {
   test('admin override unchanged: an admin still changes a student with data to a teacher', async () => {
     const klass = await Class.create({ name: 'Writing 7B', teacher: teacher._id, joinCode: 'RCADM' });
     await Membership.create({ class: klass._id, student: student._id, status: 'active' });
-    expect((await change(student, { to: 'teacher' })).status).toBe(409);
     const res = await request(app).post(`/api/admin/users/${student._id}/change-to-teacher`).set(bearer(tokenFor(admin))).send({ requestId: 'admin-rc-0001' });
     expect(res.status).toBe(200);
     expect(await reload(student)).toMatchObject({ role: 'teacher' });
     expect((await AdminAuditLog.findOne({ targetId: String(student._id) }).lean()).action).toBe('USER_ROLE_CHANGED');
+  });
+
+  test('a change by the person themselves shows in the admin history of the account', async () => {
+    await change(student, { to: 'teacher' });
+    const res = await request(app).get(`/api/admin/users/${student._id}/audit`).set(bearer(tokenFor(admin)));
+    expect(res.status).toBe(200);
+    const entries = res.body.entries;
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ action: 'USER_ROLE_CHANGED_SELF', before: { role: 'student' }, after: { role: 'teacher' }, by: { email: 'ana.lima@example.com' } });
   });
 });
