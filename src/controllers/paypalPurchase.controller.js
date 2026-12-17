@@ -21,11 +21,13 @@ async function createCardOrder(req, res) {
 }
 function capabilities(_req, res) {
   const config = getPaypalConfig();
-  const paypalCheckout = isPaypalEnabled();
+  // Live PayPal that is not switched on (PAYPAL_LIVE_ENABLED) refuses every order, so the pages must not offer payment.
+  const paypalCheckout = isPaypalEnabled() && config.liveEnabled;
+  const advancedCards = paypalCheckout && isPaypalAdvancedCardEnabled();
   const cardTopups = paypalCheckout;
   return res.json({ success: true, data: { provider: 'paypal', environment: config.environment,
     clientId: config.clientId, paypalCheckout,
-    advancedCardPayments: isPaypalAdvancedCardEnabled(), embeddedCardFields: isPaypalAdvancedCardEnabled(),
+    advancedCardPayments: advancedCards, embeddedCardFields: advancedCards,
     cardTopups, cardSubscriptions: false,
     subscriptionCheckout: paypalCheckout, subscriptionHostedCardFunding: 'unknown', embeddedCardSubscriptions: false,
   } });

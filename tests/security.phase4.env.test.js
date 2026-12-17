@@ -2,6 +2,13 @@
 
 process.env.NODE_ENV = 'test';
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'phase4-test-secret-with-at-least-32-characters';
+// config/env checks the process settings while it loads: made-up values, so this file also runs on a machine without a .env file.
+for (const [name, value] of Object.entries({ PORT: '5000', MONGO_URI: 'mongodb://127.0.0.1:1/made_up', FIREBASE_PROJECT_ID: 'made-up', FIREBASE_CLIENT_EMAIL: 'made-up',
+  FIREBASE_PRIVATE_KEY: 'made-up', GOOGLE_APPLICATION_CREDENTIALS: 'made-up.json', PAYMENT_PROVIDER: 'paypal', PAYPAL_ENV: 'sandbox', FRONTEND_URL: 'http://localhost:4200',
+  PAYPAL_SANDBOX_CLIENT_ID: 'made-up', PAYPAL_SANDBOX_CLIENT_SECRET: 'made-up', PAYPAL_SANDBOX_WEBHOOK_ID: 'made-up-webhook', PAYPAL_SANDBOX_PRODUCT_ID: 'made-up-product',
+  PAYPAL_SANDBOX_PLAN_ESSENTIAL_MONTHLY: 'P-1', PAYPAL_SANDBOX_PLAN_ESSENTIAL_ANNUAL: 'P-2', PAYPAL_SANDBOX_PLAN_PRO_MONTHLY: 'P-3', PAYPAL_SANDBOX_PLAN_PRO_ANNUAL: 'P-4' })) {
+  process.env[name] = process.env[name] || value;
+}
 
 const { validateProductionSecurity } = require('../src/config/env');
 
@@ -13,7 +20,8 @@ function production(overrides = {}) {
     FRONTEND_URL: 'https://comarkers.roznahub.com',
     PUBLIC_API_URL: 'https://comarkerback.roznahub.com',
     CORS_ALLOWED_ORIGINS: 'https://comarkers.roznahub.com',
-    PAYMENT_PROVIDER: 'paypal', PAYPAL_ENV: 'sandbox',
+    // The test environment is refused in production (PayPal modes below); these tests are about the other settings.
+    PAYMENT_PROVIDER: 'paypal', PAYPAL_ENV: 'sandbox', PAYPAL_ALLOW_SANDBOX_IN_PRODUCTION: 'true',
     PAYPAL_SANDBOX_CLIENT_ID: 'sandbox-client', PAYPAL_SANDBOX_CLIENT_SECRET: 'sandbox-secret',
     PAYPAL_SANDBOX_WEBHOOK_ID: 'WH-SANDBOX', PAYPAL_SANDBOX_PRODUCT_ID: 'PROD-SANDBOX',
     PAYPAL_SANDBOX_PLAN_ESSENTIAL_MONTHLY: 'P-ESSENTIAL-MONTHLY',
@@ -41,6 +49,31 @@ describe('Phase 4 production security configuration', () => {
     ['missing provider', { PAYMENT_PROVIDER: undefined }, /PAYMENT_PROVIDER/]
   ])('fails closed for %s', (_label, values, expected) => {
     expect(() => validateProductionSecurity(production(values))).toThrow(expected);
+  });
+
+  describe('PayPal mode in production', () => {
+    const live = { PAYPAL_ENV: 'live', PAYPAL_ALLOW_SANDBOX_IN_PRODUCTION: undefined, PAYPAL_LIVE_CLIENT_ID: 'live-client', PAYPAL_LIVE_CLIENT_SECRET: 'live-hidden-value',
+      PAYPAL_LIVE_WEBHOOK_ID: 'WH-LIVE', PAYPAL_LIVE_PRODUCT_ID: 'PROD-LIVE', PAYPAL_LIVE_PLAN_ESSENTIAL_MONTHLY: 'L-1', PAYPAL_LIVE_PLAN_ESSENTIAL_ANNUAL: 'L-2',
+      PAYPAL_LIVE_PLAN_PRO_MONTHLY: 'L-3', PAYPAL_LIVE_PLAN_PRO_ANNUAL: 'L-4' };
+    const message = values => { try { validateProductionSecurity(production(values)); return ''; } catch (error) { return error.message; } };
+
+    test.each([['missing', undefined], ['empty', ''], ['false', 'false'], ['1', '1'], ['yes', 'yes']])('the sandbox is refused when the override is %s, naming the variables only', (_label, value) => {
+      const text = message({ PAYPAL_ALLOW_SANDBOX_IN_PRODUCTION: value });
+      expect(text).toContain('PAYPAL_ENV'); expect(text).toContain('PAYPAL_ALLOW_SANDBOX_IN_PRODUCTION');
+      expect(text).not.toMatch(/sandbox-client|sandbox-secret|WH-SANDBOX|mongodb/u);
+    });
+
+    test('the sandbox starts with the explicit override', () => {
+      expect(message({ PAYPAL_ALLOW_SANDBOX_IN_PRODUCTION: 'true' })).toBe('');
+    });
+
+    test.each([['switched on', 'true'], ['not switched on yet', 'false']])('live starts without the override, %s', (_label, enabled) => {
+      expect(message({ ...live, PAYPAL_LIVE_ENABLED: enabled })).toBe('');
+    });
+
+    test('the sandbox still works without the override outside production', () => {
+      expect(() => validateProductionSecurity(production({ NODE_ENV: 'development', PAYPAL_ALLOW_SANDBOX_IN_PRODUCTION: undefined }))).not.toThrow();
+    });
   });
 
   test('does not impose production-only values on local development', () => {
