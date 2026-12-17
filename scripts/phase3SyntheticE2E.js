@@ -1,4 +1,5 @@
 'use strict';
+require('./lib/productionGuard').refuseInProduction(__filename, 'creates made-up users, classes and submissions and calls the AI');
 
 const crypto = require('crypto');
 const mongoose = require('mongoose');

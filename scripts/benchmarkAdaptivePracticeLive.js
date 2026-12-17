@@ -1,4 +1,5 @@
 'use strict';
+require('./lib/productionGuard').refuseInProduction(__filename, 'makes paid AI calls');
 
 require('dotenv').config();
 const mongoose = require('mongoose');
