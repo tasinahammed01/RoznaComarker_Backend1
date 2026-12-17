@@ -7,7 +7,8 @@
 // - Fact checking is not available ("Coming soon"): it is always false, whatever is stored or sent.
 // - Saving: only teachers on the pro plan (monthly or annual), and admins, may CHANGE the settings. Anyone may save the settings an assignment
 //   already has (edit and duplicate of an assignment with custom settings keep working after a downgrade).
-// - A change applies to new grading only: it never marks an existing result out of date (canonicalResultState ignores the policy hash).
+// - A change is used by new grading. It never marks an existing result out of date by itself (canonicalResultState ignores the policy hash);
+//   the teacher may choose to re-evaluate results graded with older settings (settingsReevaluation.service.js).
 const { normalizeTeacherEvaluationPolicy } = require('./teacherEvaluationPolicy.service');
 
 const STRICTNESS = Object.freeze(['friendly', 'balanced', 'strict']);

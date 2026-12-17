@@ -110,6 +110,27 @@ test('bulk run: each recording is queued through the existing re-evaluation; the
   expect(after.body.data).toMatchObject({ state: 'ready', message: null });
 });
 
+test('a guest\'s recording beside a student\'s: both counted and queued, each charged to the teacher when stored', async () => {
+  const guest = await marked('speaker-guest');
+  await Submission.updateOne({ _id: guest.submission._id }, { $set: { submissionMode: 'guest',
+    guest: { displayName: 'Guest Speaker', normalizedEmail: 'settings.guest@example.test' } }, $unset: { student: 1 } });
+  const student = await marked('speaker-student');
+  await setSettings(STRICT);
+  const data = (await summary()).body.data;
+  expect(data).toMatchObject({ outdatedCount: 2, eligibleCount: 2, creditsNeeded: 2 });
+  expect([...data.outdatedSubmissionIds].sort()).toEqual([String(guest.submission._id), String(student.submission._id)].sort());
+  const creditsBefore = await credits();
+  const res = await start({ requestId: 'g'.repeat(32), settingsVersion: data.settingsVersion });
+  expect(res.status).toBe(202);
+  expect(res.body.data).toMatchObject({ queuedCount: 2, refusedCount: 0 });
+  expect([...res.body.data.submissionIds].sort()).toEqual([String(guest.submission._id), String(student.submission._id)].sort());
+  const queued = await Submission.findById(guest.submission._id).select('+speakingReevaluation').lean();
+  expect(queued).toMatchObject({ submissionMode: 'guest', speakingReevaluation: { active: true } });
+  for (const made of [guest, student]) expect((await run(made.recording._id, h.output({ level: 'Good' }))).status).toBe('completed');
+  expect(await credits()).toBe(creditsBefore - 2);
+  expect((await summary()).body.data.outdatedCount).toBe(0);
+});
+
 test('a re-mark that fails puts the previous result back, uncharged (the existing rollback)', async () => {
   const a = await marked('speaker-e');
   const previous = (await SubmissionFeedback.findOne({ submissionId: a.submission._id }).lean()).overallScore;
