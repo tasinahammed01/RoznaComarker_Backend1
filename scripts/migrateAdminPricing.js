@@ -1,4 +1,5 @@
 'use strict';
+if (require.main === module) require('./lib/productionGuard').refuseInProduction(__filename, 'changes plan records');
 require('dotenv').config();
 const mongoose=require('mongoose');const connectDB=require('../src/config/db');const Plan=require('../src/models/Plan');
 const ORDER=new Map([['free',0],['essential_monthly',1],['essential_annual',2],['essential',1],['pro_monthly',3],['pro_annual',4],['pro',3],['institution',5],['custom',5]]);

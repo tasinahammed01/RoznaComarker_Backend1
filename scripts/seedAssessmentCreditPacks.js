@@ -1,4 +1,5 @@
 'use strict';
+if (require.main === module) require('./lib/productionGuard').refuseInProduction(__filename, 'was a credit pack seed');
 // No commercial defaults: Admin Pricing / the existing database owns prices.
 const CreditPack = require('../src/models/CreditPack');
 const Plan = require('../src/models/Plan');

@@ -1,4 +1,5 @@
 'use strict';
+require('./lib/productionGuard').refuseInProduction(__filename, 'overwrites plan names, prices and credits');
 require('dotenv').config();
 const mongoose = require('mongoose');
 const connectDB = require('../src/config/db');

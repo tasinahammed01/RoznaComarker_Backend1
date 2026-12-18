@@ -1,3 +1,4 @@
+require('./scripts/lib/productionGuard').refuseInProduction(__filename, 'can write plans');
 require('dotenv').config({path:'.env'});
 const mongoose = require('mongoose');
 

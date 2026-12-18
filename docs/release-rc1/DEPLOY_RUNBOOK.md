@@ -239,6 +239,7 @@ Every row was booted on both trees with the same fake values, one broken conditi
 | `GOOGLE_APPLICATION_CREDENTIALS` | Not empty. `GOOGLE_CLOUD_KEY_FILE` does **not** replace it, although `.env.example` lists only that one | stops | stops | No |
 | `PAYMENT_PROVIDER` | `paypal`, any case | stops | stops | No |
 | `PAYPAL_ENV` | `sandbox` or `live` | stops | stops | No |
+| `PAYPAL_ALLOW_SANDBOX_IN_PRODUCTION` | `true` only to accept test payments on purpose | stops when `PAYPAL_ENV` is `sandbox` | stops when `PAYPAL_ENV` is `sandbox` | No |
 | `PAYPAL_<ENV>_CLIENT_ID`, `_CLIENT_SECRET` | Not empty, no legacy name | stops | stops | No |
 | `PAYPAL_<ENV>_WEBHOOK_ID`, `_PRODUCT_ID` | Not empty. Sandbox also accepts `PAYPAL_WEBHOOK_ID`, `PAYPAL_PRODUCT_ID` | stops | stops | No |
 | `PAYPAL_<ENV>_PLAN_ESSENTIAL_MONTHLY`, `_ESSENTIAL_ANNUAL`, `_PRO_MONTHLY`, `_PRO_ANNUAL` | Not empty. Sandbox also accepts `PAYPAL_ESSENTIAL_MONTHLY_PLAN_ID`, `PAYPAL_ESSENTIAL_YEARLY_PLAN_ID`, `PAYPAL_PRO_MONTHLY_PLAN_ID`, `PAYPAL_PRO_YEARLY_PLAN_ID`. The `..._ANNUAL_PLAN_ID` names in `.env.example` do **not** count | stops | stops | No |

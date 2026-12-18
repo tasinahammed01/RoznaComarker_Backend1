@@ -1,6 +1,6 @@
 const dotenv = require('dotenv');
 const path = require('path');
-const { validatePaypalRuntimeConfig } = require('./paypal');
+const { isPaypalSandbox, validatePaypalRuntimeConfig } = require('./paypal');
 
 dotenv.config({ path: path.join(__dirname, '..', '..', '.env') });
 
@@ -21,6 +21,12 @@ function paymentProvider(environment = process.env) {
   const provider = String(environment.PAYMENT_PROVIDER || '').trim().toLowerCase();
   if (provider !== 'paypal') throw new Error('PAYMENT_PROVIDER must explicitly be paypal');
   return provider;
+}
+
+/** In the PayPal sandbox no real money moves, so a live site would hand out plans and credits for nothing. Names only, never a value. */
+function assertNoSandboxPayments(environment) {
+  if (!isPaypalSandbox(environment) || String(environment.PAYPAL_ALLOW_SANDBOX_IN_PRODUCTION || '').trim().toLowerCase() === 'true') return;
+  throw new Error('PAYPAL_ENV selects the PayPal test environment in production. Use live, or set PAYPAL_ALLOW_SANDBOX_IN_PRODUCTION=true to accept test payments on purpose');
 }
 
 function validateProductionSecurity(environment = process.env) {
@@ -47,6 +53,7 @@ function validateProductionSecurity(environment = process.env) {
 
   paymentProvider(environment);
   validatePaypalRuntimeConfig(environment);
+  assertNoSandboxPayments(environment);
 }
 
 const required = [

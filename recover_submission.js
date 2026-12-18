@@ -1,3 +1,4 @@
+require('./scripts/lib/productionGuard').refuseInProduction(__filename, 're-runs the AI evaluation of one student submission and saves the result');
 const mongoose = require('mongoose');
 const Submission = require('./src/models/Submission');
 const Assignment = require('./src/models/assignment.model');

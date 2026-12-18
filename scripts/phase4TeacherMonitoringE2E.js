@@ -1,4 +1,5 @@
 'use strict';
+require('./lib/productionGuard').refuseInProduction(__filename, 'creates made-up users, classes and submissions');
 const crypto = require('crypto'); const mongoose = require('mongoose');
 const connectDB = require('../src/config/db'); const { signJwt } = require('../src/utils/jwt');
 const User = require('../src/models/user.model'); const Class = require('../src/models/class.model'); const Assignment = require('../src/models/assignment.model');

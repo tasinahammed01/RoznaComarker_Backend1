@@ -1,4 +1,5 @@
 'use strict';
+if (require.main === module) require('./lib/productionGuard').refuseInProduction(__filename, 'makes paid AI calls');
 
 require('dotenv').config({quiet:true});
 
