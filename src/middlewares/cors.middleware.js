@@ -66,7 +66,10 @@ function createCorsMiddleware() {
     credentials: false,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Guest-Token', 'X-Recovery-Session', 'Idempotency-Key'],
-    exposedHeaders: ['Content-Length', 'Content-Type']
+    exposedHeaders: ['Content-Length', 'Content-Type'],
+    // The app and the API are on different origins, so each call first asks permission (OPTIONS). Browsers may remember an allowed answer
+    // for two hours (the most Chrome accepts) instead of asking again every few seconds. A rejected origin never gets this header.
+    maxAge: 7200
   });
 }
 

@@ -167,17 +167,26 @@ app.use("/api", createGlobalRateLimiter({
 }));
 app.use("/api", createAuthenticatedTrafficLimiter({ skip: isBaselineExcludedRequest }));
 
+// Banners and avatars are stored under a new random name on each upload (upload.middleware.js chooseSafeFilename), so the bytes behind
+// one address never change and browsers may keep them for a year. Any other name in these folders keeps the default (checked each time).
+const UNIQUE_IMAGE_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.[a-z0-9]+$/i;
+const UNIQUE_IMAGES = {
+  setHeaders: (res, filePath) => {
+    if (UNIQUE_IMAGE_NAME.test(path.basename(filePath))) res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+  },
+};
+
 // Public presentation assets only. Student/teacher artifacts are served by
 // authenticated /files routes below after an ownership/relationship check.
 app.use(
   "/uploads/avatars",
   createCorsMiddleware(),
-  express.static(path.join(uploadsRoot, "avatars")),
+  express.static(path.join(uploadsRoot, "avatars"), UNIQUE_IMAGES),
 );
 app.use(
   "/uploads/class-banners",
   createCorsMiddleware(),
-  express.static(path.join(uploadsRoot, "class-banners")),
+  express.static(path.join(uploadsRoot, "class-banners"), UNIQUE_IMAGES),
 );
 app.use(
   "/uploads/flashcards",
