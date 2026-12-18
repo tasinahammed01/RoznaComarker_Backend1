@@ -121,3 +121,23 @@ test('an assignment that does not accept guests stays closed to a signed-in sess
   expect((await submitAs(student)).status).toBe(404);
   expect(await Submission.countDocuments()).toBe(0);
 });
+
+describe('a guest link that does not work tells the page why, without saying more', () => {
+  const entry = token => request(app).get(`/api/guest/assignments/${token}`);
+  test('a link that never existed or whose assignment was deleted: 404 GUEST_LINK_INVALID', async () => {
+    const unknown = await entry('no-such-token');
+    expect(unknown.status).toBe(404); expect(unknown.body.code).toBe('GUEST_LINK_INVALID');
+    await Assignment.updateOne({ _id: assignment._id }, { $set: { isActive: false } });
+    const deleted = await entry('share-token');
+    expect(deleted.status).toBe(404); expect(deleted.body.code).toBe('GUEST_LINK_INVALID');
+    expect(JSON.stringify(deleted.body)).not.toMatch(new RegExp(`${assignment.title}|${teacher.email}`, 'u'));
+  });
+  test('an assignment for class members only keeps its old answer, so the page still offers sign-in', async () => {
+    await Assignment.updateOne({ _id: assignment._id }, { $set: { allowGuestSubmission: false } });
+    const membersOnly = await entry('share-token');
+    expect(membersOnly.status).toBe(404); expect(membersOnly.body.code).not.toBe('GUEST_LINK_INVALID');
+  });
+  test('a working link still opens', async () => {
+    expect((await entry('share-token')).status).toBe(200);
+  });
+});

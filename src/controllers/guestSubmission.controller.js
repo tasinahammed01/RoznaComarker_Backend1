@@ -55,7 +55,13 @@ function endpoint(fn) {
 async function assignmentFor(qrToken) {
   if (typeof qrToken !== 'string' || qrToken.length > 128) throw access.fail(404, 'Assignment unavailable.');
   const assignment = await Assignment.findOne({ qrToken, isActive: true, allowGuestSubmission: true });
-  if (!assignment || (assignment.resourceType && assignment.resourceType !== 'essay')) throw access.fail(404, 'Guest submission is unavailable. Sign in to continue.');
+  if (!assignment) {
+    // No assignment has this link (mistyped, or the assignment was deleted): the page says the link does not work instead of asking to sign in.
+    // An assignment for class members only keeps the old answer, so a student is still sent to sign in. Nothing about the assignment is returned.
+    if (!(await Assignment.exists({ qrToken, isActive: true }))) throw access.fail(404, 'This assignment link does not work.', 'GUEST_LINK_INVALID');
+    throw access.fail(404, 'Guest submission is unavailable. Sign in to continue.');
+  }
+  if (assignment.resourceType && assignment.resourceType !== 'essay') throw access.fail(404, 'Guest submission is unavailable. Sign in to continue.');
   const classDoc = await Class.findOne(withActiveStatus({ _id: assignment.class, teacher: assignment.teacher, isActive: true }));
   const owner = classDoc && await User.findOne({ _id: assignment.teacher, role: 'teacher', isActive: { $ne: false } });
   if (!owner) throw access.fail(404, 'Assignment unavailable.');
