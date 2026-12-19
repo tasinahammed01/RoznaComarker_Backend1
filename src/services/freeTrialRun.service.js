@@ -16,13 +16,14 @@ const RUN_GRACE_MS = 5 * 60 * 1000; // a place whose submission was never saved
 const RUN_MAX_MS = 2 * 60 * 60 * 1000; // never hold a place longer than this, whatever happened to the marking
 const alive = now => ({ expiresAt: { $gt: now } });
 
+const over = () => fail(409, 'Your free result is no longer available.', 'TRIAL_EXPIRED');
 /** The try this browser and token belong to: { state: 'reserved' | 'used', ... }. Throws when there is none or its time is over. */
 async function findTry({ visitorId, token, now = new Date() }) {
   const unknown = () => fail(401, 'Please start your free try again.', 'TRIAL_SESSION_INVALID');
   if (!/^[\w-]{43}$/.test(String(token || '')) || !slots.validVisitorId(visitorId)) throw unknown();
   const session = await TrialSession.findById(slots.visitorKey(visitorId)).select('+tokenHash').lean();
   if (!session?.tokenHash || !crypto.timingSafeEqual(Buffer.from(session.tokenHash), Buffer.from(hash(token)))) throw unknown();
-  if (!['reserved', 'used'].includes(session.state) || !(session.expiresAt > now)) throw slots.expired();
+  if (!['reserved', 'used'].includes(session.state) || !(session.expiresAt > now)) throw session.state === 'used' ? over() : slots.expired();
   return session;
 }
 
@@ -118,4 +119,4 @@ async function useSlot(session, { submissionId, retentionDays, now = new Date() 
 const returnSlot = (session, submissionId) => TrialSession.updateOne({ _id: session._id, state: 'used', submissionId },
   { $set: { state: 'reserved', expiresAt: session.expiresAt }, $unset: { submissionId: 1, submittedAt: 1 } });
 
-module.exports = { findTry, takeCheck, rememberPassed, textFits, tooLong, tryStatus, hasFreePlace, takePlace, leavePlace, useSlot, returnSlot, busy };
+module.exports = { findTry, takeCheck, rememberPassed, textFits, tooLong, tryStatus, hasFreePlace, takePlace, leavePlace, useSlot, returnSlot, busy, RUN_MAX_MS };

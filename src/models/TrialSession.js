@@ -15,6 +15,7 @@ const trialSessionSchema = new mongoose.Schema({
   passedFiles: { type: [String], default: undefined }, // sha256 of the files that passed a check
   submissionId: mongoose.Schema.Types.ObjectId,
   submittedAt: Date,
+  cleanedAt: Date, // everything this try left was removed (services/freeTrialCleanup.service.js); the browser is remembered 90 days more
   counted: { type: [String], default: undefined } // the day and month counters this slot is in
 }, { versionKey: false });
 

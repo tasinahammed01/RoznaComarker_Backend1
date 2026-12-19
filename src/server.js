@@ -14,11 +14,12 @@ let assessmentRecoveryWorker;
 let teacherUploadEmailWorker;
 let audioWorker;
 let similarityWorker;
+let freeTrialCleanupWorker;
 
 const { createShutdown } = require('./services/shutdown.service');
 const shutdown = createShutdown({ getServer: () => server,
   closeBrowser: () => pdfBrowserManager.closeBrowser(),
-  stopBackground: () => { assessmentRecoveryWorker?.stop(); teacherUploadEmailWorker?.stop(); audioWorker?.stop(); similarityWorker?.stop(); },
+  stopBackground: () => { assessmentRecoveryWorker?.stop(); teacherUploadEmailWorker?.stop(); audioWorker?.stop(); similarityWorker?.stop(); freeTrialCleanupWorker?.stop(); },
   disconnect: () => require('mongoose').disconnect(), logger });
 
 process.on("SIGINT", () => shutdown("SIGINT"));
@@ -70,6 +71,8 @@ async function start() {
   audioWorker = require('./services/audio/processing').startAudioWorkerIfEnabled();
   // Similarity checks (SIMILARITY_ENABLED, default off): null while off, so nothing starts.
   similarityWorker = require('./services/similarity/worker').startSimilarityWorkerIfEnabled();
+  // Free trials whose time is over are removed every hour, also while FREE_TRIAL_ENABLED is off: what exists must still go.
+  freeTrialCleanupWorker = require('./services/freeTrialCleanup.service').startFreeTrialCleanupWorker();
   // Mail: one SMTP login check at startup (no message is sent; never blocks the start). Logs email_configuration_failed with a safe code
   // when it fails, and the admin warning shows it (mailHealth).
   void require('./services/email.service').testEmailConfig().catch(() => {});

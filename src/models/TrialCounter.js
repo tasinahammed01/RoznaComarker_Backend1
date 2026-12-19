@@ -6,7 +6,7 @@ const mongoose = require('mongoose');
 const trialCounterSchema = new mongoose.Schema({
   _id: { type: String, maxlength: 100 },
   count: { type: Number, required: true, min: 0 },
-  expiresAt: { type: Date, required: true } // not needed after this; nothing removes it yet
+  expiresAt: { type: Date, required: true } // not needed after this; the hourly cleanup removes it (services/freeTrialCleanup.service.js)
 }, { versionKey: false });
 
 module.exports = mongoose.model('TrialCounter', trialCounterSchema);

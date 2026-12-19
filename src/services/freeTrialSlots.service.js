@@ -147,4 +147,4 @@ async function capsOpen({ settings, now = new Date() }) {
 /** Whether a file check is still possible today and this month. Reads only. */
 const checksOpen = ({ settings, now = new Date() }) => allBelow(checkCounters(settings, now));
 
-module.exports = { reserve, capsOpen, checksOpen, takeCheckOfDay, visitorKey, validVisitorId, full, expired, CHECKS_PER_TRY };
+module.exports = { reserve, releaseAbandoned, capsOpen, checksOpen, takeCheckOfDay, visitorKey, validVisitorId, full, expired, CHECKS_PER_TRY };

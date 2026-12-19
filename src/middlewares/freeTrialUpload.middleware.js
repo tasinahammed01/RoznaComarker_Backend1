@@ -1,5 +1,6 @@
 'use strict';
 // The one file of a free try: 10 MB, PDF/JPG/PNG/WEBP, at most 2 pages. Everything here is free of charge and runs before any paid call.
+const crypto = require('crypto');
 const fs = require('fs/promises');
 const multer = require('multer');
 const { upload, setUploadType, validateUploadedFileSignature } = require('./upload.middleware');
@@ -15,8 +16,17 @@ const INVALID = [400, 'TRIAL_FILE_INVALID', 'We could not open this file. Choose
 const answer = (res, [status, code, message]) => res.status(status).json({ success: false, code, message });
 const removeUpload = file => (file?.path ? fs.unlink(file.path).catch(() => {}) : undefined);
 
-// The same storage and file types as every other upload, with smaller limits.
-const receive = multer({ storage: upload.storage, fileFilter: upload.fileFilter,
+// The same folder as every other upload, but a name that says "free trial": the third group of a random (version 4) UUID always starts with 4,
+// so no other upload can have such a name. The cleanup removes only files that are named like this.
+const TRIAL_FILE = /^f4ee7a1a-0000-0000-[0-9a-f]{4}-[0-9a-f]{12}\.(pdf|jpg|png|webp)$/;
+const EXTENSIONS = { 'application/pdf': 'pdf', 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
+const isTrialFile = name => TRIAL_FILE.test(String(name));
+const storage = multer.diskStorage({ destination: upload.storage.getDestination, filename: (_req, file, done) => {
+  const random = crypto.randomBytes(8).toString('hex');
+  done(null, `f4ee7a1a-0000-0000-${random.slice(0, 4)}-${random.slice(4)}.${EXTENSIONS[file.mimetype]}`);
+} });
+// The same file types as every other upload, with smaller limits.
+const receive = multer({ storage, fileFilter: upload.fileFilter,
   limits: { fileSize: MAX_MB * 1024 * 1024, files: 1, fields: 5, parts: 7 } }).single('file');
 
 async function pageCount(bytes) {
@@ -42,4 +52,4 @@ const trialUpload = [
   limitPages
 ];
 
-module.exports = { trialUpload, removeUpload, MAX_MB };
+module.exports = { trialUpload, removeUpload, isTrialFile, MAX_MB, MAX_PAGES };
