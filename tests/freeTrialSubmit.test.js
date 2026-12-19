@@ -345,7 +345,11 @@ describe('failure', () => {
     await check(who, page);
     await submit(who, page);
     expect(await settled(who)).toBe('ready');
+    await charges(); // the marking is over
     expect(paid()).toEqual({ google: 2, reader: 1, corrections: 1, rubric: 1 });
+    const doc = await Submission.findOne().lean();
+    expect(doc.semanticStatus).toBe('failed');
+    expect(doc.correctionRetry?.automaticCount || 0).toBe(0); // every other essay gets one more correction run ten seconds later
     expect(await Submission.countDocuments(recovery.dueWorkQuery(new Date(Date.now() + 7 * 86400000), recovery.workerConfig().maxAttempts))).toBe(0);
   });
   test('when the submission cannot be saved, the visitor keeps the slot, the place is free and no file or storage stays behind', async () => {

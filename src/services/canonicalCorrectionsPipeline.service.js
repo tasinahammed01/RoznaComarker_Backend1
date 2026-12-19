@@ -734,7 +734,8 @@ async function generateAndPersist(doc, { assignment = {}, force = false, correct
     categoryAudit: persistedSemanticMetrics.categoryAudit, rubricConcernCategories, categoryCoverageDisagreements });
   // One automatic correction-only retry when the correction stage failed for a reason a retry can fix. It runs after this analysis is complete,
   // never during it, and it cannot change the score or charge again (correctionStageRetry.service.js).
-  if (semanticError) await require('./correctionStageRetry.service').scheduleAutomatic(doc.constructor, doc._id, semanticError).catch(() => {});
+  // Not for a free trial: it is marked once and never paid for again.
+  if (semanticError && !doc.freeTrial) await require('./correctionStageRetry.service').scheduleAutomatic(doc.constructor, doc._id, semanticError).catch(() => {});
   return { reused: false, semanticSourceKey, semanticSucceeded: !semanticError && semanticRun?.status === 'completed',
     correctionsAvailable: !semanticError, correctionsCompleteness: semanticError ? 'none' : semanticRun?.status || 'complete',
     semanticMetrics: semanticRun?.metrics || null };
