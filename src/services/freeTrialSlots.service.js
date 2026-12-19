@@ -2,13 +2,14 @@
 // Reserves one free-trial slot BEFORE any paid work. The browser is claimed first, then its address, the month and the day are counted with
 // one conditional $inc each, so simultaneous visitors (or several server processes) can never go over a cap. A refusal gives back what it
 // took. If the server dies in between, a count can only stay too HIGH, never too low. Only keyed hashes are stored.
+// A start without an essay within 20 minutes is abandoned: the day and the month get the slot back, the address and the browser do not.
 const crypto = require('crypto');
 const TrialCounter = require('../models/TrialCounter');
 const TrialSession = require('../models/TrialSession');
 const { fail, issueToken } = require('./guestAccess.service');
 const logger = require('../utils/logger');
 
-const SESSION_MS = 2 * 60 * 60 * 1000; // how long a reserved slot may wait for its essay
+const SESSION_MS = 20 * 60 * 1000; // how long a reserved slot may wait for its essay
 const CLAIM_MS = 60 * 1000; // a start that died half-way blocks its browser for this long
 const DAY_MS = 86400000;
 const VISITOR_ID = /^[\w-]{20,64}$/;
@@ -25,6 +26,7 @@ function periods(now) {
   const [year, monthNumber] = month.split('-').map(Number);
   return { day, month, dayEnds: new Date(Date.parse(`${day}T00:00:00Z`) + 3 * DAY_MS), monthEnds: new Date(Date.UTC(year, monthNumber, 3)) };
 }
+const expired = () => fail(409, 'Your free try has ended because no essay was sent within 20 minutes. Create a free account to continue.', 'TRIAL_EXPIRED');
 const dayId = now => `day:${periods(now).day}`;
 const monthId = now => `month:${periods(now).month}`;
 
@@ -47,22 +49,35 @@ async function claimVisitor(visitorKey, now) {
     { $set: { tokenHash: issued.accessHash } }, { new: true }).lean();
   if (resumed) return { resumed: { token: issued.token, expiresAt: resumed.expiresAt } };
 
-  // An abandoned start, or a slot that expired unused: start over (this needs a new slot).
-  const taken = await TrialSession.findOneAndUpdate({ _id: visitorKey, $or: [
-    { state: 'claiming', claimedAt: { $lte: new Date(now.getTime() - CLAIM_MS) } }, { state: 'reserved', expiresAt: { $lte: now } }] },
-  { $set: claim, $unset: { tokenHash: 1, expiresAt: 1 } }).lean();
+  // A start that died half-way: start over.
+  const taken = await TrialSession.findOneAndUpdate({ _id: visitorKey, state: 'claiming', claimedAt: { $lte: new Date(now.getTime() - CLAIM_MS) } },
+    { $set: claim }).lean();
   if (taken) return { claimId };
-  if (await TrialSession.exists({ _id: visitorKey, state: 'used' })) throw fail(409, 'You have already used your free try.', 'TRIAL_ALREADY_USED');
+  const session = await TrialSession.findById(visitorKey).lean();
+  if (session?.state === 'used') throw fail(409, 'You have already used your free try.', 'TRIAL_ALREADY_USED');
+  if (session?.state === 'abandoned' || (session?.state === 'reserved' && session.expiresAt <= now)) throw expired();
   throw fail(409, 'Your free try is already starting. Please try again in a minute.', 'TRIAL_STARTING');
 }
+
+const uncount = ids => TrialCounter.updateMany({ _id: { $in: ids }, count: { $gt: 0 } }, { $inc: { count: -1 } });
 
 /** Removes this start's own claim, then gives its counts back. If the claim cannot be removed the counts stay (too high is the safe side). */
 async function giveBack(visitorKey, claimId, taken) {
   try {
     await TrialSession.deleteOne({ _id: visitorKey, claimId });
-    if (taken.length) await TrialCounter.updateMany({ _id: { $in: taken }, count: { $gt: 0 } }, { $inc: { count: -1 } });
+    if (taken.length) await uncount(taken);
   } catch (error) {
     logger.warn({ event: 'free_trial_slot_not_returned', errorName: error?.name || 'Error' });
+  }
+}
+
+/** Gives the day and the month back the slots of starts that ended without an essay. Marking each one first gives it back once only. */
+async function releaseAbandoned(now) {
+  for (;;) {
+    const session = await TrialSession.findOneAndUpdate({ state: 'reserved', expiresAt: { $lte: now } },
+      { $set: { state: 'abandoned' }, $unset: { tokenHash: 1 } }).lean();
+    if (!session) return;
+    await uncount(session.counted || []);
   }
 }
 
@@ -78,6 +93,7 @@ async function reserve({ visitorId, ip, settings, now = new Date() }) {
 
   const taken = [];
   try {
+    await capsOpen({ settings, now }); // when full, this first gives back abandoned slots
     for (const step of [
       { id: ipId, cap: settings.perIpDaily, expiresAt: dayEnds, refuse: ['Too many free tries from your network today. Please try again tomorrow.', 'TRIAL_ADDRESS_LIMIT'] },
       { id: monthId(now), cap: settings.monthlyCap, expiresAt: monthEnds, refuse: ['All free tries are used for now. Please try again later.', 'TRIAL_FULL'] },
@@ -88,7 +104,8 @@ async function reserve({ visitorId, ip, settings, now = new Date() }) {
     }
     const { token, accessHash } = issueToken();
     const expiresAt = new Date(now.getTime() + SESSION_MS);
-    const saved = await TrialSession.updateOne({ _id: visitorKey, claimId, state: 'claiming' }, { $set: { state: 'reserved', tokenHash: accessHash, expiresAt } });
+    const saved = await TrialSession.updateOne({ _id: visitorKey, claimId, state: 'claiming' },
+      { $set: { state: 'reserved', tokenHash: accessHash, expiresAt, counted: [monthId(now), dayId(now)] } });
     if (!saved.matchedCount) throw fail(409, 'Your free try is already starting. Please try again in a minute.', 'TRIAL_STARTING');
     return { token, expiresAt };
   } catch (error) {
@@ -97,11 +114,16 @@ async function reserve({ visitorId, ip, settings, now = new Date() }) {
   }
 }
 
-/** Whether today and this month still have room. Reads only. */
+/** Whether today and this month still have room. Reads only, unless they are full: then it gives back abandoned slots and looks again. */
 async function capsOpen({ settings, now = new Date() }) {
-  const rows = await TrialCounter.find({ _id: { $in: [dayId(now), monthId(now)] } }).lean();
-  const used = id => rows.find(row => row._id === id)?.count || 0;
-  return used(dayId(now)) < settings.dailyCap && used(monthId(now)) < settings.monthlyCap;
+  const look = async () => {
+    const rows = await TrialCounter.find({ _id: { $in: [dayId(now), monthId(now)] } }).lean();
+    const used = id => rows.find(row => row._id === id)?.count || 0;
+    return used(dayId(now)) < settings.dailyCap && used(monthId(now)) < settings.monthlyCap;
+  };
+  if (await look()) return true;
+  await releaseAbandoned(now);
+  return look();
 }
 
 module.exports = { reserve, capsOpen };
