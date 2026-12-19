@@ -25,6 +25,8 @@ beforeEach(async () => {
   await clearDatabase();
   await seedTestPlans();
   demo = await classWithEssay({ label: 'demo' });
+  await Assignment.updateOne({ _id: demo.assignment._id }, { $set: { rubrics: { criteria: [{ name: 'Ideas', weight: 100, levels: [
+    { title: 'Strong', score: 10, description: 'Clear.' }, { title: 'Weak', score: 4, description: 'Unclear.' }] }] } } });
   process.env.FREE_TRIAL_ENABLED = 'true';
   process.env.FREE_TRIAL_ASSIGNMENT_ID = String(demo.assignment._id);
 });
@@ -55,7 +57,7 @@ test('when today is full, status says not available and a start is refused in pl
   expect(await status()).toEqual({ enabled: true, available: false });
   const res = await start();
   expect([res.status, res.body.code]).toEqual([429, 'TRIAL_FULL']);
-  expect(res.body.message).toMatch(/free tries/i);
+  expect(res.body.message).toBe("Today's free tries are used up. Try again tomorrow or create a free account.");
 });
 
 test('the address comes from the trusted proxy: one address gets 3 tries, and an invented address in front changes nothing', async () => {
@@ -86,6 +88,7 @@ test.each([
   ['the demo assignment is closed', () => Assignment.updateOne({ _id: demo.assignment._id }, { $set: { isActive: false } })],
   ['the demo assignment also accepts ordinary guests', () => Assignment.updateOne({ _id: demo.assignment._id }, { $set: { allowGuestSubmission: true } })],
   ['the demo assignment is not an essay', () => Assignment.updateOne({ _id: demo.assignment._id }, { $set: { resourceType: 'worksheet' } })],
+  ['the demo assignment has no complete rubric', () => Assignment.updateOne({ _id: demo.assignment._id }, { $unset: { rubrics: 1, rubric: 1 } })],
   ['the demo teacher is deactivated', () => User.updateOne({ _id: demo.teacher.user._id }, { $set: { isActive: false } })],
   ['the assignment does not exist', () => { process.env.FREE_TRIAL_ASSIGNMENT_ID = '507f1f77bcf86cd799439011'; }]
 ])('%s: not available, and a start counts nothing', async (_name, change) => {
@@ -96,10 +99,11 @@ test.each([
   await nothingCounted();
 });
 
-test('no credits left for the demo teacher: refused before a slot is counted', async () => {
+test('no credits left for the demo teacher: told like a full day, before a slot is counted', async () => {
   jest.spyOn(credits, 'canRunAssessment').mockResolvedValue({ allowed: false, availableCredits: 0 });
   const res = await start();
-  expect([res.status, res.body.code]).toEqual([503, 'TRIAL_UNAVAILABLE']);
+  expect([res.status, res.body.code]).toEqual([429, 'TRIAL_FULL']);
+  expect(res.body.message).toBe("Today's free tries are used up. Try again tomorrow or create a free account.");
   await nothingCounted();
 });
 
@@ -115,6 +119,5 @@ test('a missing browser id is 400', async () => {
 });
 
 test('routes that come later are still 404 with the trial on', async () => {
-  expect((await request(app).post('/api/trial/submit').send({})).status).toBe(404);
   expect((await request(app).get('/api/trial/result')).status).toBe(404);
 });

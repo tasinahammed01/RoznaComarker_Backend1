@@ -13,6 +13,8 @@ const SESSION_MS = 20 * 60 * 1000; // how long a reserved slot may wait for its 
 const CLAIM_MS = 60 * 1000; // a start that died half-way blocks its browser for this long
 const DAY_MS = 86400000;
 const VISITOR_ID = /^[\w-]{20,64}$/;
+// Paid file checks. An abandoned start gives its slot back, so the checks have their own ceiling: what the caps allow at most.
+const CHECKS_PER_TRY = 3;
 
 function keyed(kind, value) {
   const secret = process.env.RATE_LIMIT_HASH_SECRET || process.env.JWT_SECRET;
@@ -27,8 +29,14 @@ function periods(now) {
   return { day, month, dayEnds: new Date(Date.parse(`${day}T00:00:00Z`) + 3 * DAY_MS), monthEnds: new Date(Date.UTC(year, monthNumber, 3)) };
 }
 const expired = () => fail(409, 'Your free try has ended because no essay was sent within 20 minutes. Create a free account to continue.', 'TRIAL_EXPIRED');
+const full = () => fail(429, "Today's free tries are used up. Try again tomorrow or create a free account.", 'TRIAL_FULL');
+const validVisitorId = value => typeof value === 'string' && VISITOR_ID.test(value);
+const visitorKey = visitorId => keyed('visitor', visitorId);
 const dayId = now => `day:${periods(now).day}`;
 const monthId = now => `month:${periods(now).month}`;
+const checkCounters = (settings, now) => [
+  { id: `checks:${dayId(now)}`, cap: settings.dailyCap * CHECKS_PER_TRY, expiresAt: periods(now).dayEnds },
+  { id: `checks:${monthId(now)}`, cap: settings.monthlyCap * CHECKS_PER_TRY, expiresAt: periods(now).monthEnds }];
 
 /** Adds one to a counter only while it is below its cap. */
 async function take({ id, cap, expiresAt }) {
@@ -81,49 +89,62 @@ async function releaseAbandoned(now) {
   }
 }
 
+/** Counts one paid file check for the day and the month. False when either is used up. */
+async function takeCheckOfDay({ settings, now }) {
+  const [day, month] = checkCounters(settings, now);
+  if (!(await take(month))) return false;
+  if (await take(day)) return true;
+  await uncount([month.id]);
+  return false;
+}
+
 /** { token, expiresAt } for one free try, or throws an error with statusCode and code. Only the hash of the token is stored. */
 async function reserve({ visitorId, ip, settings, now = new Date() }) {
-  if (typeof visitorId !== 'string' || !VISITOR_ID.test(visitorId)) throw fail(400, 'Please reload the page and try again.', 'TRIAL_VISITOR_INVALID');
+  if (!validVisitorId(visitorId)) throw fail(400, 'Please reload the page and try again.', 'TRIAL_VISITOR_INVALID');
   const { day, dayEnds, monthEnds } = periods(now);
-  const visitorKey = keyed('visitor', visitorId);
+  const key = visitorKey(visitorId);
   const ipId = `ip:${day}:${keyed(`ip:${day}`, ip)}`;
 
-  const { claimId, resumed } = await claimVisitor(visitorKey, now);
+  const { claimId, resumed } = await claimVisitor(key, now);
   if (resumed) return resumed;
 
   const taken = [];
   try {
-    await capsOpen({ settings, now }); // when full, this first gives back abandoned slots
+    if (!(await capsOpen({ settings, now }))) throw full(); // when full, this first gives back abandoned slots
     for (const step of [
-      { id: ipId, cap: settings.perIpDaily, expiresAt: dayEnds, refuse: ['Too many free tries from your network today. Please try again tomorrow.', 'TRIAL_ADDRESS_LIMIT'] },
-      { id: monthId(now), cap: settings.monthlyCap, expiresAt: monthEnds, refuse: ['All free tries are used for now. Please try again later.', 'TRIAL_FULL'] },
-      { id: dayId(now), cap: settings.dailyCap, expiresAt: dayEnds, refuse: ['All free tries are used for now. Please try again later.', 'TRIAL_FULL'] }
+      { id: ipId, cap: settings.perIpDaily, expiresAt: dayEnds, refuse: () => fail(429, 'Too many free tries from your network today. Please try again tomorrow.', 'TRIAL_ADDRESS_LIMIT') },
+      { id: monthId(now), cap: settings.monthlyCap, expiresAt: monthEnds, refuse: full },
+      { id: dayId(now), cap: settings.dailyCap, expiresAt: dayEnds, refuse: full }
     ]) {
-      if (!(await take(step))) throw fail(429, ...step.refuse);
+      if (!(await take(step))) throw step.refuse();
       taken.push(step.id);
     }
     const { token, accessHash } = issueToken();
     const expiresAt = new Date(now.getTime() + SESSION_MS);
-    const saved = await TrialSession.updateOne({ _id: visitorKey, claimId, state: 'claiming' },
+    const saved = await TrialSession.updateOne({ _id: key, claimId, state: 'claiming' },
       { $set: { state: 'reserved', tokenHash: accessHash, expiresAt, counted: [monthId(now), dayId(now)] } });
     if (!saved.matchedCount) throw fail(409, 'Your free try is already starting. Please try again in a minute.', 'TRIAL_STARTING');
     return { token, expiresAt };
   } catch (error) {
-    await giveBack(visitorKey, claimId, taken);
+    await giveBack(key, claimId, taken);
     throw error;
   }
 }
 
-/** Whether today and this month still have room. Reads only, unless they are full: then it gives back abandoned slots and looks again. */
+async function allBelow(limits) {
+  const rows = await TrialCounter.find({ _id: { $in: limits.map(limit => limit.id) } }).lean();
+  return limits.every(({ id, cap }) => (rows.find(row => row._id === id)?.count || 0) < cap);
+}
+
+/** Whether today and this month still have room for a start and a file check. Reads only, unless they are full: then it gives back abandoned slots and looks again. */
 async function capsOpen({ settings, now = new Date() }) {
-  const look = async () => {
-    const rows = await TrialCounter.find({ _id: { $in: [dayId(now), monthId(now)] } }).lean();
-    const used = id => rows.find(row => row._id === id)?.count || 0;
-    return used(dayId(now)) < settings.dailyCap && used(monthId(now)) < settings.monthlyCap;
-  };
+  const look = () => allBelow([{ id: dayId(now), cap: settings.dailyCap }, { id: monthId(now), cap: settings.monthlyCap }, ...checkCounters(settings, now)]);
   if (await look()) return true;
   await releaseAbandoned(now);
   return look();
 }
 
-module.exports = { reserve, capsOpen };
+/** Whether a file check is still possible today and this month. Reads only. */
+const checksOpen = ({ settings, now = new Date() }) => allBelow(checkCounters(settings, now));
+
+module.exports = { reserve, capsOpen, checksOpen, takeCheckOfDay, visitorKey, validVisitorId, full, expired, CHECKS_PER_TRY };

@@ -11,6 +11,10 @@ const trialSessionSchema = new mongoose.Schema({
   claimedAt: { type: Date, required: true },
   tokenHash: { type: String, maxlength: 64, select: false },
   expiresAt: Date,
+  imageChecks: { type: Number, min: 0 }, // paid file checks used, at most 3
+  passedFiles: { type: [String], default: undefined }, // sha256 of the files that passed a check
+  submissionId: mongoose.Schema.Types.ObjectId,
+  submittedAt: Date,
   counted: { type: [String], default: undefined } // the day and month counters this slot is in
 }, { versionKey: false });
 
