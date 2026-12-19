@@ -18,7 +18,7 @@ const fs = require('fs');
 const path = require('path');
 const request = require('supertest');
 const sharp = require('sharp');
-const { PDFDocument } = require('pdf-lib');
+const { PDFDocument, StandardFonts } = require('pdf-lib');
 
 const network = jest.fn(() => { throw new Error('REAL_NETWORK_CALL_BLOCKED'); });
 const originalFetch = globalThis.fetch;
@@ -289,6 +289,87 @@ describe('limits before any paid call', () => {
     expect(answered(await submit(who, page))).toEqual([422, 'TRIAL_CHECK_NEEDED']);
     expect(paid()).toEqual(before);
     expect(await Submission.countDocuments()).toBe(0);
+    expect(storedUploads()).toEqual([]);
+  });
+});
+
+describe('a text that is too long', () => {
+  const TOO_LONG = 'This text is too long for a free try, please upload a shorter one.';
+  const WORD = ['Students ', 'often ', 'share ', 'their ', 'notes ', 'after ', 'class ', 'with ', 'good ', 'friends. '];
+  const wordsOf = count => Array.from({ length: count }, (_, i) => WORD[i % WORD.length]).join('').trim();
+  /** The reader returns this text, ten words on a line. */
+  function reads(text) {
+    const lines = text.match(/(?:\S+\s*){1,10}/gu).map(line => line.trim());
+    gateway.providerAttempt.mockImplementation(async o => ({ returnedModel: o.entry.model, content: JSON.stringify({ version: contract.VERSION, uncertainties: [],
+      activeTranscript: lines.join('\n'), physicalLines: lines.map(line => ({ segments: [{ classification: 'STUDENT_ACTIVE_TEXT', text: line, confidence: 1 }] })) }) }));
+  }
+  async function refused(who, bytes, ...rest) {
+    const res = await check(who, bytes, ...rest);
+    expect([...answered(res), res.body.message]).toEqual([422, 'TRIAL_TEXT_TOO_LONG', TOO_LONG]);
+    expect(res.body.data).toEqual({ checksLeft: 2 });
+    expectClean(res);
+    const before = paid();
+    expect(before).toMatchObject({ corrections: 0, rubric: 0 });
+    expect(answered(await submit(who, bytes, ...rest))).toEqual([422, 'TRIAL_CHECK_NEEDED']);
+    expect(paid()).toEqual(before);
+    expect(await Submission.countDocuments()).toBe(0);
+    expect(storedUploads()).toEqual([]);
+    expect((await mine(who)).body.data.status).toBe('reserved'); // a shorter text may still be sent
+  }
+  test('601 words: told at the file check, no correction or scoring call, and a shorter text can still be sent', async () => {
+    const who = await visitor(), short = await photo();
+    reads(wordsOf(601));
+    await refused(who, await photo());
+    expect(paid()).toEqual(CHECKED);
+    reads(ESSAY);
+    expect((await check(who, short)).body.data).toMatchObject({ status: 'ready', checksLeft: 1 });
+    expect((await submit(who, short)).status).toBe(202);
+    expect(await settled(who)).toBe('ready');
+  });
+  test('exactly 600 words is accepted', async () => {
+    reads(wordsOf(600));
+    const who = await visitor(), page = await photo();
+    expect((await check(who, page)).body.data.status).toBe('ready');
+    expect((await submit(who, page)).status).toBe(202);
+    expect(await settled(who)).toBe('ready');
+  });
+  test('FREE_TRIAL_MAX_WORDS sets the limit, and the pages are counted together', async () => {
+    process.env.FREE_TRIAL_MAX_WORDS = '50';
+    reads(wordsOf(30));
+    expect((await check(await visitor(), await photo())).body.data.status).toBe('ready');
+    await refused(await visitor(), await pdf(2), 'essay.pdf', 'application/pdf');
+  });
+  test('words without spaces between them do not get around the limit', async () => {
+    reads(Array.from({ length: 100 }, () => 'student/'.repeat(8)).join(' '));
+    await refused(await visitor(), await photo());
+  });
+  test('a typed PDF is counted from its own text, without a handwriting read', async () => {
+    process.env.FREE_TRIAL_MAX_WORDS = '50';
+    const doc = await PDFDocument.create(), font = await doc.embedFont(StandardFonts.Helvetica), page = doc.addPage([595, 842]);
+    wordsOf(60).match(/(?:\S+\s*){1,10}/gu).forEach((line, i) => page.drawText(line.trim(), { x: 50, y: 780 - i * 30, size: 14, font }));
+    page.drawRectangle({ x: 50, y: 60, width: 480, height: 420 }); // enough ink for the basic picture check
+    await refused(await visitor(), Buffer.from(await doc.save()), 'typed.pdf', 'application/pdf');
+    expect(paid().reader).toBe(0);
+  });
+  test('the submit counts again: a limit lowered after the check is kept, and the visitor keeps the slot', async () => {
+    const who = await visitor(), page = await photo();
+    reads(wordsOf(100));
+    await check(who, page);
+    const before = paid();
+    process.env.FREE_TRIAL_MAX_WORDS = '50';
+    const res = await submit(who, page);
+    expect([...answered(res), res.body.message]).toEqual([422, 'TRIAL_TEXT_TOO_LONG', TOO_LONG]);
+    expect(paid()).toEqual(before);
+    expect(await Submission.countDocuments()).toBe(0);
+    expect(storedUploads()).toEqual([]);
+    expect((await mine(who)).body.data.status).toBe('reserved');
+  });
+  test('a reader that shows the text only during marking cannot be used for a trial: not available, before the upload', async () => {
+    const who = await visitor(), page = await photo();
+    process.env.OCR_SOURCE_MODE = 'legacy';
+    expect((await request(app).get('/api/trial/status')).body.data).toEqual({ enabled: true, available: false });
+    for (const door of [check, submit]) expect(answered(await door(who, page))).toEqual([503, 'TRIAL_UNAVAILABLE']);
+    expect(paid()).toEqual(NOTHING);
     expect(storedUploads()).toEqual([]);
   });
 });

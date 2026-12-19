@@ -28,11 +28,12 @@ beforeEach(async () => {
   await Assignment.updateOne({ _id: demo.assignment._id }, { $set: { rubrics: { criteria: [{ name: 'Ideas', weight: 100, levels: [
     { title: 'Strong', score: 10, description: 'Clear.' }, { title: 'Weak', score: 4, description: 'Unclear.' }] }] } } });
   process.env.FREE_TRIAL_ENABLED = 'true';
+  process.env.OCR_SOURCE_MODE = 'gpt_vision_exact';
   process.env.FREE_TRIAL_ASSIGNMENT_ID = String(demo.assignment._id);
 });
 afterEach(() => {
   jest.restoreAllMocks();
-  for (const name of Object.keys(process.env)) if (name.startsWith('FREE_TRIAL_')) delete process.env[name];
+  for (const name of Object.keys(process.env)) if (name.startsWith('FREE_TRIAL_') || name === 'OCR_SOURCE_MODE') delete process.env[name];
 });
 const start = (visitorId = crypto.randomUUID(), ip = `198.51.100.${++ipSeq}`) =>
   request(app).post('/api/trial/start').set('X-Forwarded-For', ip).send({ visitorId });

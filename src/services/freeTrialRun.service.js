@@ -2,6 +2,7 @@
 // One free try between its slot and its result: who holds the slot, how many image checks are left, how many trials are being marked, and
 // what the visitor may be told. Every step that leads to a paid call is one conditional update, so two requests can never both pass.
 const crypto = require('crypto');
+const SourceFidelityEvidence = require('../models/SourceFidelityEvidence');
 const Submission = require('../models/Submission');
 const TrialRun = require('../models/TrialRun');
 const TrialSession = require('../models/TrialSession');
@@ -41,6 +42,17 @@ async function takeCheck(session, { settings, now = new Date() }) {
 
 /** Remembers a file that passed, so exactly these bytes can be submitted without reading them again. */
 const rememberPassed = (session, fileSha) => TrialSession.updateOne({ _id: session._id, tokenHash: session.tokenHash }, { $addToSet: { passedFiles: fileSha } });
+
+const CHARS_PER_WORD = 8; // more than ordinary writing needs (about 6 with the space), so text without spaces cannot get around the limit
+const tooLong = () => fail(422, 'This text is too long for a free try, please upload a shorter one.', 'TRIAL_TEXT_TOO_LONG');
+/** Whether the text read from all pages is within the limit. It reads the saved readings of the file check, the same ones marking uses. */
+async function textFits(bindings, maxWords) {
+  const readings = await SourceFidelityEvidence.find({ _id: { $in: bindings.map(binding => binding.key) } }).select('+payload').lean();
+  const pages = bindings.map(binding => readings.find(reading => String(reading._id) === binding.key)?.payload?.primary?.activeTranscript);
+  if (!pages.length || pages.some(page => typeof page !== 'string')) throw new Error('The reading of a checked page is missing.');
+  const text = pages.join('\n');
+  return (text.match(/\S+/gu) || []).length <= maxWords && text.length <= maxWords * CHARS_PER_WORD;
+}
 
 /**
  * ready, failed or processing. A trial is marked once: it is created with one attempt left, so when that attempt holds no live lease
@@ -107,4 +119,4 @@ async function useSlot(session, { submissionId, retentionDays, now = new Date() 
 const returnSlot = (session, submissionId) => TrialSession.updateOne({ _id: session._id, state: 'used', submissionId },
   { $set: { state: 'reserved', expiresAt: session.expiresAt }, $unset: { submissionId: 1, submittedAt: 1 } });
 
-module.exports = { findTry, takeCheck, rememberPassed, tryStatus, hasFreePlace, takePlace, leavePlace, useSlot, returnSlot, busy };
+module.exports = { findTry, takeCheck, rememberPassed, textFits, tooLong, tryStatus, hasFreePlace, takePlace, leavePlace, useSlot, returnSlot, busy };

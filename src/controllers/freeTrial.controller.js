@@ -21,6 +21,7 @@ const humanCheck = require('../services/freeTrialHumanCheck.service');
 const runs = require('../services/freeTrialRun.service');
 const slots = require('../services/freeTrialSlots.service');
 const { fail } = require('../services/guestAccess.service');
+const { mode: readerMode } = require('../services/hybridSource/contract');
 const logger = require('../utils/logger');
 
 const UNAVAILABLE = 'The free trial is not available right now.';
@@ -31,8 +32,10 @@ function unavailable(reason) {
 }
 
 /** The demo assignment with its class and owner, or null. It must be an active essay that does NOT accept ordinary guests, with a complete
- *  rubric (without one, marking would pay for an extra call to write a rubric). */
+ *  rubric (without one, marking would pay for an extra call to write a rubric). Only with the reader that shows the text at the file check:
+ *  with any other one a text that is too long would be found out only during marking. */
 async function demoContext(assignmentId) {
+  if (readerMode() !== 'gpt_vision_exact') return null;
   const assignment = await Assignment.findOne({ _id: assignmentId, isActive: true, allowGuestSubmission: { $ne: true } });
   if (!assignment || assignmentType(assignment) !== 'essay' || normalizeAssignmentRubric(assignment).status !== 'valid') return null;
   const classDoc = await Class.findOne(withActiveStatus({ _id: assignment.class, teacher: assignment.teacher, isActive: true }));
@@ -131,7 +134,14 @@ const imageCheck = endpoint('check', async (req, res) => {
   res.json = async body => {
     res.json = json;
     const result = body?.data || {};
-    if (result.ready === true) { await runs.rememberPassed(req.trial, sha); return reply('ready', checksLeft, 'Your file is ready to send.'); }
+    if (result.ready === true) {
+      if (!(await runs.textFits(req.freeTrialSource.bindings, readSettings().settings.maxWords))) {
+        const { statusCode, code, message } = runs.tooLong();
+        return res.status(statusCode).json({ success: false, code, message, data: { checksLeft } });
+      }
+      await runs.rememberPassed(req.trial, sha);
+      return reply('ready', checksLeft, 'Your file is ready to send.');
+    }
     const problem = result.checks?.find(check => check.required && check.status !== 'pass');
     const unavailable = problem?.status !== 'fail';
     return reply(unavailable ? 'try_again' : 'needs_attention', checksLeft, problem?.message || 'We could not check this file. Please try again.');
@@ -144,11 +154,10 @@ const submit = endpoint('submit', async (req, res) => {
   const { settings } = readSettings(), { trial, file, demo: { assignment, classDoc, owner } } = req;
   const sha = await fileSha(file);
   if (!trial.passedFiles?.includes(sha)) throw fail(422, 'Please check this file first.', 'TRIAL_CHECK_NEEDED');
-  if (require('../services/hybridSource/contract').mode() === 'gpt_vision_exact') {
-    // run: false only finds the reading the check has already paid for.
-    const source = require('../services/gptVisionExact/preflight');
-    file.gptSourcePreflight = await source.checkPages(await source.pagesFor(file), sourceOf(trial, req.demo), { run: false });
-  }
+  // run: false only finds the reading the check has already paid for.
+  const source = require('../services/gptVisionExact/preflight');
+  file.gptSourcePreflight = await source.checkPages(await source.pagesFor(file), sourceOf(trial, req.demo), { run: false });
+  if (!(await runs.textFits(file.gptSourcePreflight.bindings, settings.maxWords))) throw runs.tooLong();
   const submissionId = new mongoose.Types.ObjectId(), ocrJobId = new mongoose.Types.ObjectId().toString(), now = new Date(), megabytes = bytesToMB(file.size);
   let stored = null, storage = false, used = false;
   await runs.takePlace({ submissionId, max: settings.maxRunning, now });

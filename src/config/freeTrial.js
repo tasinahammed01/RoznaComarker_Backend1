@@ -8,7 +8,8 @@ const NUMBERS = Object.freeze([
   ['monthlyCap', 'FREE_TRIAL_MONTHLY_CAP', 300, 0, 100000],
   ['perIpDaily', 'FREE_TRIAL_PER_IP_DAILY', 3, 1, 1000],
   ['maxRunning', 'FREE_TRIAL_MAX_RUNNING', 2, 1, 20],
-  ['retentionDays', 'FREE_TRIAL_RETENTION_DAYS', 7, 1, 90]
+  ['retentionDays', 'FREE_TRIAL_RETENTION_DAYS', 7, 1, 90],
+  ['maxWords', 'FREE_TRIAL_MAX_WORDS', 600, 50, 2000]
 ]);
 
 /** { settings, issues }. A value that is not a whole number in range keeps the default; issues holds names only, never a value. */
