@@ -19,6 +19,7 @@ const studentIdentity = require('../services/studentTeacherIdentity.service');
 const email = require('../services/email.service');
 const logger = require('../utils/logger');
 const { withActiveStatus } = require('../services/classLifecycle.service');
+const { readSettings } = require('../config/freeTrial');
 
 const ok = (res, data) => res.json({ success: true, data });
 // Essay similarity notice (config/essaySimilarityNotice.js): stored only when the upload page showed this exact version and the feature is on.
@@ -61,7 +62,9 @@ async function assignmentFor(qrToken) {
     if (!(await Assignment.exists({ qrToken, isActive: true }))) throw access.fail(404, 'This assignment link does not work.', 'GUEST_LINK_INVALID');
     throw access.fail(404, 'Guest submission is unavailable. Sign in to continue.');
   }
-  if (assignment.resourceType && assignment.resourceType !== 'essay') throw access.fail(404, 'Guest submission is unavailable. Sign in to continue.');
+  // The free trial's demo assignment has its own limits: it never opens through an ordinary guest link, even if guests were switched on for it.
+  const isDemo = String(assignment._id) === readSettings().settings.assignmentId;
+  if (isDemo || (assignment.resourceType && assignment.resourceType !== 'essay')) throw access.fail(404, 'Guest submission is unavailable. Sign in to continue.');
   const classDoc = await Class.findOne(withActiveStatus({ _id: assignment.class, teacher: assignment.teacher, isActive: true }));
   const owner = classDoc && await User.findOne({ _id: assignment.teacher, role: 'teacher', isActive: { $ne: false } });
   if (!owner) throw access.fail(404, 'Assignment unavailable.');

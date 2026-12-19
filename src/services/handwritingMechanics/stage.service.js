@@ -41,7 +41,8 @@ function settings(env = process.env) {
 }
 
 const isExact = doc => require('../../utils/sourceFidelity').isExact(doc);
-const applies = (doc, env = process.env) => settings(env).enabled && isExact(doc);
+// Never for a free trial: no extra paid check.
+const applies = (doc, env = process.env) => settings(env).enabled && isExact(doc) && !doc.freeTrial;
 
 /** What goes into correctionSourceHash: null (nothing added, hash unchanged) unless the check applies to this essay. */
 function hashIdentity(doc, env = process.env) {
@@ -104,7 +105,7 @@ const inactive = status => ({ done: Promise.resolve(), stop() {}, settle: async 
  */
 function start({ doc, transcript, pages, transcriptComplete, env = process.env, deps: injected = {} } = {}) {
   const s = settings(env);
-  if (!s.enabled || !isExact(doc)) return inactive('disabled');
+  if (!applies(doc, env)) return inactive('disabled');
   const deps = { loadFile: id => require('../../models/File').findById(id).select('path rasterHash width height').lean(),
     readFile: file => require('fs/promises').readFile(file), logger: require('../../utils/logger'), now: Date.now, ...injected };
   if (!deps.providerAttempt) deps.providerAttempt = options => require('../aiGateway.service').providerAttempt(options);

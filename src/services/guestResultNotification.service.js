@@ -28,7 +28,7 @@ async function run({ batchSize = 10 } = {}) {
   if (pauseLogged) logger.info({ event: 'guest_result_email_resumed' });
   pauseLogged = false;
   const now = new Date();
-  const candidates = await Submission.find({ submissionMode: 'guest', assessmentStatus: 'complete', ...NOT_TEACHER_UPLOAD,
+  const candidates = await Submission.find({ submissionMode: 'guest', assessmentStatus: 'complete', ...NOT_TEACHER_UPLOAD, freeTrial: { $ne: true },
     'guest.revokedAt': null, 'guest.resultEmailSentAt': null,
     $and: [
       { $or: [{ 'guest.resultEmailLeaseUntil': null }, { 'guest.resultEmailLeaseUntil': { $lte: now } }] },

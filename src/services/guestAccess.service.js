@@ -73,6 +73,8 @@ async function requireGuestAccess(req, res, next) {
     req.guestSubmission = !guestToken && portalSession && ['GET', 'HEAD'].includes(req.method)
       ? await require('./recoveryPortal.service').submissionForSession(req.params.submissionId, portalSession)
       : await authorize(req.params.submissionId, guestToken);
+    // A free trial is never opened by the ordinary guest routes, whatever token it carries.
+    if (req.guestSubmission.freeTrial) throw fail(404, 'Results unavailable.');
     // Work a teacher uploaded is readable through its link even when the assignment does not accept guest submissions.
     const teacherUpload = await Submission.exists({ _id: req.guestSubmission._id, 'teacherUpload.uploadedBy': { $exists: true } });
     const assignment = await require('../models/assignment.model').findOne({ _id: req.guestSubmission.assignment, isActive: true,
