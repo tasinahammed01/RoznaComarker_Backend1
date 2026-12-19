@@ -1,0 +1,303 @@
+'use strict';
+// The free trial, commit B5: only the first part of a text is marked, and the visitor gets that part with its corrections and nothing else.
+// Through the real routes, upload, stored reading, marking pipeline and recovery worker. Only the paid providers are fakes. Invented text only.
+process.env.JWT_SECRET = 'free-trial-result-secret';
+process.env.NODE_ENV = 'test';
+process.env.GUEST_SUBMISSION_ENABLED = 'true';
+process.env.UPLOAD_BASE_PATH = `uploads/free-trial-result-${process.pid}`;
+const mockGoogle = jest.fn();
+jest.mock('@google-cloud/vision', () => ({ ImageAnnotatorClient: jest.fn(() => ({ documentTextDetection: mockGoogle })) }));
+jest.mock('../src/services/email.service', () => ({ sendGuestSubmissionEmail: jest.fn(async () => ({ success: true })),
+  sendTeacherSubmissionEmail: jest.fn(async () => ({ success: true })), verifyConnection: jest.fn(async () => ({ success: true })) }));
+jest.mock('../src/middlewares/rateLimit.middleware', () => {
+  const original = jest.requireActual('../src/middlewares/rateLimit.middleware');
+  return { ...original, createSensitiveRateLimiter: options => original.createSensitiveRateLimiter({ ...options, limit: 100000 }) };
+});
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const express = require('express');
+const mongoose = require('mongoose');
+const request = require('supertest');
+const sharp = require('sharp');
+const { PDFDocument } = require('pdf-lib');
+
+const network = jest.fn(() => { throw new Error('REAL_NETWORK_CALL_BLOCKED'); });
+const originalFetch = globalThis.fetch;
+const { connectInMemoryMongo, disconnectInMemoryMongo, clearDatabase } = require('./helpers/testServer');
+const { seedTestPlans } = require('./helpers/seedTestPlans');
+const { classWithEssay } = require('./helpers/similarityFixtures');
+const { createApp } = require('./helpers/freeTrialApp');
+const { annotation } = require('./fixtures/orientationAnnotation');
+const Assignment = require('../src/models/assignment.model');
+const Submission = require('../src/models/Submission');
+const SubmissionFeedback = require('../src/models/SubmissionFeedback');
+const TrialSession = require('../src/models/TrialSession');
+const coordinator = require('../src/services/semanticCorrectionCoordinator.service');
+const evidence = require('../src/services/correctionEvidenceIdentity.service');
+const gateway = require('../src/services/aiGateway.service');
+const rubricAI = require('../src/services/semanticRubricAssessment.service');
+const contract = require('../src/services/gptVisionExact/contract');
+const { buildCanonicalSubmissionTranscript } = require('../src/utils/ocrTranscriptNormalizer');
+
+jest.setTimeout(120000);
+const SENTENCE = 'Students share clear notes after every long lesson.'; // 8 words
+const PLANTED = 'PlantedRest';
+const sentences = (count, text = SENTENCE) => Array.from({ length: count }, () => text).join(' ');
+/** 12 ordinary sentences (96 words), then 8 sentences (64 words) that carry the planted word. */
+const LONG = `${sentences(12)} ${sentences(8, `Later ${PLANTED} ideas never reach the marking step.`)}`;
+const flat = text => text.replace(/\s+/gu, ' ').trim();
+const RUBRIC = { criteria: ['Ideas', 'Language'].map(name => ({ name, weight: 50, levels: [
+  { title: 'Strong', score: 10, description: 'Clear and detailed.' }, { title: 'Weak', score: 4, description: 'Hard to follow.' }] })) };
+const finding = (text, quote, id, message, from = 0) => { const startChar = text.indexOf(quote, from); return startChar < 0 ? [] : [{ id, category: 'MECHANICS', symbol: 'SP',
+  symbolLabel: 'Spelling', groupLabel: 'Mechanics', source: 'AI', quotedText: quote, suggestedText: `better ${quote}`, message, correctionKind: 'localized',
+  severity: 'medium', confidence: 0.99, startChar, endChar: startChar + quote.length, page: 1, modelInternal: 'PlantedInternal' }]; };
+const corrected = input => ({ status: 'completed', diagnostics: { rawCorrectionCount: 2 }, metrics: { attempts: [] },
+  corrections: [...finding(input.transcript, 'Students', 'ai_0000000000000001', 'Shown message.'), ...finding(input.transcript, 'lesson', 'ai_0000000000000002', 'PlantedHidden message.')],
+  coverage: { complete: true, coverageComplete: true, totalChunks: 1, successfulChunks: 1, failedChunks: 0, structuralPassStatus: 'completed',
+    categoryCoverageComplete: { CONTENT: true, ORGANIZATION: true, VOCABULARY: true, GRAMMAR: true, MECHANICS: true } } });
+const marked = input => ({ sourceHash: input.sourceHash, status: 'completed', provider: 'openrouter', model: 'google/gemini-3.8-flash',
+  categories: Object.fromEntries(['CONTENT', 'ORGANIZATION', 'VOCABULARY', 'GRAMMAR', 'MECHANICS'].map(category => [category, { score: 13, maxScore: 20,
+    comment: 'PlantedFeedback comment.', issueCount: 1, strengthEvidence: [{ quotedText: 'clear notes', explanation: 'PlantedFeedback strength.' }], improvementEvidence: [] }])),
+  customCriteria: (input.customRubric?.criteria || []).map(criterion => ({ criterionId: criterion.id, levelTitle: criterion.levels[0].title,
+    percentage: criterion.levels[0].percentage, comment: 'PlantedFeedback criterion.', evidence: [] })), metrics: { attempts: [] } });
+
+const uploadRoot = path.resolve(__dirname, '..', process.env.UPLOAD_BASE_PATH);
+let app, demo, correct, rubric, serial = 0;
+beforeAll(async () => {
+  globalThis.fetch = jest.fn(async () => network());
+  await connectInMemoryMongo(); await Submission.init();
+  app = express(); app.use(createApp()); app.use(express.json()); app.use('/api/guest', require('../src/routes/guestSubmission.routes'));
+});
+afterAll(async () => { globalThis.fetch = originalFetch; await disconnectInMemoryMongo(); fs.rmSync(uploadRoot, { recursive: true, force: true }); });
+beforeEach(async () => {
+  await clearDatabase(); jest.clearAllMocks(); await seedTestPlans();
+  demo = await classWithEssay({ label: 'demo' });
+  await Assignment.updateOne({ _id: demo.assignment._id }, { $set: { rubrics: RUBRIC } });
+  Object.assign(process.env, { FREE_TRIAL_ENABLED: 'true', FREE_TRIAL_ASSIGNMENT_ID: String(demo.assignment._id), OCR_SOURCE_MODE: 'gpt_vision_exact',
+    OCR_GPT_VISION_MODEL: 'openai/gpt-6-astra', OPENROUTER_API_KEY: 'mock-only' });
+  mockGoogle.mockImplementation(async () => [{ fullTextAnnotation: annotation() }]);
+  correct = jest.spyOn(coordinator, 'analyze').mockImplementation(async input => corrected(input));
+  rubric = jest.spyOn(rubricAI, 'assess').mockImplementation(async input => marked(input));
+});
+afterEach(() => {
+  jest.restoreAllMocks();
+  for (const name of Object.keys(process.env)) if (/^(FREE_TRIAL_|OCR_SOURCE_MODE|OCR_GPT_VISION|OPENROUTER_API_KEY)/.test(name)) delete process.env[name];
+  expect(network).not.toHaveBeenCalled();
+});
+
+/** The reader returns this text, ten words on a line. */
+function reads(text) {
+  const lines = text.match(/(?:\S+\s*){1,10}/gu).map(line => line.trim());
+  jest.spyOn(gateway, 'providerAttempt').mockImplementation(async o => ({ returnedModel: o.entry.model, content: JSON.stringify({ version: contract.VERSION,
+    uncertainties: [], activeTranscript: lines.join('\n'), physicalLines: lines.map(line => ({ segments: [{ classification: 'STUDENT_ACTIVE_TEXT', text: line, confidence: 1 }] })) }) }));
+}
+const photo = () => { serial += 1; return sharp({ create: { width: 800, height: 1000, channels: 3, background: { r: 200, g: serial % 250, b: 90 } } }).png().toBuffer(); };
+async function pdf(pages) { const doc = await PDFDocument.create(); for (let i = 0; i < pages; i += 1) doc.addPage([400, 500]).drawRectangle({ x: 20 + i, y: 20, width: 200, height: 90 }); return Buffer.from(await doc.save()); }
+async function visitor() {
+  const visitorId = crypto.randomUUID(); serial += 1;
+  const res = await request(app).post('/api/trial/start').set('X-Forwarded-For', `198.51.100.${serial % 250}`).send({ visitorId });
+  expect(res.status).toBe(201);
+  return { 'X-Trial-Visitor': visitorId, 'X-Trial-Token': res.body.data.token };
+}
+const send = (route, who, bytes, pages) => request(app).post(`/api/trial/${route}`).set(who)
+  .attach('file', bytes, pages ? { filename: 'a.pdf', contentType: 'application/pdf' } : { filename: 'a.png', contentType: 'image/png' });
+const result = who => request(app).get('/api/trial/result').set(who || {});
+const statusNow = async who => (await request(app).get('/api/trial/try').set(who)).body.data.status;
+async function settled(who) {
+  for (let i = 0; i < 400; i += 1) { const now = await statusNow(who); if (now !== 'processing' && !(await Submission.exists({ analysisLeaseOwner: { $exists: true } }))) return now; await new Promise(r => setTimeout(r, 25)); }
+  throw new Error('still processing');
+}
+/** A whole try with this text. */
+async function tried(text, pages = 0) {
+  reads(text);
+  const who = await visitor(), bytes = pages ? await pdf(pages) : await photo();
+  expect((await send('image-check', who, bytes, pages)).body.data.status).toBe('ready');
+  expect((await send('submit', who, bytes, pages)).status).toBe(202);
+  return { who, status: await settled(who) };
+}
+const SHOWN = { symbol: 'SP', symbolLabel: 'Spelling', category: 'MECHANICS', quotedText: 'Students', suggestedText: 'better Students', message: 'Shown message.', startChar: 0, endChar: 8 };
+
+describe('only the first part is marked', () => {
+  test('a long text is cut at a sentence end: the rest is in no AI input, no stored result and no answer', async () => {
+    const { who, status } = await tried(LONG);
+    expect(status).toBe('ready');
+    const inputs = JSON.stringify([correct.mock.calls.map(([input]) => input), rubric.mock.calls.map(([input]) => input)]);
+    expect(flat(correct.mock.calls[0][0].transcript)).toBe(sentences(12));
+    expect(flat(rubric.mock.calls[0][0].transcript)).toBe(sentences(12));
+    expect(inputs).not.toContain(PLANTED);
+    // Everything that is stored, except the reading itself (kept as evidence of the file check, until the trial is deleted).
+    for (const { name } of await mongoose.connection.db.listCollections().toArray()) {
+      if (name === 'sourcefidelityevidences') continue;
+      expect([name, JSON.stringify(await mongoose.connection.db.collection(name).find().toArray()).includes(PLANTED)]).toEqual([name, false]);
+    }
+    const doc = await Submission.findOne().lean();
+    expect(doc.trialWords).toEqual({ total: 160, shown: 96 });
+    const res = await result(who);
+    expect(JSON.stringify([res.body, res.headers])).not.toContain(PLANTED);
+    expect(flat(res.body.data.result.text)).toBe(sentences(12));
+    expect(res.body.data.result.words).toEqual({ total: 160, shown: 96, locked: 64, label: '+64 more words locked' });
+  });
+  test('the photo is not sent to Google again for marking: it shows the whole text', async () => {
+    await tried(LONG);
+    expect(mockGoogle).toHaveBeenCalledTimes(1); // the orientation check
+  });
+  test('without word positions from Google a correction can still be placed in the text', async () => {
+    await tried(LONG);
+    const doc = await Submission.findOne().lean(), canonical = buildCanonicalSubmissionTranscript(doc);
+    expect(canonical).toMatchObject({ isComplete: true });
+    const placed = require('../src/services/correctionCanonical.service').normalizeCorrection({ symbol: 'SP', quotedText: 'Students', startChar: 0, endChar: 8,
+      message: 'm', suggestedText: 'Pupils', confidence: 1 }, canonical.text, canonical.wordSpans, await require('../src/services/correctionLegendResolver.service').resolveLegend(), 'AI');
+    expect(placed).toMatchObject({ quotedText: 'Students', wordIds: [expect.any(String)] });
+  });
+  test('two pages count together; a cut on the second page keeps its corrections in place', async () => {
+    correct.mockImplementation(async input => ({ ...corrected(input), corrections: finding(input.transcript, 'lesson', 'ai_0000000000000003', 'On page 2.', input.transcript.indexOf('\f')) }));
+    const { who } = await tried(sentences(7), 2); // 56 words on each page
+    const { text, corrections, words } = (await result(who)).body.data.result;
+    expect(words).toMatchObject({ total: 112, shown: 96, locked: 16 });
+    expect(flat(text)).toBe(sentences(12));
+    expect(corrections).toHaveLength(1);
+    expect(corrections[0].startChar).toBeGreaterThan(text.length / 2);
+    expect(text.slice(corrections[0].startChar, corrections[0].endChar)).toBe('lesson');
+  });
+  test('a page after the cut is not stored at all', async () => {
+    await tried(sentences(15), 2);
+    const doc = await Submission.findOne().lean();
+    expect(doc.ocrPages).toHaveLength(1);
+    expect(doc.trialWords).toEqual({ total: 240, shown: 96 });
+  });
+  test('FREE_TRIAL_MAX_WORDS sets the part, and a text under it is shown whole with the score still locked', async () => {
+    process.env.FREE_TRIAL_MAX_WORDS = '20';
+    const { who } = await tried(sentences(3));
+    expect((await result(who)).body.data.result.words).toMatchObject({ total: 24, shown: 16 });
+    const short = await tried(sentences(2));
+    const { text, words, locked } = (await result(short.who)).body.data.result;
+    expect(flat(text)).toBe(sentences(2));
+    expect(words).toEqual({ total: 16, shown: 16, locked: 0, label: null });
+    expect(locked).toEqual({ score: true, feedback: true, words: false });
+  });
+  test('a reader that cannot be cut never marks a trial: a server restarted with another reader fails it without an AI call', async () => {
+    reads(LONG);
+    const who = await visitor(), page = await photo();
+    await send('image-check', who, page);
+    const recovery = require('../src/services/assessmentRecovery.service');
+    const start = jest.spyOn(recovery, 'scheduleSubmissionAnalysis').mockImplementation(() => {});
+    await send('submit', who, page);
+    const [id, job] = start.mock.calls[0];
+    mockGoogle.mockClear();
+    process.env.OCR_SOURCE_MODE = 'legacy';
+    await recovery.processSubmission(id, job);
+    process.env.OCR_SOURCE_MODE = 'gpt_vision_exact';
+    expect(await statusNow(who)).toBe('failed');
+    expect([mockGoogle, correct, rubric].map(fake => fake.mock.calls.length)).toEqual([0, 0, 0]);
+  });
+});
+
+describe('where the text is cut', () => {
+  const cut = (text, max) => { const { text: part, total, shown } = require('../src/services/freeTrialText.service').firstPart(text, max); return [part, total, shown]; };
+  test.each([
+    ['at the last sentence end at or before the limit', 'One two three. Four five six! Seven eight nine ten.', 7, 'One two three. Four five six!', 10, 6],
+    ['a sentence that ends exactly at the limit', 'One two three. Four five six? Seven eight.', 6, 'One two three. Four five six?', 8, 6],
+    ['a quotation mark after the full stop belongs to the sentence', 'He said "go home." Then we left the old house.', 6, 'He said "go home."', 10, 4],
+    ['no sentence end: at the limit', 'one two three four five six seven', 4, 'one two three four', 7, 4],
+    ['a title, a number and an initial do not end a sentence', '1. I met Mr. Brown and J. Smith near the old school gate.', 8, '1. I met Mr. Brown and J. Smith', 13, 8],
+    ['a decimal number does not end a sentence', 'It costs 3.50 dollars for every single person here', 5, 'It costs 3.50 dollars for', 9, 5],
+    ['a text under the limit stays as it is', 'One two. Three four', 10, 'One two. Three four', 4, 4],
+    ['a text of exactly the limit stays as it is', 'One two. Three four', 4, 'One two. Three four', 4, 4]
+  ])('%s', (_name, text, max, part, total, shown) => expect(cut(text, max)).toEqual([part, total, shown]));
+  test('joined-up words cannot make the part long', () => {
+    const [part] = cut(Array.from({ length: 50 }, () => 'word/'.repeat(20)).join(' '), 20);
+    expect(part.length).toBeLessThanOrEqual(160);
+    expect(cut('x'.repeat(5000), 20)[0]).toHaveLength(160);
+  });
+});
+
+test('the list of uncertain words that a reading can carry is for the whole page, so it is not kept', () => {
+  const { firstPages } = require('../src/services/freeTrialText.service');
+  const page = { sourceTextExact: `One two. Three ${PLANTED}.`, words: [{ text: 'One', sourceStart: 0, sourceEnd: 3 }, { text: `${PLANTED}.`, sourceStart: 15, sourceEnd: 27 }],
+    sourceVerificationSummary: { performance: { geometryMs: 0 }, review: { uncertain: [{ word: PLANTED }] } } };
+  const { pages, words } = firstPages([page, page], 3);
+  expect(JSON.stringify(pages)).not.toContain(PLANTED);
+  expect(pages).toMatchObject([{ sourceTextExact: 'One two.', words: [{ text: 'One' }], sourceVerificationSummary: { performance: { geometryMs: 0 } } }]);
+  expect(words).toEqual({ total: 8, shown: 2 });
+});
+
+describe('the locked result', () => {
+  test('carries exactly the part, its corrections, the word counts and what is locked; no score, feedback, hidden correction or internal field', async () => {
+    const { who } = await tried(LONG);
+    const doc = await Submission.findOne().select('+teacherAnnotations').lean();
+    const hidden = doc.writingCorrections.find(item => item.id === 'ai_0000000000000002');
+    await Submission.updateOne({ _id: doc._id }, { $set: { teacherAnnotations: { revision: 1, audit: [], entries: [{ id: hidden.id, status: 'hidden', value: hidden, original: hidden,
+      sourceHash: evidence.ocrEvidenceHash(buildCanonicalSubmissionTranscript(doc), doc) }] } } });
+    const feedback = await SubmissionFeedback.findOne().lean();
+    expect(feedback.overallScore).toBeGreaterThan(0); // there is a score to leak
+    expect(JSON.stringify(feedback)).toContain('PlantedFeedback');
+    const res = await result(who);
+    expect(res.status).toBe(200);
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(res.body).toEqual({ success: true, data: { status: 'ready', result: { text: expect.any(String), corrections: [SHOWN], correctionsAvailable: true,
+      words: { total: 160, shown: 96, locked: 64, label: '+64 more words locked' }, locked: { score: true, feedback: true, words: true } } } });
+    const raw = JSON.stringify([res.body, res.headers]);
+    expect(raw).not.toMatch(/Planted|gemini|openrouter/i);
+    for (const id of [doc._id, doc.files[0], demo.assignment._id, demo.assignment.qrToken, demo.klass._id, demo.teacher.user._id, demo.teacher.user.email]) expect(raw).not.toContain(String(id));
+  });
+  test('when the corrections failed, the part is shown and says that there are no corrections', async () => {
+    correct.mockRejectedValue(Object.assign(new Error('synthetic provider failure'), { code: 'AI_PROVIDER_UNAVAILABLE' }));
+    const { who, status } = await tried(LONG);
+    expect(status).toBe('ready');
+    expect((await result(who)).body.data.result).toMatchObject({ corrections: [], correctionsAvailable: false, locked: { score: true, feedback: true } });
+  });
+  test('"hide error suggestions" on the demo assignment is respected', async () => {
+    await Assignment.updateOne({ _id: demo.assignment._id }, { $set: { hideSuggestionsFromStudents: true } });
+    const { who } = await tried(LONG);
+    const res = await result(who);
+    expect(res.body.data.result.corrections[0]).toEqual({ ...SHOWN, suggestedText: undefined });
+    expect(JSON.stringify(res.body)).not.toContain('better Students');
+  });
+  test('before there is a result: only the status', async () => {
+    reads(LONG);
+    let open; const gate = new Promise(resolve => { open = resolve; });
+    correct.mockImplementation(async input => { await gate; return corrected(input); });
+    rubric.mockRejectedValue(Object.assign(new Error('synthetic provider failure'), { code: 'AI_PROVIDER_UNAVAILABLE' }));
+    const who = await visitor(), page = await photo();
+    expect((await result(who)).body).toEqual({ success: true, data: { status: 'reserved' } });
+    await send('image-check', who, page);
+    await send('submit', who, page);
+    expect((await result(who)).body).toEqual({ success: true, data: { status: 'processing' } });
+    open();
+    expect(await settled(who)).toBe('failed');
+    expect((await result(who)).body).toEqual({ success: true, data: { status: 'failed' } });
+  });
+  test('needs the browser and the token of the try, in time, and the trial switched on', async () => {
+    const { who } = await tried(LONG), other = await visitor();
+    for (const bad of [{}, { 'X-Trial-Token': who['X-Trial-Token'] }, { ...who, 'X-Trial-Token': 'a'.repeat(43) }, { ...who, 'X-Trial-Visitor': other['X-Trial-Visitor'] }]) {
+      const res = await result(bad);
+      expect([res.status, res.body.code, res.body.data]).toEqual([401, 'TRIAL_SESSION_INVALID', undefined]);
+    }
+    process.env.FREE_TRIAL_ENABLED = 'false';
+    expect((await result(who)).status).toBe(404);
+    process.env.FREE_TRIAL_ENABLED = 'true';
+    await TrialSession.updateMany({}, { $set: { expiresAt: new Date(0) } });
+    expect((await result(who)).body).toMatchObject({ success: false, code: 'TRIAL_EXPIRED' });
+  });
+  test('a submission that is not a trial is never served, even when a session points to it', async () => {
+    const { who } = await tried(LONG);
+    await Submission.collection.updateMany({}, { $unset: { freeTrial: 1 } });
+    expect((await result(who)).body).toEqual({ success: true, data: { status: 'failed' } });
+  });
+});
+
+test('every ordinary guest address refuses the trial token', async () => {
+  const { who } = await tried(LONG);
+  const { _id } = await Submission.findOne().lean();
+  const routes = require('../src/routes/guestSubmission.routes').stack.filter(layer => layer.route?.path.includes(':submissionId'))
+    .flatMap(layer => Object.keys(layer.route.methods).map(method => [method, layer.route.path]))
+    .filter(([, address]) => !address.endsWith('/recover')); // opens nothing: it emails a link to a stored address, and a trial has none
+  expect(routes.length).toBeGreaterThan(10);
+  for (const [method, address] of routes) for (const header of ['X-Guest-Token', 'X-Recovery-Session']) {
+    const url = address.replace(':submissionId', String(_id)).replace(/:\w+/g, '507f1f77bcf86cd799439011');
+    const res = await request(app)[method](`/api/guest${url}`).set(who).set(header, who['X-Trial-Token']).send({});
+    expect([method, address, header, [401, 403, 404, 410].includes(res.status)]).toEqual([method, address, header, true]);
+    expect(JSON.stringify(res.body)).not.toMatch(/Students share|Planted|Shown message/);
+  }
+});

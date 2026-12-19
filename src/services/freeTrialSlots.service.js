@@ -14,7 +14,7 @@ const CLAIM_MS = 60 * 1000; // a start that died half-way blocks its browser for
 const DAY_MS = 86400000;
 const VISITOR_ID = /^[\w-]{20,64}$/;
 // Paid file checks. An abandoned start gives its slot back, so the checks have their own ceiling: what the caps allow at most.
-const CHECKS_PER_TRY = 3;
+const CHECKS_PER_TRY = 2;
 
 function keyed(kind, value) {
   const secret = process.env.RATE_LIMIT_HASH_SECRET || process.env.JWT_SECRET;

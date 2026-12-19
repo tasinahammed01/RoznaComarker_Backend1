@@ -14,6 +14,7 @@ router.get('/status', controller.status);
 router.use((req, res, next) => (freeTrialOn() ? next() : notFound(req, res)));
 router.post('/start', createSensitiveRateLimiter({ reason: 'free_trial_start' }), controller.start);
 router.get('/try', createSensitiveRateLimiter({ limit: 300, reason: 'free_trial_try' }), controller.loadTry, controller.myTry);
+router.get('/result', createSensitiveRateLimiter({ limit: 300, reason: 'free_trial_result' }), controller.loadTry, controller.myResult);
 // The slot, the demo owner's credits and the caps are checked before the upload; the file's limits before anything is paid for.
 router.post('/image-check', createSensitiveRateLimiter({ reason: 'free_trial_check' }), controller.loadTry, controller.beforeCheck, trialUpload, controller.imageCheck);
 router.post('/submit', createSensitiveRateLimiter({ reason: 'free_trial_submit' }), controller.loadTry, controller.beforeSubmit, trialUpload, controller.submit);

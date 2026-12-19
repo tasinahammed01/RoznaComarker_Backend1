@@ -155,6 +155,7 @@ const NOT_COVERED = {
   '/api/speaking-coach/submissions/:submissionId': 'behind SPEAKING_COACH_ENABLED (off here: 404); the owning student\'s practice, a strict DTO (speakingCoachRoutes.test.js)',
   '/api/speaking-coach/sessions/:sessionId/attempts/:attemptId': 'behind SPEAKING_COACH_ENABLED (off here: 404); the owning student\'s attempt, a strict DTO (speakingCoachRoutes.test.js)',
   '/api/trial/try': 'behind FREE_TRIAL_ENABLED (off here: 404); returns only { status, token } of the visitor\'s own try (freeTrialSubmit.test.js)',
+  '/api/trial/result': 'behind FREE_TRIAL_ENABLED (off here: 404); a strict field-by-field DTO of the visitor\'s own try, no score, teacher or id (freeTrialResult.test.js)',
   '/api/similarity/notice': 'behind SIMILARITY_ENABLED (off here: 404); a fixed notice text and version, no data (similarityNoLeak.test.js)',
   '/api/guest/speaking/submissions/:submissionId/coach': 'behind SPEAKING_COACH_ENABLED (off here: 404); the guest\'s own practice and notice, a strict DTO (speakingCoachRoutes.test.js)',
   '/api/guest/speaking/submissions/:submissionId/coach/sessions/:sessionId/attempts/:attemptId': 'behind SPEAKING_COACH_ENABLED (off here: 404); the guest\'s own attempt, a strict DTO (speakingCoachRoutes.test.js)',

@@ -7,6 +7,7 @@ const Submission = require('../models/Submission');
 const TrialRun = require('../models/TrialRun');
 const TrialSession = require('../models/TrialSession');
 const slots = require('./freeTrialSlots.service');
+const { fits } = require('./freeTrialText.service');
 const { fail, hash } = require('./guestAccess.service');
 const { workerConfig } = require('./assessmentRecovery.service');
 
@@ -43,15 +44,13 @@ async function takeCheck(session, { settings, now = new Date() }) {
 /** Remembers a file that passed, so exactly these bytes can be submitted without reading them again. */
 const rememberPassed = (session, fileSha) => TrialSession.updateOne({ _id: session._id, tokenHash: session.tokenHash }, { $addToSet: { passedFiles: fileSha } });
 
-const CHARS_PER_WORD = 8; // more than ordinary writing needs (about 6 with the space), so text without spaces cannot get around the limit
 const tooLong = () => fail(422, 'This text is too long for a free try, please upload a shorter one.', 'TRIAL_TEXT_TOO_LONG');
 /** Whether the text read from all pages is within the limit. It reads the saved readings of the file check, the same ones marking uses. */
-async function textFits(bindings, maxWords) {
+async function textFits(bindings, maxInputWords) {
   const readings = await SourceFidelityEvidence.find({ _id: { $in: bindings.map(binding => binding.key) } }).select('+payload').lean();
   const pages = bindings.map(binding => readings.find(reading => String(reading._id) === binding.key)?.payload?.primary?.activeTranscript);
   if (!pages.length || pages.some(page => typeof page !== 'string')) throw new Error('The reading of a checked page is missing.');
-  const text = pages.join('\n');
-  return (text.match(/\S+/gu) || []).length <= maxWords && text.length <= maxWords * CHARS_PER_WORD;
+  return fits(pages.join('\n'), maxInputWords);
 }
 
 /**

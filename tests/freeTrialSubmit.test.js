@@ -114,11 +114,11 @@ function expectClean(res) {
 }
 
 describe('the whole way', () => {
-  test('check, submit and marking: exactly one orientation check, one handwriting read, one layout read, one correction and one rubric call', async () => {
+  test('check, submit and marking: exactly one orientation check, one handwriting read, one correction and one rubric call', async () => {
     const who = await visitor(), page = await photo();
     const checked = await check(who, page);
     expect(checked.status).toBe(200);
-    expect(checked.body).toEqual({ success: true, data: { status: 'ready', checksLeft: 2, message: expect.any(String) } });
+    expect(checked.body).toEqual({ success: true, data: { status: 'ready', checksLeft: 1, message: expect.any(String) } });
     expect(paid()).toEqual(CHECKED);
     const sent = await submit(who, page);
     expect(sent.status).toBe(202);
@@ -128,7 +128,7 @@ describe('the whole way', () => {
     expect(result.body).toEqual({ success: true, data: { status: 'ready', token: who['X-Trial-Token'] } });
     [checked, sent, result].forEach(expectClean);
     // The spacing check and the similarity index are switched on above: neither ran.
-    expect(paid()).toEqual({ google: 2, reader: 1, corrections: 1, rubric: 1 });
+    expect(paid()).toEqual({ google: 1, reader: 1, corrections: 1, rubric: 1 });
     expect(await SimilarityFingerprint.countDocuments()).toBe(0);
     expect(await charges()).toBe(1);
     const doc = await Submission.findOne().lean();
@@ -144,7 +144,7 @@ describe('the whole way', () => {
     expect(paid()).toEqual({ google: 2, reader: 2, corrections: 0, rubric: 0 });
     expect((await submit(who, file, 'essay.pdf', 'application/pdf')).status).toBe(202);
     expect(await settled(who)).toBe('ready');
-    expect(paid()).toEqual({ google: 4, reader: 2, corrections: 1, rubric: 1 });
+    expect(paid()).toEqual({ google: 2, reader: 2, corrections: 1, rubric: 1 });
   });
 
   test('sending the same try again answers its status and costs nothing', async () => {
@@ -235,34 +235,34 @@ describe('limits before any paid call', () => {
     expect(storedUploads()).toEqual([]);
   });
 
-  test('3 image checks per try, also when 6 arrive at the same moment', async () => {
+  test('2 image checks per try, also when 6 arrive at the same moment', async () => {
     const who = await visitor(), pages = await Promise.all(Array.from({ length: 6 }, photo));
     const codes = (await Promise.all(pages.map(page => check(who, page)))).map(res => res.body.code || res.body.data.status);
-    expect(codes.filter(code => code === 'ready')).toHaveLength(3);
-    expect(codes.filter(code => code === 'TRIAL_CHECKS_USED')).toHaveLength(3);
-    expect(paid().reader).toBe(3);
+    expect(codes.filter(code => code === 'ready')).toHaveLength(2);
+    expect(codes.filter(code => code === 'TRIAL_CHECKS_USED')).toHaveLength(4);
+    expect(paid().reader).toBe(2);
   });
   test('checking the same good file again is free and does not count', async () => {
     const who = await visitor(), page = await photo();
     await check(who, page);
-    expect((await check(who, page)).body.data).toMatchObject({ status: 'ready', checksLeft: 2 });
+    expect((await check(who, page)).body.data).toMatchObject({ status: 'ready', checksLeft: 1 });
     expect(paid()).toEqual(CHECKED);
   });
-  test('abandoning starts does not give endless image checks: the day allows 3 per slot, then everyone is told before the upload', async () => {
+  test('abandoning starts does not give endless image checks: the day allows 2 per slot, then everyone is told before the upload', async () => {
     process.env.FREE_TRIAL_DAILY_CAP = '1';
     for (let round = 0; round < 2; round += 1) {
       const who = await visitor();
-      for (let i = 0; i < 2 - round; i += 1) expect((await check(who, await photo())).body.data.status).toBe('ready');
+      expect((await check(who, await photo())).body.data.status).toBe('ready');
       await TrialSession.updateMany({ state: 'reserved' }, { $set: { expiresAt: new Date(0) } });
     }
-    expect(paid().reader).toBe(3);
+    expect(paid().reader).toBe(2);
     expect((await request(app).get('/api/trial/status')).body.data.available).toBe(false);
     const late = await request(app).post('/api/trial/start').send({ visitorId: crypto.randomUUID() });
     expect([...answered(late), late.body.message]).toEqual([429, 'TRIAL_FULL', FULL]);
   });
   test('someone who holds a slot is told before the upload when the day has no checks left', async () => {
     const who = await visitor();
-    await TrialCounter.create({ _id: `checks:day:${new Date().toISOString().slice(0, 10)}`, count: 30, expiresAt: new Date() });
+    await TrialCounter.create({ _id: `checks:day:${new Date().toISOString().slice(0, 10)}`, count: 20, expiresAt: new Date() });
     const res = await check(who, await photo());
     expect([...answered(res), res.body.message]).toEqual([429, 'TRIAL_FULL', FULL]);
     expect(paid()).toEqual(NOTHING);
@@ -306,7 +306,7 @@ describe('a text that is too long', () => {
   async function refused(who, bytes, ...rest) {
     const res = await check(who, bytes, ...rest);
     expect([...answered(res), res.body.message]).toEqual([422, 'TRIAL_TEXT_TOO_LONG', TOO_LONG]);
-    expect(res.body.data).toEqual({ checksLeft: 2 });
+    expect(res.body.data).toEqual({ checksLeft: 1 });
     expectClean(res);
     const before = paid();
     expect(before).toMatchObject({ corrections: 0, rubric: 0 });
@@ -322,7 +322,7 @@ describe('a text that is too long', () => {
     await refused(who, await photo());
     expect(paid()).toEqual(CHECKED);
     reads(ESSAY);
-    expect((await check(who, short)).body.data).toMatchObject({ status: 'ready', checksLeft: 1 });
+    expect((await check(who, short)).body.data).toMatchObject({ status: 'ready', checksLeft: 0 });
     expect((await submit(who, short)).status).toBe(202);
     expect(await settled(who)).toBe('ready');
   });
@@ -333,8 +333,8 @@ describe('a text that is too long', () => {
     expect((await submit(who, page)).status).toBe(202);
     expect(await settled(who)).toBe('ready');
   });
-  test('FREE_TRIAL_MAX_WORDS sets the limit, and the pages are counted together', async () => {
-    process.env.FREE_TRIAL_MAX_WORDS = '50';
+  test('FREE_TRIAL_MAX_INPUT_WORDS sets the limit, and the pages are counted together', async () => {
+    process.env.FREE_TRIAL_MAX_INPUT_WORDS = '50';
     reads(wordsOf(30));
     expect((await check(await visitor(), await photo())).body.data.status).toBe('ready');
     await refused(await visitor(), await pdf(2), 'essay.pdf', 'application/pdf');
@@ -344,7 +344,7 @@ describe('a text that is too long', () => {
     await refused(await visitor(), await photo());
   });
   test('a typed PDF is counted from its own text, without a handwriting read', async () => {
-    process.env.FREE_TRIAL_MAX_WORDS = '50';
+    process.env.FREE_TRIAL_MAX_INPUT_WORDS = '50';
     const doc = await PDFDocument.create(), font = await doc.embedFont(StandardFonts.Helvetica), page = doc.addPage([595, 842]);
     wordsOf(60).match(/(?:\S+\s*){1,10}/gu).forEach((line, i) => page.drawText(line.trim(), { x: 50, y: 780 - i * 30, size: 14, font }));
     page.drawRectangle({ x: 50, y: 60, width: 480, height: 420 }); // enough ink for the basic picture check
@@ -356,7 +356,7 @@ describe('a text that is too long', () => {
     reads(wordsOf(100));
     await check(who, page);
     const before = paid();
-    process.env.FREE_TRIAL_MAX_WORDS = '50';
+    process.env.FREE_TRIAL_MAX_INPUT_WORDS = '50';
     const res = await submit(who, page);
     expect([...answered(res), res.body.message]).toEqual([422, 'TRIAL_TEXT_TOO_LONG', TOO_LONG]);
     expect(paid()).toEqual(before);
@@ -408,7 +408,7 @@ describe('failure', () => {
     await submit(who, page);
     expect(await settled(who)).toBe('failed');
     const before = paid();
-    expect(before).toEqual({ google: 2, reader: 1, corrections: 1, rubric: 1 });
+    expect(before).toEqual({ google: 1, reader: 1, corrections: 1, rubric: 1 });
     const doc = await Submission.findOne().lean();
     expect(await Submission.countDocuments(recovery.dueWorkQuery(new Date(Date.now() + 7 * 86400000), recovery.workerConfig().maxAttempts))).toBe(0);
     expect(await recovery.processSubmission(doc._id, doc.ocrJobId)).toEqual({ status: 'not_claimed' });
@@ -427,7 +427,7 @@ describe('failure', () => {
     await submit(who, page);
     expect(await settled(who)).toBe('ready');
     await charges(); // the marking is over
-    expect(paid()).toEqual({ google: 2, reader: 1, corrections: 1, rubric: 1 });
+    expect(paid()).toEqual({ google: 1, reader: 1, corrections: 1, rubric: 1 });
     const doc = await Submission.findOne().lean();
     expect(doc.semanticStatus).toBe('failed');
     expect(doc.correctionRetry?.automaticCount || 0).toBe(0); // every other essay gets one more correction run ten seconds later

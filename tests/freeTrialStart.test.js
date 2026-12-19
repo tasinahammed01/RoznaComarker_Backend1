@@ -118,7 +118,3 @@ test('a missing browser id is 400', async () => {
   const res = await request(app).post('/api/trial/start').send({});
   expect([res.status, res.body.code]).toEqual([400, 'TRIAL_VISITOR_INVALID']);
 });
-
-test('routes that come later are still 404 with the trial on', async () => {
-  expect((await request(app).get('/api/trial/result')).status).toBe(404);
-});

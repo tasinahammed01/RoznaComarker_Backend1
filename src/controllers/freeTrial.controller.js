@@ -18,6 +18,7 @@ const { withActiveStatus } = require('../services/classLifecycle.service');
 const { normalizeAssignmentRubric } = require('../services/assignmentRubric.service');
 const credits = require('../services/assessmentCreditRouter.service');
 const humanCheck = require('../services/freeTrialHumanCheck.service');
+const { lockedResult } = require('../services/freeTrialResult.service');
 const runs = require('../services/freeTrialRun.service');
 const slots = require('../services/freeTrialSlots.service');
 const { fail } = require('../services/guestAccess.service');
@@ -99,6 +100,13 @@ const loadTry = endpoint('session', async (req, _res, next) => {
   next();
 });
 const myTry = endpoint('try', (req, res) => tell(req, res));
+/** The status, and the locked result once it is ready. */
+const myResult = endpoint('result', async (req, res) => {
+  let status = await runs.tryStatus(req.trial);
+  const result = status === 'ready' ? await lockedResult(req.trial.submissionId) : null;
+  if (status === 'ready' && !result) status = 'failed';
+  res.json({ success: true, data: { status, ...(result ? { result } : {}) } });
+});
 
 // Both doors are asked again here, before a byte of the file is read.
 const beforeCheck = endpoint('check', async (req, _res, next) => {
@@ -135,7 +143,7 @@ const imageCheck = endpoint('check', async (req, res) => {
     res.json = json;
     const result = body?.data || {};
     if (result.ready === true) {
-      if (!(await runs.textFits(req.freeTrialSource.bindings, readSettings().settings.maxWords))) {
+      if (!(await runs.textFits(req.freeTrialSource.bindings, readSettings().settings.maxInputWords))) {
         const { statusCode, code, message } = runs.tooLong();
         return res.status(statusCode).json({ success: false, code, message, data: { checksLeft } });
       }
@@ -157,7 +165,7 @@ const submit = endpoint('submit', async (req, res) => {
   // run: false only finds the reading the check has already paid for.
   const source = require('../services/gptVisionExact/preflight');
   file.gptSourcePreflight = await source.checkPages(await source.pagesFor(file), sourceOf(trial, req.demo), { run: false });
-  if (!(await runs.textFits(file.gptSourcePreflight.bindings, settings.maxWords))) throw runs.tooLong();
+  if (!(await runs.textFits(file.gptSourcePreflight.bindings, settings.maxInputWords))) throw runs.tooLong();
   const submissionId = new mongoose.Types.ObjectId(), ocrJobId = new mongoose.Types.ObjectId().toString(), now = new Date(), megabytes = bytesToMB(file.size);
   let stored = null, storage = false, used = false;
   await runs.takePlace({ submissionId, max: settings.maxRunning, now });
@@ -192,4 +200,4 @@ const submit = endpoint('submit', async (req, res) => {
   res.status(202).json({ success: true, data: { status: 'processing', token: req.get('X-Trial-Token') } });
 });
 
-module.exports = { status, start, loadTry, myTry, beforeCheck, imageCheck, beforeSubmit, submit };
+module.exports = { status, start, loadTry, myTry, myResult, beforeCheck, imageCheck, beforeSubmit, submit };
