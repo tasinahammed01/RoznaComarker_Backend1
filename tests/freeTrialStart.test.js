@@ -36,7 +36,7 @@ afterEach(() => {
   for (const name of Object.keys(process.env)) if (name.startsWith('FREE_TRIAL_') || name === 'OCR_SOURCE_MODE') delete process.env[name];
 });
 const start = (visitorId = crypto.randomUUID(), ip = `198.51.100.${++ipSeq}`) =>
-  request(app).post('/api/trial/start').set('X-Forwarded-For', ip).send({ visitorId });
+  request(app).post('/api/trial/start').set('X-Forwarded-For', ip).send({ visitorId, consentAccepted: true });
 const status = async () => (await request(app).get('/api/trial/status')).body.data;
 const nothingCounted = async () => {
   expect(await TrialCounter.countDocuments()).toBe(0);
@@ -50,6 +50,40 @@ test('a start answers a token and its expiry only, is never cached and creates n
   expect(res.headers['cache-control']).toBe('no-store');
   expect(res.body).toEqual({ success: true, data: { token: expect.stringMatching(/^[\w-]{43}$/), expiresAt: expect.any(String) } });
   expect(await Submission.countDocuments()).toBe(0);
+});
+
+describe('consent', () => {
+  const IP = '198.51.100.77';
+  const send = body => request(app).post('/api/trial/start').set('X-Forwarded-For', IP).send({ visitorId: crypto.randomUUID(), ...body });
+
+  test.each([['missing', {}], ['false', { consentAccepted: false }], ['the word "true"', { consentAccepted: 'true' }], ['1', { consentAccepted: 1 }], ['a list', { consentAccepted: [true] }]])(
+    '%s: no trial starts, and nothing is asked, counted or stored', async (_name, body) => {
+      const human = jest.spyOn(humanCheck, 'verifyHuman');
+      const res = await send(body);
+      expect([res.status, res.body]).toEqual([400, { success: false, code: 'TRIAL_CONSENT_NEEDED', message: 'Please tick the box to agree before you start your free try.' }]);
+      expect(human).not.toHaveBeenCalled();
+      await nothingCounted();
+    });
+
+  test('is recorded with the trial: yes, when, and which text; not the text itself, the address or the browser number', async () => {
+    const visitorId = crypto.randomUUID(), before = Date.now();
+    expect((await send({ visitorId, consentAccepted: true, consentVersion: 'made-up', consentAt: '2001-01-01' })).status).toBe(201);
+    const saved = await TrialSession.findOne().lean();
+    expect(saved).toMatchObject({ state: 'reserved', consentAccepted: true, consentVersion: 'free-trial-2026-12-v1' });
+    expect(saved.consentAt.getTime()).toBeGreaterThanOrEqual(before);
+    expect(saved.consentAt.getTime()).toBeLessThanOrEqual(Date.now());
+    expect(Object.keys(saved).sort()).toEqual(['_id', 'claimId', 'claimedAt', 'consentAccepted', 'consentAt', 'consentVersion', 'counted', 'expiresAt', 'state']);
+    for (const secret of [IP, visitorId, 'made-up', '18 or older']) expect(JSON.stringify(saved)).not.toContain(secret);
+  });
+
+  test('starting again with the same unused try keeps the first record, and still needs the consent', async () => {
+    const visitorId = crypto.randomUUID();
+    await send({ visitorId, consentAccepted: true });
+    const first = await TrialSession.findOne().lean();
+    expect((await send({ visitorId })).body.code).toBe('TRIAL_CONSENT_NEEDED');
+    expect((await send({ visitorId, consentAccepted: true })).status).toBe(201);
+    expect((await TrialSession.findOne().lean()).consentAt).toEqual(first.consentAt);
+  });
 });
 
 test('when today is full, status says not available and a start is refused in plain words', async () => {
@@ -115,6 +149,6 @@ test('switched off again: a start is 404 and counts nothing', async () => {
 });
 
 test('a missing browser id is 400', async () => {
-  const res = await request(app).post('/api/trial/start').send({});
+  const res = await request(app).post('/api/trial/start').send({ consentAccepted: true });
   expect([res.status, res.body.code]).toEqual([400, 'TRIAL_VISITOR_INVALID']);
 });

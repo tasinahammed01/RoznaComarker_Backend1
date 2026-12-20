@@ -4,6 +4,7 @@
 // took. If the server dies in between, a count can only stay too HIGH, never too low. Only keyed hashes are stored.
 // A start without an essay within 20 minutes is abandoned: the day and the month get the slot back, the address and the browser do not.
 const crypto = require('crypto');
+const { CONSENT_VERSION } = require('../config/freeTrial');
 const TrialCounter = require('../models/TrialCounter');
 const TrialSession = require('../models/TrialSession');
 const { fail, issueToken } = require('./guestAccess.service');
@@ -98,7 +99,8 @@ async function takeCheckOfDay({ settings, now }) {
   return false;
 }
 
-/** { token, expiresAt } for one free try, or throws an error with statusCode and code. Only the hash of the token is stored. */
+/** { token, expiresAt } for one free try, or throws an error with statusCode and code. Only the hash of the token is stored. Only for a visitor who
+ *  agreed (the controller refuses anyone else): that is recorded here. */
 async function reserve({ visitorId, ip, settings, now = new Date() }) {
   if (!validVisitorId(visitorId)) throw fail(400, 'Please reload the page and try again.', 'TRIAL_VISITOR_INVALID');
   const { day, dayEnds, monthEnds } = periods(now);
@@ -122,7 +124,8 @@ async function reserve({ visitorId, ip, settings, now = new Date() }) {
     const { token, accessHash } = issueToken();
     const expiresAt = new Date(now.getTime() + SESSION_MS);
     const saved = await TrialSession.updateOne({ _id: key, claimId, state: 'claiming' },
-      { $set: { state: 'reserved', tokenHash: accessHash, expiresAt, counted: [monthId(now), dayId(now)] } });
+      { $set: { state: 'reserved', tokenHash: accessHash, expiresAt, counted: [monthId(now), dayId(now)],
+        consentAccepted: true, consentAt: now, consentVersion: CONSENT_VERSION } });
     if (!saved.matchedCount) throw fail(409, 'Your free try is already starting. Please try again in a minute.', 'TRIAL_STARTING');
     return { token, expiresAt };
   } catch (error) {

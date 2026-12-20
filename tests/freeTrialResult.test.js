@@ -96,7 +96,7 @@ const photo = () => { serial += 1; return sharp({ create: { width: 800, height: 
 async function pdf(pages) { const doc = await PDFDocument.create(); for (let i = 0; i < pages; i += 1) doc.addPage([400, 500]).drawRectangle({ x: 20 + i, y: 20, width: 200, height: 90 }); return Buffer.from(await doc.save()); }
 async function visitor() {
   const visitorId = crypto.randomUUID(); serial += 1;
-  const res = await request(app).post('/api/trial/start').set('X-Forwarded-For', `198.51.100.${serial % 250}`).send({ visitorId });
+  const res = await request(app).post('/api/trial/start').set('X-Forwarded-For', `198.51.100.${serial % 250}`).send({ visitorId, consentAccepted: true });
   expect(res.status).toBe(201);
   return { 'X-Trial-Visitor': visitorId, 'X-Trial-Token': res.body.data.token };
 }

@@ -94,7 +94,7 @@ async function pdf(pages) { const doc = await PDFDocument.create(); for (let i =
 async function visitor() {
   serial += 1;
   const visitorId = crypto.randomUUID();
-  const res = await request(app).post('/api/trial/start').set('X-Forwarded-For', `198.51.${Math.floor(serial / 250)}.${serial % 250}`).send({ visitorId });
+  const res = await request(app).post('/api/trial/start').set('X-Forwarded-For', `198.51.${Math.floor(serial / 250)}.${serial % 250}`).send({ visitorId, consentAccepted: true });
   expect(res.status).toBe(201);
   return { 'X-Trial-Visitor': visitorId, 'X-Trial-Token': res.body.data.token };
 }
@@ -257,7 +257,7 @@ describe('limits before any paid call', () => {
     }
     expect(paid().reader).toBe(2);
     expect((await request(app).get('/api/trial/status')).body.data.available).toBe(false);
-    const late = await request(app).post('/api/trial/start').send({ visitorId: crypto.randomUUID() });
+    const late = await request(app).post('/api/trial/start').send({ visitorId: crypto.randomUUID(), consentAccepted: true });
     expect([...answered(late), late.body.message]).toEqual([429, 'TRIAL_FULL', FULL]);
   });
   test('someone who holds a slot is told before the upload when the day has no checks left', async () => {
@@ -470,7 +470,7 @@ test('a used try keeps its place in the daily cap', async () => {
   await check(who, page);
   await submit(who, page);
   await settled(who);
-  const res = await request(app).post('/api/trial/start').send({ visitorId: crypto.randomUUID() });
+  const res = await request(app).post('/api/trial/start').send({ visitorId: crypto.randomUUID(), consentAccepted: true });
   expect(res.body.message).toBe(FULL);
   expect((await TrialCounter.findById(`day:${new Date().toISOString().slice(0, 10)}`).lean()).count).toBe(1);
 });

@@ -90,7 +90,7 @@ async function pdf() {
 }
 async function visitor() {
   const visitorId = crypto.randomUUID(); serial += 1;
-  const res = await request(app).post('/api/trial/start').set('X-Forwarded-For', `198.51.100.${serial % 250}`).send({ visitorId });
+  const res = await request(app).post('/api/trial/start').set('X-Forwarded-For', `198.51.100.${serial % 250}`).send({ visitorId, consentAccepted: true });
   expect(res.status).toBe(201);
   return { 'X-Trial-Visitor': visitorId, 'X-Trial-Token': res.body.data.token };
 }
@@ -269,7 +269,7 @@ describe('an expired trial', () => {
       const res = await request(app).get(`/api/trial/${route}`).set(who);
       expect([res.status, res.body.code, res.body.message]).toEqual([409, 'TRIAL_EXPIRED', 'Your free result is no longer available.']);
     }
-    const again = await request(app).post('/api/trial/start').send({ visitorId: who['X-Trial-Visitor'] });
+    const again = await request(app).post('/api/trial/start').send({ visitorId: who['X-Trial-Visitor'], consentAccepted: true });
     expect([again.status, again.body.code]).toEqual([409, 'TRIAL_ALREADY_USED']);
     // What stays: that this browser had its try. No submission, no file, no time of the essay.
     expect(Object.keys(await TrialSession.findOne().select('+tokenHash').lean()).sort()).toEqual(['_id', 'claimId', 'claimedAt', 'cleanedAt', 'state', 'tokenHash']);
@@ -355,13 +355,15 @@ describe('starts without an essay, counters and places', () => {
     const who = await visitor();
     expect((await send('image-check', who, await photo())).body.data.status).toBe('ready');
     const day = async () => (await TrialCounter.findOne({ _id: /^day:/ }).lean()).count;
+    expect(await TrialSession.findOne().lean()).toMatchObject({ consentAccepted: true, consentVersion: expect.any(String), consentAt: expect.any(Date) });
     expect([await Evidence.countDocuments(), await day()]).toEqual([1, 1]);
     expect(await cleanup.run({ now: new Date(Date.now() + 30 * 60000) })).toMatchObject({ abandoned: 0, readings: 0 });
     expect(await Evidence.countDocuments()).toBe(1); // a check that is still running could write it again
     expect(await cleanup.run({ now: new Date(Date.now() + 81 * 60000) })).toMatchObject({ abandoned: 1, readings: 1 });
     expect([await Evidence.countDocuments(), await day()]).toEqual([0, 0]);
+    expect(Object.keys(await TrialSession.findOne().lean()).filter(key => key.startsWith('consent'))).toEqual([]);
     expect(await cleanup.run({ now: new Date(Date.now() + 82 * 60000) })).toEqual(NONE);
-    const again = await request(app).post('/api/trial/start').send({ visitorId: who['X-Trial-Visitor'] });
+    const again = await request(app).post('/api/trial/start').send({ visitorId: who['X-Trial-Visitor'], consentAccepted: true });
     expect([again.status, again.body.code]).toEqual([409, 'TRIAL_EXPIRED']);
   });
 

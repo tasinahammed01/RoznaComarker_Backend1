@@ -85,6 +85,7 @@ async function payableDemo(settings) {
 }
 
 const start = endpoint('start', async (req, res) => {
+  if (req.body?.consentAccepted !== true) throw fail(400, 'Please tick the box to agree before you start your free try.', 'TRIAL_CONSENT_NEEDED');
   if (!(await humanCheck.verifyHuman(req))) throw fail(403, 'We could not confirm that you are a person. Please try again.', 'TRIAL_CHECK_FAILED');
   const { settings } = readSettings();
   await payableDemo(settings);

@@ -82,7 +82,8 @@ async function removeTrial(session, { now, dryRun, report }) {
 
 /** Keeps only that this browser had its try; the token's hash stays so that its owner is told that the time is over. */
 const close = (session, now) => TrialSession.updateOne({ _id: session._id, state: session.state },
-  { $set: { cleanedAt: now }, $unset: { expiresAt: 1, submissionId: 1, submittedAt: 1, imageChecks: 1, passedFiles: 1, counted: 1 } });
+  { $set: { cleanedAt: now }, $unset: { expiresAt: 1, submissionId: 1, submittedAt: 1, imageChecks: 1, passedFiles: 1, counted: 1,
+    consentAccepted: 1, consentAt: 1, consentVersion: 1 } });
 
 /** Trial uploads older than a day that no record names. Their names cannot belong to any other upload. */
 async function removeStrayFiles({ now, dryRun }) {

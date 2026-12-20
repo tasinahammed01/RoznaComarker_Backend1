@@ -11,6 +11,10 @@ const trialSessionSchema = new mongoose.Schema({
   claimedAt: { type: Date, required: true },
   tokenHash: { type: String, maxlength: 64, select: false },
   expiresAt: Date,
+  // The visitor ticked the consent box: when, and which version of the text (config/freeTrial.js). Removed with the trial.
+  consentAccepted: Boolean,
+  consentAt: Date,
+  consentVersion: { type: String, maxlength: 60 },
   imageChecks: { type: Number, min: 0 }, // paid file checks used, at most 2
   passedFiles: { type: [String], default: undefined }, // sha256 of the files that passed a check
   submissionId: mongoose.Schema.Types.ObjectId,
