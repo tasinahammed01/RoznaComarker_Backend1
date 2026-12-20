@@ -100,24 +100,34 @@ async function removeStrayFiles({ now, dryRun }) {
   return removed;
 }
 
-/** One cleanup. dryRun only counts: it changes neither the database nor the disk. Returns counts. */
-async function run({ now = new Date(), dryRun = false } = {}) {
-  const report = { trials: 0, abandoned: 0, readings: 0, submissions: 0, linkedRecords: 0, files: 0, strayFiles: 0, filesRefused: 0, places: 0, counters: 0, oldVisitors: 0, failed: 0 };
-  if (!dryRun) await releaseAbandoned(now); // first, while the counters it lowers are still there
-  const ended = await TrialSession.find({ state: 'used', expiresAt: { $lte: now }, submissionId: { $exists: true } }).lean();
-  const abandoned = await TrialSession.find({ state: { $in: ['reserved', 'abandoned'] }, expiresAt: { $lte: new Date(now.getTime() - GRACE_MS) } }).lean();
-
-  // The stored readings hold the whole text and have no end date of their own, so they go first, for all of them.
-  const owners = [...ended, ...abandoned].map(session => `trial:${session._id}`);
-  if (owners.length) report.readings = await remove(SourceFidelityEvidence, { 'identity.ownerId': { $in: owners } }, dryRun);
-  for (const session of abandoned) { if (!dryRun) await close({ ...session, state: 'abandoned' }, now); report.abandoned += 1; }
-  for (const session of ended) {
+const emptyReport = () => ({ trials: 0, abandoned: 0, readings: 0, submissions: 0, linkedRecords: 0, files: 0, strayFiles: 0, filesRefused: 0, places: 0, counters: 0, oldVisitors: 0, failed: 0 });
+/** The stored readings hold the whole text and have no end date of their own, so they go first, for all of them. */
+const removeReadings = async (sessions, { dryRun, report }) => {
+  if (sessions.length) report.readings += await remove(SourceFidelityEvidence, { 'identity.ownerId': { $in: sessions.map(session => `trial:${session._id}`) } }, dryRun);
+};
+/** Removes these sent trials and nothing else. Also used for an early deletion (scripts/deleteFreeTrial.js). One that fails does not stop the others. */
+async function removeTrials(sessions, { now, dryRun, report = emptyReport() }) {
+  await removeReadings(sessions, { dryRun, report });
+  for (const session of sessions) {
     try { await removeTrial(session, { now, dryRun, report }); }
     catch (error) {
       report.failed += 1;
       logger.error({ event: 'free_trial_cleanup_trial_failed', submissionId: String(session.submissionId), errorName: error?.name || 'Error', errorCode: error?.code });
     }
   }
+  return report;
+}
+
+/** One cleanup. dryRun only counts: it changes neither the database nor the disk. Returns counts. */
+async function run({ now = new Date(), dryRun = false } = {}) {
+  const report = emptyReport();
+  if (!dryRun) await releaseAbandoned(now); // first, while the counters it lowers are still there
+  const ended = await TrialSession.find({ state: 'used', expiresAt: { $lte: now }, submissionId: { $exists: true } }).lean();
+  const abandoned = await TrialSession.find({ state: { $in: ['reserved', 'abandoned'] }, expiresAt: { $lte: new Date(now.getTime() - GRACE_MS) } }).lean();
+
+  await removeReadings(abandoned, { dryRun, report });
+  for (const session of abandoned) { if (!dryRun) await close({ ...session, state: 'abandoned' }, now); report.abandoned += 1; }
+  await removeTrials(ended, { now, dryRun, report });
 
   report.strayFiles = await removeStrayFiles({ now, dryRun });
   report.places = await remove(TrialRun, { claimedAt: { $lte: new Date(now.getTime() - RUN_MAX_MS) } }, dryRun);
@@ -141,4 +151,4 @@ function startFreeTrialCleanupWorker({ intervalMs = HOUR, job = run } = {}) {
   return { intervalMs, stop() { clearTimeout(first); clearInterval(timer); } };
 }
 
-module.exports = { run, startFreeTrialCleanupWorker };
+module.exports = { run, removeTrials, startFreeTrialCleanupWorker };

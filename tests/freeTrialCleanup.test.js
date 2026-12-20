@@ -389,6 +389,146 @@ describe('starts without an essay, counters and places', () => {
   });
 });
 
+describe('early deletion of one trial (scripts/deleteFreeTrial.js)', () => {
+  const script = () => require('../scripts/deleteFreeTrial');
+  const AT = new Date('2026-12-20T10:05:00Z'), minutes = n => new Date(AT.getTime() + n * 60000);
+  const early = (...args) => script().run(script().readArguments(['--at', '2026-12-20T10:05Z', ...args]));
+  /** A finished trial that was started and sent at these minutes from AT. */
+  async function trialAt(started, sent = started + 1) {
+    const made = await trial();
+    await TrialSession.updateOne({ _id: made.session._id }, { $set: { claimedAt: minutes(started), submittedAt: minutes(sent) } });
+    return { ...made, id: String(made.doc._id) };
+  }
+  const left = async id => [await Submission.countDocuments({ _id: id }), await Evidence.countDocuments({ 'identity.ownerId': `trial:${(await TrialSession.findOne({ submissionId: id }).lean())?._id}` })];
+  const unchanged = async (work, expected) => {
+    const before = await dump(), files = stored(), answer = await work();
+    expect(answer).toMatchObject(expected);
+    expect(await dump()).toEqual(before); expect(stored()).toEqual(files);
+    return answer.text;
+  };
+
+  describe('the command', () => {
+    test('reads the time as UTC or with its offset; 10 minutes and no deletion unless told otherwise', () => {
+      const at = value => script().readArguments(['--at', value]).at.toISOString();
+      expect(script().readArguments(['--at', '2026-12-20T10:05Z'])).toEqual({ at: AT, window: 10, ids: null, apply: false });
+      expect([at('2026-12-20 10:05'), at('2026-12-20T14:05+04:00'), at('2026-12-20 05:05:30-05:00')]).toEqual(['2026-12-20T10:05:00.000Z', '2026-12-20T10:05:00.000Z', '2026-12-20T10:05:30.000Z']);
+      const a = 'a'.repeat(24), b = 'b'.repeat(64);
+      expect(script().readArguments(['--at', '2026-12-20T10:05Z', '--window', '3', '--apply', '--ids', `${a},${b}`])).toEqual({ at: AT, window: 3, ids: [a, b], apply: true });
+    });
+    test.each([[], ['--apply'], ['--at'], ['--at', 'yesterday'], ['--at', '2026-12-20'], ['--at', '20/12/2026 10:05'], ['--at', '2026-02-31T10:05Z'], ['--at', '2026-12-20T25:05Z'],
+      ...[['--window', '0'], ['--window', '-5'], ['--window', '1.5'], ['--window', '100000'], ['--window'], ['--ids', ''], ['--ids', 'abc'], ['--ids', '*'], ['--ids'], ['--aply'], ['everything'],
+        ['--at', '2026-12-20T11:05Z'], ['--window', '5', '--window', '50'], ['--ids', '--apply']].map(rest => ['--at', '2026-12-20T10:05Z', ...rest])].map(args => [args]))(
+      'refuses %j', args => { expect(() => script().readArguments(args)).toThrow(expect.objectContaining({ name: 'UsageError' })); });
+  });
+
+  test('without --apply it reports counts and ids only, and changes nothing', async () => {
+    const { id, who } = await trialAt(0);
+    const text = await unchanged(() => early(), { deleted: 0, exitCode: 0 });
+    expect(text).toContain('DRY RUN');
+    expect(text).toContain('2026-12-20T09:55:00Z to 2026-12-20T10:15:00Z');
+    expect(text).toMatch(/Free tries in this window: 1\b/);
+    expect(text).toContain(`id ${id}  finished  started 2026-12-20T10:05:00Z  sent 2026-12-20T10:06:00Z  readings 1, files 1, linked records `);
+    expect(text).toContain('--apply');
+    for (const secret of [PLANTED, 'My Name', '.png', who['X-Trial-Visitor'], who['X-Trial-Token'], 'Free trial,', '198.51']) expect(text).not.toContain(secret);
+  });
+
+  test('--apply removes that trial completely: only "this browser had its try" stays; another trial and ordinary work are untouched', async () => {
+    const names = await ordinaryWork(), other = await trialAt(11, 12), { id, doc, who, session } = await trialAt(9, 10); // the edge of the window is inside it
+    await linked(doc._id, 'trial-record');
+    const before = await dump(), kept = new Set(stored());
+    const file = (await File.findOne({ uploadedBy: demo.teacher.user._id }).sort({ _id: -1 }).lean()).filename;
+    const answer = await early('--apply');
+    expect(answer).toMatchObject({ deleted: 1, exitCode: 0 });
+    expect(answer.text).toContain(`Deleted 1 free try: ${id}`);
+    const after = await dump();
+    for (const name of Object.keys(after)) if (name !== 'credittransactions') expect([name, after[name].includes(id), after[name].includes(`trial:${session._id}`), after[name].includes('trial-record')]).toEqual([name, false, false, false]);
+    kept.delete(file); expect(stored()).toEqual([...kept].sort());
+    for (const name of names) expect(exists(name)).toBe(true);
+    expect(Object.keys(await TrialSession.findById(session._id).select('+tokenHash').lean()).sort()).toEqual(['_id', 'claimId', 'claimedAt', 'cleanedAt', 'state', 'tokenHash']);
+    expect((await request(app).get('/api/trial/result').set(who)).body).toMatchObject({ code: 'TRIAL_EXPIRED', message: 'Your free result is no longer available.' });
+    expect((await request(app).post('/api/trial/start').send({ visitorId: who['X-Trial-Visitor'], consentAccepted: true })).body.code).toBe('TRIAL_ALREADY_USED');
+    // The other trial, and the caps, are as they were.
+    expect(await left(other.id)).toEqual([1, 1]);
+    expect((await request(app).get('/api/trial/result').set(other.who)).body.data.status).toBe('ready');
+    for (const name of ['trialcounters', 'feedbacks', 'uploads', 'similarityreports']) expect(after[name] === undefined ? undefined : after[name].includes('guest')).toBe(before[name]?.includes('guest'));
+    expect(after.trialcounters).toBe(before.trialcounters);
+    // A second time there is nothing left to delete.
+    const again = await early('--apply');
+    expect(again).toMatchObject({ deleted: 0, exitCode: 1 });
+    expect(again.text).toContain('Already removed in this window: 1');
+  });
+
+  test('more than one match: says so and deletes nothing until --ids or a narrower window names the trials', async () => {
+    const first = await trialAt(0), second = await trialAt(5), third = await trialAt(8);
+    const listed = await unchanged(() => early(), { deleted: 0, exitCode: 0 });
+    for (const { id } of [first, second, third]) expect(listed).toContain(`id ${id}`);
+    expect(listed).toContain('More than one free try matches');
+    expect(await unchanged(() => early('--apply'), { deleted: 0, exitCode: 1 })).toContain('More than one free try matches');
+    // An id that is not in the window stops the whole command, also when the other one is right.
+    const outside = await trialAt(300);
+    expect(await unchanged(() => early('--apply', '--ids', `${first.id},${outside.id}`), { deleted: 0, exitCode: 1 })).toContain(`Not in this window: ${outside.id}`);
+
+    expect(await early('--apply', '--ids', second.id)).toMatchObject({ deleted: 1, exitCode: 0 });
+    expect([await left(first.id), await left(second.id), await left(third.id)]).toEqual([[1, 1], [0, 0], [1, 1]]);
+    expect(await early('--apply', '--window', '4')).toMatchObject({ deleted: 1, exitCode: 0 }); // narrower: only the first one
+    expect([await left(first.id), await left(third.id), await left(outside.id)]).toEqual([[0, 0], [1, 1], [1, 1]]);
+  }, 180000);
+
+  test('several at once only when each one is named', async () => {
+    const first = await trialAt(0), second = await trialAt(5), third = await trialAt(8);
+    expect(await early('--apply', '--ids', `${first.id},${third.id}`)).toMatchObject({ deleted: 2, exitCode: 0 });
+    expect([await left(first.id), await left(second.id), await left(third.id)]).toEqual([[0, 0], [1, 1], [0, 0]]);
+  });
+
+  test('the time may be the start or the sending; a trial outside both is never listed', async () => {
+    await trialAt(-11, 3); expect((await early()).text).toMatch(/window: 1\b/);
+    await trialAt(-30, -11); expect((await early()).text).toMatch(/window: 1\b/);
+    await trialAt(-3, 14); expect((await early()).text).toMatch(/window: 2\b/);
+  });
+
+  test('a trial that is still being marked is not touched', async () => {
+    const { id } = await trialAt(0);
+    await Submission.updateOne({ _id: id }, { $set: { analysisLeaseOwner: 'worker', analysisLeaseExpiresAt: new Date(Date.now() + 60000) } });
+    expect(await unchanged(() => early('--apply'), { deleted: 0, exitCode: 1 })).toContain('still being marked');
+    await Submission.updateOne({ _id: id }, { $set: { analysisLeaseExpiresAt: new Date(Date.now() - 60000) } }); // the worker stopped after the result was ready
+    expect(await early('--apply')).toMatchObject({ deleted: 1 });
+    const other = await trialAt(1);
+    await Submission.updateOne({ _id: other.id }, { $set: { assessmentStatus: 'processing', analysisAttempt: 0 }, $unset: { analysisLeaseOwner: 1 } });
+    expect(await unchanged(() => early('--apply'), { deleted: 0, exitCode: 1 })).toContain('still being marked');
+  });
+
+  test('a try that was never sent: counted as a match, and left to the hourly cleanup', async () => {
+    const who = await visitor();
+    await send('image-check', who, await photo());
+    await TrialSession.updateMany({}, { $set: { claimedAt: minutes(2) } });
+    const key = (await TrialSession.findOne().lean())._id;
+    expect(await unchanged(() => early('--apply'), { deleted: 0, exitCode: 1 })).toContain('was never sent');
+    const sent = await trialAt(0); // now two people could mean this time
+    expect(await unchanged(() => early('--apply'), { deleted: 0, exitCode: 1 })).toContain('More than one free try matches');
+    expect(await unchanged(() => early('--apply', '--ids', `${sent.id},${key}`), { deleted: 0, exitCode: 1 })).toContain('was never sent');
+    expect(await early('--apply', '--ids', sent.id)).toMatchObject({ deleted: 1, exitCode: 0 });
+    expect(await TrialSession.findById(key).lean()).toMatchObject({ state: 'reserved', imageChecks: 1 });
+  });
+
+  test('a deletion that fails half-way is reported, stays listed and can be repeated', async () => {
+    const { id } = await trialAt(0);
+    const broken = jest.spyOn(Submission, 'deleteOne').mockRejectedValue(new Error(`${PLANTED} in the message`));
+    const answer = await early('--apply');
+    expect(answer).toMatchObject({ deleted: 0, exitCode: 1 });
+    expect(answer.text).toContain(`Not completely deleted: ${id}`);
+    expect(JSON.stringify([answer, logs])).not.toContain(PLANTED);
+    broken.mockRestore();
+    expect(await early('--apply')).toMatchObject({ deleted: 1, exitCode: 0 });
+    expect(await Submission.countDocuments({ _id: id })).toBe(0);
+  });
+
+  test('nothing in the window', async () => {
+    await trialAt(60);
+    expect(await unchanged(() => early(), { deleted: 0, exitCode: 0 })).toMatch(/window: 0\b/);
+    expect(await unchanged(() => early('--apply'), { deleted: 0, exitCode: 1 })).toMatch(/window: 0\b/);
+  });
+});
+
 describe('the timer', () => {
   test('it runs with the trial switched off: a minute after the start, then every hour, never twice at once, until it is stopped', async () => {
     delete process.env.FREE_TRIAL_ENABLED;

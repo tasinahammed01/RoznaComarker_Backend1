@@ -26,6 +26,7 @@
     "report:unsent-emails": "node scripts/reportUnsentEmails.js",
     "free-trial:setup": "node scripts/setupFreeTrialDemo.js",
     "free-trial:cleanup": "node scripts/cleanupFreeTrials.js",
+    "free-trial:delete": "node scripts/deleteFreeTrial.js",
     "verify:runtime": "node scripts/verify-runtime-contract.js",
     "verify:production-security": "node scripts/verify-production-security.js --dry-run",
     "test": "jest --runInBand",
