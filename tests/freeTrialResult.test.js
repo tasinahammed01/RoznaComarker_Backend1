@@ -136,7 +136,8 @@ async function tried(text, pages = 0) {
   expect((await send('submit', who, bytes, pages)).status).toBe(202);
   return { who, status: await settled(who) };
 }
-const SHOWN = { symbol: 'SP', symbolLabel: 'Spelling', category: 'MECHANICS', quotedText: 'Students', suggestedText: 'better Students', message: 'Shown message.', startChar: 0, endChar: 8 };
+const SHOWN = { symbol: 'SP', symbolLabel: 'Spelling', category: 'MECHANICS', quotedText: 'Students', suggestedText: 'better Students', message: 'Shown message.', startChar: 0, endChar: 8,
+  wordIds: ['w1'] };
 
 describe('only the first part is marked', () => {
   test('a long text is cut at a sentence end: the rest is in no AI input, no stored result and no answer', async () => {
@@ -258,6 +259,62 @@ describe('word positions on the photo (B1)', () => {
   });
 });
 
+describe('the photo in the result (B2)', () => {
+  const WORD_KEYS = ['bbox', 'id', 'page', 'separatorBefore', 'text'];
+  const markNotes = () => correct.mockImplementation(async input => ({ ...corrected(input), corrections: [...finding(input.transcript, 'Note3', 'ai_0000000000000001', 'Shown message.'),
+    ...finding(input.transcript, 'Note41', 'ai_0000000000000002', 'Second message.')] }));
+  test('the size of each page and the shown words with their boxes, named w1, w2 ...; each correction names its words', async () => {
+    googleSees(PLACED); markNotes();
+    const { who } = await tried(PLACED);
+    const { photo, corrections } = (await result(who)).body.data.result;
+    expect(photo.status).toBe('ready');
+    expect(photo.pages).toEqual([{ page: 1, width: 800, height: 1000, locked: false }]);
+    expect(photo.words).toHaveLength(96);
+    // 20 px from the corner of an 800 x 1000 picture, 60 x 25 px: in percent.
+    expect(photo.words[0]).toEqual({ id: 'w1', page: 1, text: 'Note1', bbox: { x: 2.5, y: 2, w: 7.5, h: 2.5 }, separatorBefore: '' });
+    expect(photo.words.slice(9, 11).map(word => [word.id, word.separatorBefore])).toEqual([['w10', ' '], ['w11', '\n']]);
+    expect(corrections.map(item => [item.quotedText, item.wordIds])).toEqual([['Note3', ['w3']], ['Note41', ['w41']]]);
+  });
+  test('nothing of the locked part and nothing that names a file or the reading, even when a locked word with a box is stored', async () => {
+    googleSees(PLACED); markNotes();
+    const { who } = await tried(PLACED);
+    const doc = await Submission.findOne().lean(), page = doc.ocrPages[0], end = page.sourceTextExact.length;
+    // As if the cut had kept one locked word with its box (low on the page), and one word whose text is not the text at its place.
+    await Submission.collection.updateOne({ _id: doc._id }, { $push: { 'ocrPages.0.words': { $each: [
+      { text: 'PlantedBox', sourceStart: end + 1, sourceEnd: end + 11, bbox: { x0: 1, y0: 90, x1: 9, y1: 95 }, id: 'word_planted_1' },
+      { text: 'PlantedSwap', sourceStart: 0, sourceEnd: 5, bbox: { x0: 1, y0: 80, x1: 9, y1: 85 }, id: 'word_planted_2' }] } } });
+    // And a shown word whose stored box reaches past the picture: it is shown without a box.
+    await Submission.collection.updateOne({ _id: doc._id }, { $set: { 'ocrPages.0.words.1.bbox': { x0: 50, y0: 2, x1: 140, y1: 4.5 } } });
+    const res = await result(who), { photo } = res.body.data.result, raw = JSON.stringify(res.body);
+    expect(photo.words).toHaveLength(96);
+    expect(photo.words[1]).toMatchObject({ id: 'w2', text: 'Note2', bbox: null });
+    expect(photo.words.every(word => Object.keys(word).sort().join() === WORD_KEYS.join())).toBe(true);
+    expect(Object.keys(photo).sort()).toEqual(['pages', 'status', 'words']);
+    expect(Math.max(...photo.words.map(word => word.bbox?.y ?? 0))).toBeLessThan(80);
+    expect(raw).not.toMatch(/Planted|word_|geometry|x0|sourceStart|derivedImage|pageImage|rasterHash|\/files\/|uploads|f4ee7a1a/u);
+    for (const id of [doc._id, doc.files[0], doc.ocrJobId]) expect(raw).not.toContain(String(id));
+  });
+  test('a two-page PDF cut on its first page: the second page is only listed, as locked, without its size or a word', async () => {
+    googleSees(PLACED);
+    const { who } = await tried(PLACED, 2);
+    const { photo } = (await result(who)).body.data.result;
+    expect(photo.pages).toEqual([{ page: 1, width: expect.any(Number), height: expect.any(Number), locked: false }, { page: 2, locked: true }]);
+    expect(photo.words.every(word => word.page === 1)).toBe(true);
+  });
+  test('a two-page PDF cut on its second page: both pages are open, with the words of each', async () => {
+    const { who } = await tried(sentences(7), 2); // 56 words on each page, 96 shown
+    const { photo } = (await result(who)).body.data.result;
+    expect(photo.pages.map(page => [page.page, page.locked])).toEqual([[1, false], [2, false]]);
+    expect([photo.words.filter(word => word.page === 1).length, photo.words.filter(word => word.page === 2).length]).toEqual([56, 40]);
+  });
+  test('without word positions the photo is "unavailable" and no word has a box', async () => {
+    const { who } = await tried(LONG);
+    const { photo } = (await result(who)).body.data.result;
+    expect(photo.status).toBe('unavailable');
+    expect(photo.words.every(word => word.bbox === null)).toBe(true);
+  });
+});
+
 describe('where the text is cut', () => {
   const cut = (text, max) => { const { text: part, total, shown } = require('../src/services/freeTrialText.service').firstPart(text, max); return [part, total, shown]; };
   test.each([
@@ -301,7 +358,9 @@ describe('the locked result', () => {
     expect(res.status).toBe(200);
     expect(res.headers['cache-control']).toBe('no-store');
     expect(res.body).toEqual({ success: true, data: { status: 'ready', result: { text: expect.any(String), corrections: [SHOWN], correctionsAvailable: true,
-      words: { total: 160, shown: 96, locked: 64, label: '+64 more words locked' }, locked: { score: true, feedback: true, words: true } } } });
+      words: { total: 160, shown: 96, locked: 64, label: '+64 more words locked' }, locked: { score: true, feedback: true, words: true },
+      // This fake Google finds no words: the photo has no positions.
+      photo: { status: 'unavailable', pages: [{ page: 1, width: 800, height: 1000, locked: false }], words: expect.any(Array) } } } });
     const raw = JSON.stringify([res.body, res.headers]);
     expect(raw).not.toMatch(/Planted|gemini|openrouter/i);
     for (const id of [doc._id, doc.files[0], demo.assignment._id, demo.assignment.qrToken, demo.klass._id, demo.teacher.user._id, demo.teacher.user.email]) expect(raw).not.toContain(String(id));
