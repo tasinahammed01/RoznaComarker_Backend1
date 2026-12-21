@@ -134,7 +134,7 @@ async function tried(text, pages = 0) {
   const who = await visitor(), bytes = pages ? await pdf(pages) : await photo();
   expect((await send('image-check', who, bytes, pages)).body.data.status).toBe('ready');
   expect((await send('submit', who, bytes, pages)).status).toBe(202);
-  return { who, status: await settled(who) };
+  return { who, status: await settled(who), bytes };
 }
 const SHOWN = { symbol: 'SP', symbolLabel: 'Spelling', category: 'MECHANICS', quotedText: 'Students', suggestedText: 'better Students', message: 'Shown message.', startChar: 0, endChar: 8,
   wordIds: ['w1'] };
@@ -312,6 +312,104 @@ describe('the photo in the result (B2)', () => {
     const { photo } = (await result(who)).body.data.result;
     expect(photo.status).toBe('unavailable');
     expect(photo.words.every(word => word.bbox === null)).toBe(true);
+  });
+});
+
+describe('the photo route (B3)', () => {
+  /** GET /api/trial/photo/:page, with the answer as bytes whatever its type. */
+  const picture = (who, page) => request(app).get(`/api/trial/photo/${page}`).set(who || {}).buffer(true)
+    .parse((res, done) => { const chunks = []; res.on('data', chunk => chunks.push(chunk)); res.on('end', () => done(null, Buffer.concat(chunks))); });
+  const json = res => { try { return JSON.parse(res.body.toString('utf8')); } catch { return null; } };
+  const stored = async () => { const doc = await Submission.findOne().lean(); return { doc, file: await require('../src/models/File').findById(doc.file).lean() }; };
+  const IMAGE_HEADERS = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'content-disposition': 'inline' };
+
+  test('the visitor gets their own photo, byte for byte, as a picture that is never cached or sniffed', async () => {
+    const { who, bytes } = await tried(LONG);
+    const res = await picture(who, 1);
+    expect(res.status).toBe(200);
+    expect(res.headers).toMatchObject({ 'content-type': 'image/png', ...IMAGE_HEADERS });
+    expect(res.body.equals(bytes)).toBe(true);
+    expect((await picture(who, 2)).status).toBe(404); // a photo has one page
+  });
+  test('a PDF: the picture of each page, as JPEG, never the PDF itself', async () => {
+    const { who } = await tried(sentences(7), 2);
+    const { doc, file } = await stored();
+    const { pageFilename } = require('../src/services/pdfSubmissionPages.service');
+    for (const page of [1, 2]) {
+      const res = await picture(who, page);
+      expect([page, res.status, res.headers['content-type']]).toEqual([page, 200, 'image/jpeg']);
+      expect(res.headers).toMatchObject(IMAGE_HEADERS);
+      expect(res.body.equals(fs.readFileSync(path.join(uploadRoot, 'submissions', pageFilename(file._id, doc.fileContentIdentity, page))))).toBe(true);
+    }
+    expect((await picture(who, 3)).status).toBe(404);
+  });
+  test('only with the browser and the token of the try, a ready result, the trial on and a page that exists', async () => {
+    const { who } = await tried(LONG), other = await visitor();
+    for (const bad of [{}, { 'X-Trial-Token': who['X-Trial-Token'] }, { ...who, 'X-Trial-Token': 'a'.repeat(43) }, { ...who, 'X-Trial-Visitor': other['X-Trial-Visitor'] }, other]) {
+      const res = await picture(bad, 1);
+      expect([res.status, res.headers['content-type']?.startsWith('image/')]).toEqual([bad === other ? 404 : 401, false]);
+    }
+    for (const page of ['0', '3', '01', '1.5', 'x', '..%2F1', '%2e%2e', '1%00']) {
+      const res = await picture(who, page);
+      expect([page, res.status, res.headers['content-type']?.startsWith('image/')]).toEqual([page, 404, false]);
+    }
+    process.env.FREE_TRIAL_ENABLED = 'false';
+    expect((await picture(who, 1)).status).toBe(404);
+    process.env.FREE_TRIAL_ENABLED = 'true';
+    await TrialSession.updateMany({}, { $set: { expiresAt: new Date(0) } });
+    expect(json(await picture(who, 1))).toMatchObject({ success: false, code: 'TRIAL_EXPIRED' });
+  });
+  test('nothing before the result is ready', async () => {
+    reads(LONG);
+    let open; const gate = new Promise(resolve => { open = resolve; });
+    correct.mockImplementation(async input => { await gate; return corrected(input); });
+    const who = await visitor(), page = await photo();
+    expect((await picture(who, 1)).status).toBe(404);
+    await send('image-check', who, page);
+    await send('submit', who, page);
+    expect((await picture(who, 1)).status).toBe(404);
+    open();
+    expect(await settled(who)).toBe('ready');
+    expect((await picture(who, 1)).status).toBe(200);
+  });
+  test('a file that is not a free try\'s, or not a picture, is never sent', async () => {
+    const { who, bytes } = await tried(LONG);
+    const File = require('../src/models/File'), { doc, file } = await stored();
+    // Not a trial's file name: refused, even though the file is there.
+    await File.updateOne({ _id: file._id }, { $set: { filename: 'aaaaaaaa-0000-4000-8000-000000000000.png' } });
+    fs.copyFileSync(path.join(uploadRoot, 'submissions', file.filename), path.join(uploadRoot, 'submissions', 'aaaaaaaa-0000-4000-8000-000000000000.png'));
+    expect((await picture(who, 1)).status).toBe(404);
+    await File.updateOne({ _id: file._id }, { $set: { filename: file.filename, type: 'assignments' } });
+    expect((await picture(who, 1)).status).toBe(404);
+    await File.updateOne({ _id: file._id }, { $set: { type: 'submissions' } });
+    expect((await picture(who, 1)).status).toBe(200);
+    // What is on the disk is not a picture (an SVG with a script, then HTML): never sent, whatever the name says.
+    for (const content of ['<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', '<!doctype html><script>alert(1)</script>']) {
+      fs.writeFileSync(path.join(uploadRoot, 'submissions', file.filename), content);
+      const res = await picture(who, 1);
+      expect([res.status, res.body.toString('utf8').includes('<script>')]).toEqual([404, false]);
+    }
+    // A session that points at a submission that is not a trial (with the real photo back in place, so that only this can refuse it).
+    fs.writeFileSync(path.join(uploadRoot, 'submissions', file.filename), bytes);
+    expect((await picture(who, 1)).status).toBe(200);
+    await Submission.collection.updateOne({ _id: doc._id }, { $unset: { freeTrial: 1 } });
+    expect((await picture(who, 1)).status).toBe(404);
+  });
+  test('the cleanup removes the photo with the try: afterwards nothing is sent', async () => {
+    const { who } = await tried(LONG);
+    const { file } = await stored(), onDisk = path.join(uploadRoot, 'submissions', file.filename);
+    expect((await picture(who, 1)).status).toBe(200);
+    await require('../src/services/freeTrialCleanup.service').run({ now: new Date(Date.now() + 8 * 86400000) });
+    expect(fs.existsSync(onDisk)).toBe(false);
+    const res = await picture(who, 1);
+    expect(res.status).not.toBe(200);
+    expect(res.headers['content-type']?.startsWith('image/')).toBe(false);
+  });
+  test('the photo is never written to a log', async () => {
+    const [{ who }] = await consoleOf(() => tried(LONG));
+    const [res, logged] = await consoleOf(() => picture(who, 1));
+    expect(res.status).toBe(200);
+    expect(logged).not.toMatch(/photo|PNG|image\/png|base64/iu);
   });
 });
 
