@@ -92,6 +92,26 @@ function reads(text) {
   jest.spyOn(gateway, 'providerAttempt').mockImplementation(async o => ({ returnedModel: o.entry.model, content: JSON.stringify({ version: contract.VERSION,
     uncertainties: [], activeTranscript: lines.join('\n'), physicalLines: lines.map(line => ({ segments: [{ classification: 'STUDENT_ACTIVE_TEXT', text: line, confidence: 1 }] })) }) }));
 }
+/** Google finds every word of this text, ten to a line as the reader has them, on a picture of the size it is sent. */
+function googleSees(text) {
+  const lines = text.match(/(?:\S+\s*){1,10}/gu).map(line => line.trim().split(/\s+/u));
+  mockGoogle.mockImplementation(async ({ image }) => {
+    const { width, height } = await sharp(image.content).metadata();
+    const words = lines.flatMap((line, row) => line.map((word, column) => { const x = 20 + column * 75, y = 20 + row * 40;
+      return { confidence: 0.99, symbols: [...word].map(letter => ({ text: letter, confidence: 0.99 })),
+        boundingBox: { vertices: [{ x, y }, { x: x + 60, y }, { x: x + 60, y: y + 25 }, { x, y: y + 25 }] } }; }));
+    return [{ fullTextAnnotation: { text, pages: [{ width, height, blocks: [{ paragraphs: [{ words }] }] }] } }];
+  });
+}
+/** Words that are all different, so each one can be placed: "Note1 ... Note8." and so on, a sentence end every 8 words. */
+const named = (prefix, count) => Array.from({ length: count }, (_, i) => `${prefix}${i + 1}${(i + 1) % 8 ? '' : '.'}`).join(' ');
+/** 96 words that are shown, then 64 that are locked and carry the planted word. */
+const PLACED = `${named('Note', 96)} ${named(PLANTED, 64)}`;
+/** Everything written to the console while `work` runs. */
+async function consoleOf(work) {
+  const lines = [], spies = ['log', 'info', 'warn', 'error', 'debug'].map(name => jest.spyOn(console, name).mockImplementation((...args) => { lines.push(args); }));
+  try { return [await work(), JSON.stringify(lines)]; } finally { spies.forEach(spy => spy.mockRestore()); }
+}
 const photo = () => { serial += 1; return sharp({ create: { width: 800, height: 1000, channels: 3, background: { r: 200, g: serial % 250, b: 90 } } }).png().toBuffer(); };
 async function pdf(pages) { const doc = await PDFDocument.create(); for (let i = 0; i < pages; i += 1) doc.addPage([400, 500]).drawRectangle({ x: 20 + i, y: 20, width: 200, height: 90 }); return Buffer.from(await doc.save()); }
 async function visitor() {
@@ -138,9 +158,14 @@ describe('only the first part is marked', () => {
     expect(flat(res.body.data.result.text)).toBe(sentences(12));
     expect(res.body.data.result.words).toEqual({ total: 160, shown: 96, locked: 64, label: '+64 more words locked' });
   });
-  test('the photo is not sent to Google again for marking: it shows the whole text', async () => {
-    await tried(LONG);
-    expect(mockGoogle).toHaveBeenCalledTimes(1); // the orientation check
+  test('marking sends the photo to Google once more, for the word positions, as for any student', async () => {
+    reads(LONG);
+    const who = await visitor(), page = await photo();
+    await send('image-check', who, page);
+    const checked = mockGoogle.mock.calls.length;
+    await send('submit', who, page);
+    expect(await settled(who)).toBe('ready');
+    expect([checked, mockGoogle.mock.calls.length]).toEqual([1, 2]); // the orientation check, then the positions
   });
   test('without word positions from Google a correction can still be placed in the text', async () => {
     await tried(LONG);
@@ -190,6 +215,46 @@ describe('only the first part is marked', () => {
     process.env.OCR_SOURCE_MODE = 'gpt_vision_exact';
     expect(await statusNow(who)).toBe('failed');
     expect([mockGoogle, correct, rubric].map(fake => fake.mock.calls.length)).toEqual([0, 0, 0]);
+  });
+});
+
+describe('word positions on the photo (B1)', () => {
+  test('a two-page PDF: marking asks for the positions once for each page', async () => {
+    reads(sentences(7));
+    const who = await visitor(), file = await pdf(2);
+    expect((await send('image-check', who, file, 2)).body.data).toMatchObject({ status: 'ready' });
+    const checked = mockGoogle.mock.calls.length;
+    expect((await send('submit', who, file, 2)).body).toMatchObject({ success: true });
+    expect(await settled(who)).toBe('ready');
+    expect(mockGoogle.mock.calls.length - checked).toBe(2);
+  });
+  test('only the shown words are stored, each with its box; the locked words, their boxes and every box in a log are nowhere', async () => {
+    googleSees(PLACED);
+    const [{ status }, logged] = await consoleOf(() => tried(PLACED));
+    expect(status).toBe('ready');
+    const doc = await Submission.findOne().lean(), words = doc.ocrPages.flatMap(page => page.words);
+    expect(words.map(word => word.text)).toEqual(named('Note', 96).split(' '));
+    // Stored as percent corners of the picture.
+    expect({ boxed: words.filter(({ bbox }) => bbox?.x1 > bbox?.x0 && bbox?.y1 > bbox?.y0).length,
+      outcome: doc.ocrPages[0].sourceVerificationSummary.performance.geometry.safeOutcomeCode }).toEqual({ boxed: 96, outcome: 'GEOMETRY_ORDERED' });
+    for (const { name } of await mongoose.connection.db.listCollections().toArray()) {
+      const stored = JSON.stringify(await mongoose.connection.db.collection(name).find().toArray());
+      // The reading of the file check is kept as evidence until the trial is deleted: its text, but never a position.
+      if (name === 'sourcefidelityevidences') { expect(stored).not.toMatch(/bbox|vertices|polygon/u); continue; }
+      expect([name, stored.includes(PLANTED)]).toEqual([name, false]);
+    }
+    expect(logged).not.toMatch(/bbox|vertices|polygon|PlantedRest|Note\d/u);
+  });
+  test('when Google fails during marking, the try is still ready and its words have no box', async () => {
+    googleSees(PLACED);
+    const seen = mockGoogle.getMockImplementation();
+    let calls = 0;
+    mockGoogle.mockImplementation(async request => { calls += 1; if (calls > 1) throw Object.assign(new Error('synthetic outage'), { code: 14 }); return seen(request); });
+    const { status } = await tried(PLACED);
+    expect([status, calls]).toEqual(['ready', 2]);
+    const words = (await Submission.findOne().lean()).ocrPages.flatMap(page => page.words);
+    expect(words).toHaveLength(96);
+    expect(words.every(word => word.bbox === null)).toBe(true);
   });
 });
 
