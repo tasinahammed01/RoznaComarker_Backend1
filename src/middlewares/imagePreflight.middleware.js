@@ -8,6 +8,7 @@ const exact=()=>require('../services/hybridSource/contract').mode()==='gpt_visio
 async function sourceContext(req){
   // Work a teacher uploads for a student: the teacher route has already proved ownership and names the student as the owner.
   if(req.teacherUploadSource)return req.teacherUploadSource;
+  if(req.freeTrialSource)return req.freeTrialSource;
   if(req.guestContext){
     const access=require('../services/guestAccess.service'),guest=access.identity(req.body);
     if(!/^[\w-]{32,128}$/.test(req.get('Idempotency-Key')||''))throw access.fail(400,'A valid submission reference is required.');
@@ -65,8 +66,8 @@ async function preflightImage(req, res) {
     if(req.body?.phase==='basic')state=source.ui({code:'OCR_GPT_SOURCE_CHECKING'});
     else try{guestDiagnostic.update(req,{stage:'image_preparation'});
       const pages=basic.pages||await source.pagesFor(file);guestDiagnostic.update(req,{stage:'source_verification'});
-      await source.checkPages(pages,context,{run:true,signal:controller.signal,onObservation:guestDiagnostic.observer(req),
-      deadlineAt:started+require('../services/gptVisionExact/contract').PREFLIGHT_TIMEOUT_MS});state=source.ui();}
+      const proof=await source.checkPages(pages,context,{run:true,...(req.freeTrialSource?{env:{...process.env,OCR_GPT_VISION_SECOND_READER:'off'}}:{}),signal:controller.signal,onObservation:guestDiagnostic.observer(req),
+      deadlineAt:started+require('../services/gptVisionExact/contract').PREFLIGHT_TIMEOUT_MS});if(req.freeTrialSource)req.freeTrialSource.bindings=proof.bindings;state=source.ui();}
     catch(error){guestDiagnostic.update(req,{errorCode:error.code});state=source.ui(error);}
     if(controller.signal.reason==='source_user_cancelled'||res.destroyed)return;
     return res.json({success:true,data:withPreflightProgress(source.withSourceCheck(basic.result,state))});

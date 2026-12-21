@@ -24,6 +24,11 @@ const submissionSchema = new Schema(
       required: function () { return this.submissionMode !== 'guest'; }
     },
     submissionMode: { type: String, enum: ['registered', 'guest'], default: 'registered' },
+    // A try from the landing page's free trial (always with submissionMode 'guest'): set once at creation, absent on every other submission.
+    // Only /api/trial may serve it.
+    freeTrial: { type: Boolean, default: undefined, immutable: true },
+    // Words in the whole text of a trial, and in the first part of it, the only part that is stored and marked (freeTrialText.service.js).
+    trialWords: { type: new Schema({ total: Number, shown: Number }, { _id: false }), default: undefined },
     // Speaking work (audio + speech-to-text): 'audio'; essays leave it unset. An audio submission has no files and never gets ocrStatus, so
     // the essay recovery worker never selects it; essay-only routes refuse it (middlewares/essayOnly.middleware.js). Its audio, words and
     // transcript live in AudioRecording (audioRecording, never selected unless asked: no student surface needs the id).

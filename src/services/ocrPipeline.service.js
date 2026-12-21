@@ -44,6 +44,10 @@ async function runOcrAndPersistForFiles({ fileIds, targetDoc, jobId }) {
     throw new Error('Missing target doc');
   }
 
+  // Only this reader's text can be cut to the part that a free trial marks: with any other one nothing is read or marked.
+  if (targetDoc.freeTrial && require('./hybridSource/contract').mode() !== 'gpt_vision_exact') {
+    throw Object.assign(new Error('A free trial needs the exact reader.'), { code: 'TRIAL_READER_UNAVAILABLE', retryable: false });
+  }
   const ownership = { _id: targetDoc._id, ocrJobId: jobId,
     ...(targetDoc.analysisLeaseOwner ? { analysisLeaseOwner: targetDoc.analysisLeaseOwner } : {}) };
   const isCurrentJob = async () => !jobId || Boolean(await targetDoc.constructor.exists(ownership));
@@ -126,6 +130,7 @@ async function runOcrAndPersistForFiles({ fileIds, targetDoc, jobId }) {
       ocr = await visionOcr.extractOcrFromImageFile(absolute, { sourceFile: fileDoc, fileOrder, signal: sourceAbort.signal, isCurrentJob, reservePages,
         sourceAssignment,
         targetedBudget,
+        ...(targetDoc.freeTrial ? { withoutGeometry: true } : {}),
         isCurrentSourceRun: async () => Boolean(jobId && await targetDoc.constructor.exists({ _id: targetDoc._id, ocrJobId: jobId })),
         hybridIdentity: { submissionId: String(targetDoc._id || ''), runId: String(jobId || ''),
           assignmentId:String(targetDoc.assignment?._id||targetDoc.assignment||''),studentId:targetDoc.student?String(targetDoc.student?._id||targetDoc.student):null } });
@@ -251,6 +256,10 @@ async function runOcrAndPersistForFiles({ fileIds, targetDoc, jobId }) {
   if (exactMode) {
     // Exact source never traverses legacy normalizers or trimmed aliases as authority.
     targetDoc.ocrPages=ocrPages;
+    if(targetDoc.freeTrial){
+      const part=require('./freeTrialText.service').firstPages(ocrPages,require('../config/freeTrial').readSettings().settings.maxWords);
+      Object.assign(targetDoc,{ocrPages:part.pages,trialWords:part.words});
+    }
     if(['astra_human_confirm','gpt_vision_exact'].includes(require('./hybridSource/contract').mode()))targetDoc.sourceFidelityMode=require('./hybridSource/contract').mode();
     Object.assign(targetDoc,source.aggregate(targetDoc,failures));
     targetDoc.ocrFailures=failures.map(f=>({...f,retryable:false}));

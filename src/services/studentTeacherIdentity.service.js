@@ -37,7 +37,9 @@ const STUDENT_HIDDEN_KEYS = new Set([...INTERNAL_FIELDS,
   // Reference files used for marking (version, hash, count): teacher-only material, nothing about it reaches a student or guest.
   'referenceContext',
   // The assignment's AI grading settings (strictness, checks): the teacher's marking configuration, not student material.
-  'aiGrading']);
+  'aiGrading',
+  // The free trial's word counts. A visitor gets them from the trial's own result address only.
+  'trialWords']);
 
 // ALLOWLISTS (Task 9). A field not named here does not reach a student, so a field added to a schema or written by a provider cannot leak on these shapes.
 // One page of the transcript. Read by my-submission-page.ts and transcript-page-views.util.ts (fileId, pageNumber, page, width, height, sourceGeometry, pageImageUrl,

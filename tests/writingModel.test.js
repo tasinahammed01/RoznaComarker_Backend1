@@ -303,7 +303,8 @@ describe('privacy: a model belongs to one submission', () => {
     const src = path.resolve(__dirname, '..', 'src');
     const walk = dir => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(path.join(dir, e.name)) : /\.(c?js|ts)$/.test(e.name) ? [path.join(dir, e.name)] : []);
     const users = walk(src).filter(file => /SubmissionWritingModel/.test(fs.readFileSync(file, 'utf8'))).map(file => path.relative(src, file).split(path.sep).join('/')).sort();
-    expect(users).toEqual(['controllers/writingModel.controller.js', 'models/SubmissionWritingModel.js', 'services/writingModel.service.js']);
+    // The free trial cleanup deletes every record of an expired trial; it never reads or returns a model.
+    expect(users).toEqual(['controllers/writingModel.controller.js', 'models/SubmissionWritingModel.js', 'services/freeTrialCleanup.service.js', 'services/writingModel.service.js']);
   });
 });
 

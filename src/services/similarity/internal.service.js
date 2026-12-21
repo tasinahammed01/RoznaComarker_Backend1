@@ -20,7 +20,7 @@ const logger = require('../../utils/logger');
 const MAX_CANDIDATES = 200;
 const MAX_INTERNAL_SOURCES = 20;
 const MAX_TASK_ESSAYS = 500;
-const TRANSCRIPT_FIELDS = Object.freeze(['_id', 'assignment', 'class', 'student', 'submissionMode', 'sourceKind', 'draftNumber', 'ocrJobId', 'files',
+const TRANSCRIPT_FIELDS = Object.freeze(['_id', 'assignment', 'class', 'student', 'submissionMode', 'sourceKind', 'freeTrial', 'draftNumber', 'ocrJobId', 'files',
   'file', 'fileOrder', 'ocrPages', 'ocrData', 'sourceFidelityMode', 'sourceFidelityStatus', 'sourceFidelityVersion', 'sourceHumanReviewSummary',
   'sourceTranscriptExact', 'sourceTranscriptSha256']);
 
@@ -42,7 +42,8 @@ function ownerKeyOf(submission) {
 async function loadEssay(submissionId) {
   if (!isId(submissionId)) return null;
   const submission = await Submission.findById(submissionId).select(`${TRANSCRIPT_FIELDS.join(' ')} +guest.normalizedEmail`).lean();
-  if (!submission || submission.sourceKind === 'audio') return null;
+  // A free trial is never indexed, compared or sent to a similarity service.
+  if (!submission || submission.sourceKind === 'audio' || submission.freeTrial) return null;
   const [klass, assignment] = await Promise.all([
     Class.findById(submission.class).select('teacher institutionId').lean(),
     Assignment.findById(submission.assignment).select('instructions title writingType').lean()

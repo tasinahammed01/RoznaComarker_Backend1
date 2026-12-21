@@ -7,6 +7,12 @@ const File = require('../models/File');
 
 const VERSION = 'pdf-200dpi-v1';
 const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+const pageKey = (sourceFileId, sourceHash, pageNumber) => digest(`${sourceFileId}:${sourceHash}:${VERSION}:${pageNumber}`);
+/** The name of the stored picture of one page. It follows from the file, so it can be found again without its record. */
+function pageFilename(sourceFileId, sourceHash, pageNumber) {
+  const key = pageKey(sourceFileId, sourceHash, pageNumber);
+  return `${key.slice(0, 8)}-${key.slice(8, 12)}-${key.slice(12, 16)}-${key.slice(16, 20)}-${key.slice(20, 32)}.jpg`;
+}
 function failure(code, message, retryable = false) {
   return Object.assign(new Error(message), { code, safeMessage: message, retryable });
 }
@@ -83,8 +89,8 @@ async function preparePdfPages(absolutePath, sourceFile, options = {}) {
   await fs.mkdir(directory, { recursive: true });
   for (const page of pages) {
     await assertCurrent();
-    const key = digest(`${sourceFile._id}:${sourceHash}:${VERSION}:${page.pageNumber}`);
-    const filename = `${key.slice(0, 8)}-${key.slice(8, 12)}-${key.slice(12, 16)}-${key.slice(16, 20)}-${key.slice(20, 32)}.jpg`;
+    const key = pageKey(sourceFile._id, sourceHash, page.pageNumber);
+    const filename = pageFilename(sourceFile._id, sourceHash, page.pageNumber);
     const destination = path.join(directory, filename);
     // A process kill can interrupt an atomic write before its finally handler.
     // Only expired temporary siblings of this deterministic derived asset are removed.
@@ -112,4 +118,4 @@ async function preparePdfPages(absolutePath, sourceFile, options = {}) {
   }
   return pages;
 }
-module.exports = { preparePdfPages, rasterize, VERSION, digest };
+module.exports = { preparePdfPages, rasterize, pageFilename, VERSION, digest };
