@@ -1,6 +1,7 @@
 'use strict';
 const crypto = require('crypto');
 const fs = require('fs/promises');
+const path = require('path');
 const mongoose = require('mongoose');
 const Assignment = require('../models/assignment.model');
 const Class = require('../models/class.model');
@@ -9,7 +10,7 @@ const Submission = require('../models/Submission');
 const User = require('../models/user.model');
 const { assignmentType } = require('../config/assignmentCapabilities');
 const { freeTrialOn, readSettings } = require('../config/freeTrial');
-const { removeUpload, MAX_MB } = require('../middlewares/freeTrialUpload.middleware');
+const { removeUpload, isTrialFile, MAX_MB, MAX_PAGES } = require('../middlewares/freeTrialUpload.middleware');
 const { normalizedIp } = require('../middlewares/rateLimit.middleware');
 const { ensureActivePlan, getLimit, bytesToMB } = require('../middlewares/usage.middleware');
 const recovery = require('../services/assessmentRecovery.service');
@@ -19,6 +20,7 @@ const { normalizeAssignmentRubric } = require('../services/assignmentRubric.serv
 const credits = require('../services/assessmentCreditRouter.service');
 const humanCheck = require('../services/freeTrialHumanCheck.service');
 const { lockedResult } = require('../services/freeTrialResult.service');
+const { pageFilename } = require('../services/pdfSubmissionPages.service');
 const runs = require('../services/freeTrialRun.service');
 const slots = require('../services/freeTrialSlots.service');
 const { fail } = require('../services/guestAccess.service');
@@ -107,6 +109,42 @@ const myResult = endpoint('result', async (req, res) => {
   const result = status === 'ready' ? await lockedResult(req.trial.submissionId) : null;
   if (status === 'ready' && !result) status = 'failed';
   res.json({ success: true, data: { status, ...(result ? { result } : {}) } });
+});
+
+/** The picture types a photo is sent as, each known by its first bytes: never anything else (no SVG, no HTML, no PDF). */
+const PICTURES = [
+  ['image/jpeg', bytes => bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff],
+  ['image/png', bytes => bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))],
+  ['image/webp', bytes => bytes.subarray(0, 4).toString('latin1') === 'RIFF' && bytes.subarray(8, 12).toString('latin1') === 'WEBP']
+];
+const PAGE_PICTURE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jpg$/;
+const noPhoto = () => fail(404, 'Not found.', 'TRIAL_NOT_FOUND');
+/** The upload folder, as the upload and the cleanup find it. */
+const uploadFolder = () => path.resolve(__dirname, '../..', (process.env.UPLOAD_BASE_PATH || 'uploads').trim() || 'uploads', 'submissions');
+
+/**
+ * The visitor's own photo, once the result is ready: the uploaded picture, or for a PDF the picture of one page (made by the marking).
+ * The file is found from the try's submission only, never from the request, and must be a free try's; what is sent must be a JPEG, PNG or
+ * WEBP by its bytes. Never cached, never sniffed, never logged. The cleanup removes the same files, so after it there is nothing to send.
+ */
+const myPhoto = endpoint('photo', async (req, res) => {
+  const number = /^[1-9]$/.test(req.params.page) ? Number(req.params.page) : 0;
+  if (!number || number > MAX_PAGES || await runs.tryStatus(req.trial) !== 'ready') throw noPhoto();
+  const submission = await Submission.findOne({ _id: req.trial.submissionId, freeTrial: true, assessmentStatus: 'complete' })
+    .select('file fileContentIdentity').lean();
+  const file = submission?.file ? await File.findById(submission.file).select('filename type').lean() : null;
+  if (!file || file.type !== 'submissions' || !isTrialFile(file.filename)) throw noPhoto();
+  const pdf = file.filename.endsWith('.pdf');
+  if (!pdf && number !== 1) throw noPhoto();
+  const name = pdf ? pageFilename(file._id, submission.fileContentIdentity, number) : file.filename;
+  if (pdf && !PAGE_PICTURE.test(name)) throw noPhoto();
+  const folder = uploadFolder(), target = path.join(folder, name);
+  if (path.dirname(target) !== folder) throw noPhoto();
+  const bytes = await fs.readFile(target).catch(() => null);
+  const type = bytes && PICTURES.find(([, matches]) => matches(bytes))?.[0];
+  if (!type || (pdf && type !== 'image/jpeg')) throw noPhoto();
+  res.status(200).set({ 'Content-Type': type, 'Content-Length': String(bytes.length), 'X-Content-Type-Options': 'nosniff',
+    'Content-Disposition': 'inline', 'Content-Security-Policy': "default-src 'none'; sandbox" }).end(bytes);
 });
 
 // Both doors are asked again here, before a byte of the file is read.
@@ -201,4 +239,4 @@ const submit = endpoint('submit', async (req, res) => {
   res.status(202).json({ success: true, data: { status: 'processing', token: req.get('X-Trial-Token') } });
 });
 
-module.exports = { status, start, loadTry, myTry, myResult, beforeCheck, imageCheck, beforeSubmit, submit };
+module.exports = { status, start, loadTry, myTry, myResult, myPhoto, beforeCheck, imageCheck, beforeSubmit, submit };

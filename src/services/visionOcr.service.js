@@ -392,8 +392,9 @@ function detectWithShadow(bytes, dimensions, pageOffset, pdfPage, options, sourc
     identity:{...options.hybridIdentity,fileId:String(options.sourceFile?._id||''),fileOrder:options.fileOrder||0,
       pageNumber:pageOffset+1,pageIndex:pageOffset,sourceSha256,width:dimensions.width,height:dimensions.height},
     ...(options.hybridIdentity?{reservation:require('./gptVisionExact/preflight').claimReservation(options.sourceFile||{},options.hybridIdentity)}:{}),
-    // The word positions come from a paid read of the whole picture; a free trial, which marks only a part of it, does without them.
-    assignment:options.sourceAssignment,google:options.withoutGeometry?undefined:async()=>{
+    // The word positions come from a paid read of the whole picture, a free trial's as well: its result marks the shown words on the photo.
+    // Only the positions of the words that are kept are stored (freeTrialText.firstPages).
+    assignment:options.sourceAssignment,google:async()=>{
       const geometry=await detectDocument({content:bytes},dimensions,pageOffset,pdfPage,true,true);
       const evidence=geometry[require('./hybridSource/shadow').rawEvidence];
       return evidence?.length&&evidence.every(p=>p.dimensionsMatch===true)?geometry:{words:[],geometryFailureCode:'GEOMETRY_DIMENSIONS_MISMATCH'};

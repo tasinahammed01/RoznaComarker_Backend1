@@ -2,12 +2,50 @@
 // What a visitor sees of a finished free trial: the marked part of the text with its corrections, how many words there are, and what is
 // locked. Built field by field. The score and the feedback are not read here at all, so they cannot be in the answer.
 const Assignment = require('../models/assignment.model');
+const File = require('../models/File');
 const Submission = require('../models/Submission');
+const { MAX_PAGES } = require('../middlewares/freeTrialUpload.middleware');
 const { suggestionsHidden } = require('./assignmentAccessPolicy.service');
 const { loadStudentCorrectionView } = require('./studentCorrectionView.service');
 const { withholdSuggestions } = require('./suggestionWithholding.service');
+const { buildCanonicalSubmissionTranscript } = require('../utils/ocrTranscriptNormalizer');
 
 const FIELDS = ['symbol', 'symbolLabel', 'category', 'quotedText', 'suggestedText', 'message', 'startChar', 'endChar'];
+
+/** A stored box (percent corners of the picture) as the photo view draws it (percent corner and size), or null. */
+function boxOf(bbox) {
+  const [x0, y0, x1, y1] = ['x0', 'y0', 'x1', 'y1'].map(key => Number(bbox?.[key]));
+  return [x0, y0, x1, y1].every(Number.isFinite) && x0 >= 0 && y0 >= 0 && x1 > x0 && y1 > y0 && x1 <= 100 && y1 <= 100
+    ? { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } : null;
+}
+
+/** How many pages the uploaded file has: a photo one, a PDF as many as its page pictures (never more than a free try takes). */
+async function pageCount(fileId) {
+  const file = await File.findById(fileId).select('filename').lean();
+  if (!/\.pdf$/iu.test(file?.filename || '')) return 1;
+  const picture = await File.findOne({ sourceFileId: fileId }).select('sourcePageCount').lean();
+  return Math.min(MAX_PAGES, Math.max(1, Number(picture?.sourcePageCount) || 1));
+}
+
+/**
+ * The visitor's own photo, page by page, for marks on the shown words: each page's size, and the shown words with their positions, named
+ * w1, w2 ... in reading order. Only words that are exactly the shown text at their place are used (the exact transcript checks it), so a
+ * word after the cut can never be here. A page after the cut is only listed, as locked. Nothing names a file, a picture or the reading.
+ */
+async function photoOf(submission, exact) {
+  const canonical = buildCanonicalSubmissionTranscript(submission);
+  const spans = canonical?.text === exact ? canonical.wordSpans : [];
+  const words = spans.map((span, index) => ({ id: `w${index + 1}`, page: Number(span.page) || 1, text: exact.slice(span.start, span.end),
+    bbox: boxOf(span.bbox), separatorBefore: String(span.separatorBefore ?? '').replace(/\f/gu, '\n') }));
+  const stored = new Map((submission.ocrPages || []).map(page => [Number(page.pageNumber) || 1, page]));
+  const pages = [];
+  for (let number = 1; number <= await pageCount(submission.file); number += 1) {
+    const page = stored.get(number);
+    pages.push(page ? { page: number, width: Number(page.ocrImageWidth || page.width) || null, height: Number(page.ocrImageHeight || page.height) || null,
+      locked: false } : { page: number, locked: true });
+  }
+  return { photo: { status: words.some(word => word.bbox) ? 'ready' : 'unavailable', pages, words }, spans };
+}
 
 /** The locked result, or null when this is not a finished trial. */
 async function lockedResult(submissionId) {
@@ -16,15 +54,19 @@ async function lockedResult(submissionId) {
   const assignment = await Assignment.findById(submission.assignment).select('hideSuggestionsFromStudents').lean();
   const exact = submission.sourceTranscriptExact, { total, shown } = submission.trialWords, locked = Math.max(0, total - shown);
   const view = await loadStudentCorrectionView(submission);
+  const { photo, spans } = await photoOf(submission, exact);
+  // A correction names the shown words it covers, by their names in the photo.
+  const wordIdsOf = item => spans.map((span, index) => (span.start < item.endChar && span.end > item.startChar ? `w${index + 1}` : null)).filter(Boolean);
   const corrections = view.corrections.filter(item => item.quotedText && exact.slice(item.startChar, item.endChar) === item.quotedText)
-    .map(item => Object.fromEntries(FIELDS.filter(key => item[key] !== undefined).map(key => [key, item[key]])))
+    .map(item => ({ ...Object.fromEntries(FIELDS.filter(key => item[key] !== undefined).map(key => [key, item[key]])), wordIds: wordIdsOf(item) }))
     .sort((a, b) => a.startChar - b.startChar);
   return {
     text: exact.replace(/\f/gu, '\n'), // same length, so every position stays right
     corrections: suggestionsHidden(assignment) ? withholdSuggestions({ corrections }).corrections : corrections,
     correctionsAvailable: submission.semanticStatus !== 'failed',
     words: { total, shown, locked, label: locked ? `+${locked} more word${locked === 1 ? '' : 's'} locked` : null },
-    locked: { score: true, feedback: true, words: locked > 0 }
+    locked: { score: true, feedback: true, words: locked > 0 },
+    photo
   };
 }
 

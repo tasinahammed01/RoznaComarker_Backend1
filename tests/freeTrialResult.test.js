@@ -92,6 +92,26 @@ function reads(text) {
   jest.spyOn(gateway, 'providerAttempt').mockImplementation(async o => ({ returnedModel: o.entry.model, content: JSON.stringify({ version: contract.VERSION,
     uncertainties: [], activeTranscript: lines.join('\n'), physicalLines: lines.map(line => ({ segments: [{ classification: 'STUDENT_ACTIVE_TEXT', text: line, confidence: 1 }] })) }) }));
 }
+/** Google finds every word of this text, ten to a line as the reader has them, on a picture of the size it is sent. */
+function googleSees(text) {
+  const lines = text.match(/(?:\S+\s*){1,10}/gu).map(line => line.trim().split(/\s+/u));
+  mockGoogle.mockImplementation(async ({ image }) => {
+    const { width, height } = await sharp(image.content).metadata();
+    const words = lines.flatMap((line, row) => line.map((word, column) => { const x = 20 + column * 75, y = 20 + row * 40;
+      return { confidence: 0.99, symbols: [...word].map(letter => ({ text: letter, confidence: 0.99 })),
+        boundingBox: { vertices: [{ x, y }, { x: x + 60, y }, { x: x + 60, y: y + 25 }, { x, y: y + 25 }] } }; }));
+    return [{ fullTextAnnotation: { text, pages: [{ width, height, blocks: [{ paragraphs: [{ words }] }] }] } }];
+  });
+}
+/** Words that are all different, so each one can be placed: "Note1 ... Note8." and so on, a sentence end every 8 words. */
+const named = (prefix, count) => Array.from({ length: count }, (_, i) => `${prefix}${i + 1}${(i + 1) % 8 ? '' : '.'}`).join(' ');
+/** 96 words that are shown, then 64 that are locked and carry the planted word. */
+const PLACED = `${named('Note', 96)} ${named(PLANTED, 64)}`;
+/** Everything written to the console while `work` runs. */
+async function consoleOf(work) {
+  const lines = [], spies = ['log', 'info', 'warn', 'error', 'debug'].map(name => jest.spyOn(console, name).mockImplementation((...args) => { lines.push(args); }));
+  try { return [await work(), JSON.stringify(lines)]; } finally { spies.forEach(spy => spy.mockRestore()); }
+}
 const photo = () => { serial += 1; return sharp({ create: { width: 800, height: 1000, channels: 3, background: { r: 200, g: serial % 250, b: 90 } } }).png().toBuffer(); };
 async function pdf(pages) { const doc = await PDFDocument.create(); for (let i = 0; i < pages; i += 1) doc.addPage([400, 500]).drawRectangle({ x: 20 + i, y: 20, width: 200, height: 90 }); return Buffer.from(await doc.save()); }
 async function visitor() {
@@ -114,9 +134,10 @@ async function tried(text, pages = 0) {
   const who = await visitor(), bytes = pages ? await pdf(pages) : await photo();
   expect((await send('image-check', who, bytes, pages)).body.data.status).toBe('ready');
   expect((await send('submit', who, bytes, pages)).status).toBe(202);
-  return { who, status: await settled(who) };
+  return { who, status: await settled(who), bytes };
 }
-const SHOWN = { symbol: 'SP', symbolLabel: 'Spelling', category: 'MECHANICS', quotedText: 'Students', suggestedText: 'better Students', message: 'Shown message.', startChar: 0, endChar: 8 };
+const SHOWN = { symbol: 'SP', symbolLabel: 'Spelling', category: 'MECHANICS', quotedText: 'Students', suggestedText: 'better Students', message: 'Shown message.', startChar: 0, endChar: 8,
+  wordIds: ['w1'] };
 
 describe('only the first part is marked', () => {
   test('a long text is cut at a sentence end: the rest is in no AI input, no stored result and no answer', async () => {
@@ -138,9 +159,14 @@ describe('only the first part is marked', () => {
     expect(flat(res.body.data.result.text)).toBe(sentences(12));
     expect(res.body.data.result.words).toEqual({ total: 160, shown: 96, locked: 64, label: '+64 more words locked' });
   });
-  test('the photo is not sent to Google again for marking: it shows the whole text', async () => {
-    await tried(LONG);
-    expect(mockGoogle).toHaveBeenCalledTimes(1); // the orientation check
+  test('marking sends the photo to Google once more, for the word positions, as for any student', async () => {
+    reads(LONG);
+    const who = await visitor(), page = await photo();
+    await send('image-check', who, page);
+    const checked = mockGoogle.mock.calls.length;
+    await send('submit', who, page);
+    expect(await settled(who)).toBe('ready');
+    expect([checked, mockGoogle.mock.calls.length]).toEqual([1, 2]); // the orientation check, then the positions
   });
   test('without word positions from Google a correction can still be placed in the text', async () => {
     await tried(LONG);
@@ -193,6 +219,200 @@ describe('only the first part is marked', () => {
   });
 });
 
+describe('word positions on the photo (B1)', () => {
+  test('a two-page PDF: marking asks for the positions once for each page', async () => {
+    reads(sentences(7));
+    const who = await visitor(), file = await pdf(2);
+    expect((await send('image-check', who, file, 2)).body.data).toMatchObject({ status: 'ready' });
+    const checked = mockGoogle.mock.calls.length;
+    expect((await send('submit', who, file, 2)).body).toMatchObject({ success: true });
+    expect(await settled(who)).toBe('ready');
+    expect(mockGoogle.mock.calls.length - checked).toBe(2);
+  });
+  test('only the shown words are stored, each with its box; the locked words, their boxes and every box in a log are nowhere', async () => {
+    googleSees(PLACED);
+    const [{ status }, logged] = await consoleOf(() => tried(PLACED));
+    expect(status).toBe('ready');
+    const doc = await Submission.findOne().lean(), words = doc.ocrPages.flatMap(page => page.words);
+    expect(words.map(word => word.text)).toEqual(named('Note', 96).split(' '));
+    // Stored as percent corners of the picture.
+    expect({ boxed: words.filter(({ bbox }) => bbox?.x1 > bbox?.x0 && bbox?.y1 > bbox?.y0).length,
+      outcome: doc.ocrPages[0].sourceVerificationSummary.performance.geometry.safeOutcomeCode }).toEqual({ boxed: 96, outcome: 'GEOMETRY_ORDERED' });
+    for (const { name } of await mongoose.connection.db.listCollections().toArray()) {
+      const stored = JSON.stringify(await mongoose.connection.db.collection(name).find().toArray());
+      // The reading of the file check is kept as evidence until the trial is deleted: its text, but never a position.
+      if (name === 'sourcefidelityevidences') { expect(stored).not.toMatch(/bbox|vertices|polygon/u); continue; }
+      expect([name, stored.includes(PLANTED)]).toEqual([name, false]);
+    }
+    expect(logged).not.toMatch(/bbox|vertices|polygon|PlantedRest|Note\d/u);
+  });
+  test('when Google fails during marking, the try is still ready and its words have no box', async () => {
+    googleSees(PLACED);
+    const seen = mockGoogle.getMockImplementation();
+    let calls = 0;
+    mockGoogle.mockImplementation(async request => { calls += 1; if (calls > 1) throw Object.assign(new Error('synthetic outage'), { code: 14 }); return seen(request); });
+    const { status } = await tried(PLACED);
+    expect([status, calls]).toEqual(['ready', 2]);
+    const words = (await Submission.findOne().lean()).ocrPages.flatMap(page => page.words);
+    expect(words).toHaveLength(96);
+    expect(words.every(word => word.bbox === null)).toBe(true);
+  });
+});
+
+describe('the photo in the result (B2)', () => {
+  const WORD_KEYS = ['bbox', 'id', 'page', 'separatorBefore', 'text'];
+  const markNotes = () => correct.mockImplementation(async input => ({ ...corrected(input), corrections: [...finding(input.transcript, 'Note3', 'ai_0000000000000001', 'Shown message.'),
+    ...finding(input.transcript, 'Note41', 'ai_0000000000000002', 'Second message.')] }));
+  test('the size of each page and the shown words with their boxes, named w1, w2 ...; each correction names its words', async () => {
+    googleSees(PLACED); markNotes();
+    const { who } = await tried(PLACED);
+    const { photo, corrections } = (await result(who)).body.data.result;
+    expect(photo.status).toBe('ready');
+    expect(photo.pages).toEqual([{ page: 1, width: 800, height: 1000, locked: false }]);
+    expect(photo.words).toHaveLength(96);
+    // 20 px from the corner of an 800 x 1000 picture, 60 x 25 px: in percent.
+    expect(photo.words[0]).toEqual({ id: 'w1', page: 1, text: 'Note1', bbox: { x: 2.5, y: 2, w: 7.5, h: 2.5 }, separatorBefore: '' });
+    expect(photo.words.slice(9, 11).map(word => [word.id, word.separatorBefore])).toEqual([['w10', ' '], ['w11', '\n']]);
+    expect(corrections.map(item => [item.quotedText, item.wordIds])).toEqual([['Note3', ['w3']], ['Note41', ['w41']]]);
+  });
+  test('nothing of the locked part and nothing that names a file or the reading, even when a locked word with a box is stored', async () => {
+    googleSees(PLACED); markNotes();
+    const { who } = await tried(PLACED);
+    const doc = await Submission.findOne().lean(), page = doc.ocrPages[0], end = page.sourceTextExact.length;
+    // As if the cut had kept one locked word with its box (low on the page), and one word whose text is not the text at its place.
+    await Submission.collection.updateOne({ _id: doc._id }, { $push: { 'ocrPages.0.words': { $each: [
+      { text: 'PlantedBox', sourceStart: end + 1, sourceEnd: end + 11, bbox: { x0: 1, y0: 90, x1: 9, y1: 95 }, id: 'word_planted_1' },
+      { text: 'PlantedSwap', sourceStart: 0, sourceEnd: 5, bbox: { x0: 1, y0: 80, x1: 9, y1: 85 }, id: 'word_planted_2' }] } } });
+    // And a shown word whose stored box reaches past the picture: it is shown without a box.
+    await Submission.collection.updateOne({ _id: doc._id }, { $set: { 'ocrPages.0.words.1.bbox': { x0: 50, y0: 2, x1: 140, y1: 4.5 } } });
+    const res = await result(who), { photo } = res.body.data.result, raw = JSON.stringify(res.body);
+    expect(photo.words).toHaveLength(96);
+    expect(photo.words[1]).toMatchObject({ id: 'w2', text: 'Note2', bbox: null });
+    expect(photo.words.every(word => Object.keys(word).sort().join() === WORD_KEYS.join())).toBe(true);
+    expect(Object.keys(photo).sort()).toEqual(['pages', 'status', 'words']);
+    expect(Math.max(...photo.words.map(word => word.bbox?.y ?? 0))).toBeLessThan(80);
+    expect(raw).not.toMatch(/Planted|word_|geometry|x0|sourceStart|derivedImage|pageImage|rasterHash|\/files\/|uploads|f4ee7a1a/u);
+    for (const id of [doc._id, doc.files[0], doc.ocrJobId]) expect(raw).not.toContain(String(id));
+  });
+  test('a two-page PDF cut on its first page: the second page is only listed, as locked, without its size or a word', async () => {
+    googleSees(PLACED);
+    const { who } = await tried(PLACED, 2);
+    const { photo } = (await result(who)).body.data.result;
+    expect(photo.pages).toEqual([{ page: 1, width: expect.any(Number), height: expect.any(Number), locked: false }, { page: 2, locked: true }]);
+    expect(photo.words.every(word => word.page === 1)).toBe(true);
+  });
+  test('a two-page PDF cut on its second page: both pages are open, with the words of each', async () => {
+    const { who } = await tried(sentences(7), 2); // 56 words on each page, 96 shown
+    const { photo } = (await result(who)).body.data.result;
+    expect(photo.pages.map(page => [page.page, page.locked])).toEqual([[1, false], [2, false]]);
+    expect([photo.words.filter(word => word.page === 1).length, photo.words.filter(word => word.page === 2).length]).toEqual([56, 40]);
+  });
+  test('without word positions the photo is "unavailable" and no word has a box', async () => {
+    const { who } = await tried(LONG);
+    const { photo } = (await result(who)).body.data.result;
+    expect(photo.status).toBe('unavailable');
+    expect(photo.words.every(word => word.bbox === null)).toBe(true);
+  });
+});
+
+describe('the photo route (B3)', () => {
+  /** GET /api/trial/photo/:page, with the answer as bytes whatever its type. */
+  const picture = (who, page) => request(app).get(`/api/trial/photo/${page}`).set(who || {}).buffer(true)
+    .parse((res, done) => { const chunks = []; res.on('data', chunk => chunks.push(chunk)); res.on('end', () => done(null, Buffer.concat(chunks))); });
+  const json = res => { try { return JSON.parse(res.body.toString('utf8')); } catch { return null; } };
+  const stored = async () => { const doc = await Submission.findOne().lean(); return { doc, file: await require('../src/models/File').findById(doc.file).lean() }; };
+  const IMAGE_HEADERS = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'content-disposition': 'inline' };
+
+  test('the visitor gets their own photo, byte for byte, as a picture that is never cached or sniffed', async () => {
+    const { who, bytes } = await tried(LONG);
+    const res = await picture(who, 1);
+    expect(res.status).toBe(200);
+    expect(res.headers).toMatchObject({ 'content-type': 'image/png', ...IMAGE_HEADERS });
+    expect(res.body.equals(bytes)).toBe(true);
+    expect((await picture(who, 2)).status).toBe(404); // a photo has one page
+  });
+  test('a PDF: the picture of each page, as JPEG, never the PDF itself', async () => {
+    const { who } = await tried(sentences(7), 2);
+    const { doc, file } = await stored();
+    const { pageFilename } = require('../src/services/pdfSubmissionPages.service');
+    for (const page of [1, 2]) {
+      const res = await picture(who, page);
+      expect([page, res.status, res.headers['content-type']]).toEqual([page, 200, 'image/jpeg']);
+      expect(res.headers).toMatchObject(IMAGE_HEADERS);
+      expect(res.body.equals(fs.readFileSync(path.join(uploadRoot, 'submissions', pageFilename(file._id, doc.fileContentIdentity, page))))).toBe(true);
+    }
+    expect((await picture(who, 3)).status).toBe(404);
+  });
+  test('only with the browser and the token of the try, a ready result, the trial on and a page that exists', async () => {
+    const { who } = await tried(LONG), other = await visitor();
+    for (const bad of [{}, { 'X-Trial-Token': who['X-Trial-Token'] }, { ...who, 'X-Trial-Token': 'a'.repeat(43) }, { ...who, 'X-Trial-Visitor': other['X-Trial-Visitor'] }, other]) {
+      const res = await picture(bad, 1);
+      expect([res.status, res.headers['content-type']?.startsWith('image/')]).toEqual([bad === other ? 404 : 401, false]);
+    }
+    for (const page of ['0', '3', '01', '1.5', 'x', '..%2F1', '%2e%2e', '1%00']) {
+      const res = await picture(who, page);
+      expect([page, res.status, res.headers['content-type']?.startsWith('image/')]).toEqual([page, 404, false]);
+    }
+    process.env.FREE_TRIAL_ENABLED = 'false';
+    expect((await picture(who, 1)).status).toBe(404);
+    process.env.FREE_TRIAL_ENABLED = 'true';
+    await TrialSession.updateMany({}, { $set: { expiresAt: new Date(0) } });
+    expect(json(await picture(who, 1))).toMatchObject({ success: false, code: 'TRIAL_EXPIRED' });
+  });
+  test('nothing before the result is ready', async () => {
+    reads(LONG);
+    let open; const gate = new Promise(resolve => { open = resolve; });
+    correct.mockImplementation(async input => { await gate; return corrected(input); });
+    const who = await visitor(), page = await photo();
+    expect((await picture(who, 1)).status).toBe(404);
+    await send('image-check', who, page);
+    await send('submit', who, page);
+    expect((await picture(who, 1)).status).toBe(404);
+    open();
+    expect(await settled(who)).toBe('ready');
+    expect((await picture(who, 1)).status).toBe(200);
+  });
+  test('a file that is not a free try\'s, or not a picture, is never sent', async () => {
+    const { who, bytes } = await tried(LONG);
+    const File = require('../src/models/File'), { doc, file } = await stored();
+    // Not a trial's file name: refused, even though the file is there.
+    await File.updateOne({ _id: file._id }, { $set: { filename: 'aaaaaaaa-0000-4000-8000-000000000000.png' } });
+    fs.copyFileSync(path.join(uploadRoot, 'submissions', file.filename), path.join(uploadRoot, 'submissions', 'aaaaaaaa-0000-4000-8000-000000000000.png'));
+    expect((await picture(who, 1)).status).toBe(404);
+    await File.updateOne({ _id: file._id }, { $set: { filename: file.filename, type: 'assignments' } });
+    expect((await picture(who, 1)).status).toBe(404);
+    await File.updateOne({ _id: file._id }, { $set: { type: 'submissions' } });
+    expect((await picture(who, 1)).status).toBe(200);
+    // What is on the disk is not a picture (an SVG with a script, then HTML): never sent, whatever the name says.
+    for (const content of ['<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', '<!doctype html><script>alert(1)</script>']) {
+      fs.writeFileSync(path.join(uploadRoot, 'submissions', file.filename), content);
+      const res = await picture(who, 1);
+      expect([res.status, res.body.toString('utf8').includes('<script>')]).toEqual([404, false]);
+    }
+    // A session that points at a submission that is not a trial (with the real photo back in place, so that only this can refuse it).
+    fs.writeFileSync(path.join(uploadRoot, 'submissions', file.filename), bytes);
+    expect((await picture(who, 1)).status).toBe(200);
+    await Submission.collection.updateOne({ _id: doc._id }, { $unset: { freeTrial: 1 } });
+    expect((await picture(who, 1)).status).toBe(404);
+  });
+  test('the cleanup removes the photo with the try: afterwards nothing is sent', async () => {
+    const { who } = await tried(LONG);
+    const { file } = await stored(), onDisk = path.join(uploadRoot, 'submissions', file.filename);
+    expect((await picture(who, 1)).status).toBe(200);
+    await require('../src/services/freeTrialCleanup.service').run({ now: new Date(Date.now() + 8 * 86400000) });
+    expect(fs.existsSync(onDisk)).toBe(false);
+    const res = await picture(who, 1);
+    expect(res.status).not.toBe(200);
+    expect(res.headers['content-type']?.startsWith('image/')).toBe(false);
+  });
+  test('the photo is never written to a log', async () => {
+    const [{ who }] = await consoleOf(() => tried(LONG));
+    const [res, logged] = await consoleOf(() => picture(who, 1));
+    expect(res.status).toBe(200);
+    expect(logged).not.toMatch(/photo|PNG|image\/png|base64/iu);
+  });
+});
+
 describe('where the text is cut', () => {
   const cut = (text, max) => { const { text: part, total, shown } = require('../src/services/freeTrialText.service').firstPart(text, max); return [part, total, shown]; };
   test.each([
@@ -236,7 +456,9 @@ describe('the locked result', () => {
     expect(res.status).toBe(200);
     expect(res.headers['cache-control']).toBe('no-store');
     expect(res.body).toEqual({ success: true, data: { status: 'ready', result: { text: expect.any(String), corrections: [SHOWN], correctionsAvailable: true,
-      words: { total: 160, shown: 96, locked: 64, label: '+64 more words locked' }, locked: { score: true, feedback: true, words: true } } } });
+      words: { total: 160, shown: 96, locked: 64, label: '+64 more words locked' }, locked: { score: true, feedback: true, words: true },
+      // This fake Google finds no words: the photo has no positions.
+      photo: { status: 'unavailable', pages: [{ page: 1, width: 800, height: 1000, locked: false }], words: expect.any(Array) } } } });
     const raw = JSON.stringify([res.body, res.headers]);
     expect(raw).not.toMatch(/Planted|gemini|openrouter/i);
     for (const id of [doc._id, doc.files[0], demo.assignment._id, demo.assignment.qrToken, demo.klass._id, demo.teacher.user._id, demo.teacher.user.email]) expect(raw).not.toContain(String(id));

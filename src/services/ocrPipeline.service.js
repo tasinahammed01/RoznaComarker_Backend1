@@ -130,7 +130,6 @@ async function runOcrAndPersistForFiles({ fileIds, targetDoc, jobId }) {
       ocr = await visionOcr.extractOcrFromImageFile(absolute, { sourceFile: fileDoc, fileOrder, signal: sourceAbort.signal, isCurrentJob, reservePages,
         sourceAssignment,
         targetedBudget,
-        ...(targetDoc.freeTrial ? { withoutGeometry: true } : {}),
         isCurrentSourceRun: async () => Boolean(jobId && await targetDoc.constructor.exists({ _id: targetDoc._id, ocrJobId: jobId })),
         hybridIdentity: { submissionId: String(targetDoc._id || ''), runId: String(jobId || ''),
           assignmentId:String(targetDoc.assignment?._id||targetDoc.assignment||''),studentId:targetDoc.student?String(targetDoc.student?._id||targetDoc.student):null } });

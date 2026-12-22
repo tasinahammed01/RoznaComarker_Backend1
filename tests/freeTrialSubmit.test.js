@@ -114,7 +114,7 @@ function expectClean(res) {
 }
 
 describe('the whole way', () => {
-  test('check, submit and marking: exactly one orientation check, one handwriting read, one correction and one rubric call', async () => {
+  test('check, submit and marking: exactly one orientation check, one handwriting read, one position read, one correction and one rubric call', async () => {
     const who = await visitor(), page = await photo();
     const checked = await check(who, page);
     expect(checked.status).toBe(200);
@@ -127,8 +127,8 @@ describe('the whole way', () => {
     const result = await mine(who);
     expect(result.body).toEqual({ success: true, data: { status: 'ready', token: who['X-Trial-Token'] } });
     [checked, sent, result].forEach(expectClean);
-    // The spacing check and the similarity index are switched on above: neither ran.
-    expect(paid()).toEqual({ google: 1, reader: 1, corrections: 1, rubric: 1 });
+    // The spacing check and the similarity index are switched on above: neither ran. Google twice: the orientation check, then the word positions.
+    expect(paid()).toEqual({ google: 2, reader: 1, corrections: 1, rubric: 1 });
     expect(await SimilarityFingerprint.countDocuments()).toBe(0);
     expect(await charges()).toBe(1);
     const doc = await Submission.findOne().lean();
@@ -138,13 +138,13 @@ describe('the whole way', () => {
     expect(email.sendTeacherSubmissionEmail).not.toHaveBeenCalled();
   });
 
-  test('a two-page PDF is accepted: one read and one orientation check per page', async () => {
+  test('a two-page PDF is accepted: one read, one orientation check and one position read per page', async () => {
     const who = await visitor(), file = await pdf(2);
     expect((await check(who, file, 'essay.pdf', 'application/pdf')).body.data.status).toBe('ready');
     expect(paid()).toEqual({ google: 2, reader: 2, corrections: 0, rubric: 0 });
     expect((await submit(who, file, 'essay.pdf', 'application/pdf')).status).toBe(202);
     expect(await settled(who)).toBe('ready');
-    expect(paid()).toEqual({ google: 2, reader: 2, corrections: 1, rubric: 1 });
+    expect(paid()).toEqual({ google: 4, reader: 2, corrections: 1, rubric: 1 });
   });
 
   test('sending the same try again answers its status and costs nothing', async () => {
@@ -408,7 +408,7 @@ describe('failure', () => {
     await submit(who, page);
     expect(await settled(who)).toBe('failed');
     const before = paid();
-    expect(before).toEqual({ google: 1, reader: 1, corrections: 1, rubric: 1 });
+    expect(before).toEqual({ google: 2, reader: 1, corrections: 1, rubric: 1 });
     const doc = await Submission.findOne().lean();
     expect(await Submission.countDocuments(recovery.dueWorkQuery(new Date(Date.now() + 7 * 86400000), recovery.workerConfig().maxAttempts))).toBe(0);
     expect(await recovery.processSubmission(doc._id, doc.ocrJobId)).toEqual({ status: 'not_claimed' });
@@ -427,7 +427,7 @@ describe('failure', () => {
     await submit(who, page);
     expect(await settled(who)).toBe('ready');
     await charges(); // the marking is over
-    expect(paid()).toEqual({ google: 1, reader: 1, corrections: 1, rubric: 1 });
+    expect(paid()).toEqual({ google: 2, reader: 1, corrections: 1, rubric: 1 });
     const doc = await Submission.findOne().lean();
     expect(doc.semanticStatus).toBe('failed');
     expect(doc.correctionRetry?.automaticCount || 0).toBe(0); // every other essay gets one more correction run ten seconds later
