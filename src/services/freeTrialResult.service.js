@@ -4,11 +4,13 @@
 const Assignment = require('../models/assignment.model');
 const File = require('../models/File');
 const Submission = require('../models/Submission');
+const SubmissionFeedback = require('../models/SubmissionFeedback');
 const { MAX_PAGES } = require('../middlewares/freeTrialUpload.middleware');
 const { suggestionsHidden } = require('./assignmentAccessPolicy.service');
 const { loadStudentCorrectionView } = require('./studentCorrectionView.service');
 const { withholdSuggestions } = require('./suggestionWithholding.service');
 const { buildCanonicalSubmissionTranscript } = require('../utils/ocrTranscriptNormalizer');
+const { buildCanonicalResultState } = require('./canonicalResultState.service');
 
 const FIELDS = ['symbol', 'symbolLabel', 'category', 'quotedText', 'suggestedText', 'message', 'startChar', 'endChar'];
 
@@ -70,4 +72,18 @@ async function lockedResult(submissionId) {
   };
 }
 
-module.exports = { lockedResult };
+/**
+ * While a try is marked: the stage the real result page would show for this submission (submissionProgress.resultProgress, from the
+ * same state), as only its stage, percent and sentence. Null when the real page would not say "processing" (a failed or finished
+ * stage while the try may still be retried): then the visitor is told only that it is processing.
+ */
+async function trialProgress(submissionId) {
+  const submission = await Submission.findById(submissionId).lean();
+  if (!submission) return null;
+  const feedback = await SubmissionFeedback.findOne({ submissionId: submission._id }).lean();
+  const progress = buildCanonicalResultState({ submission, feedback }).processingProgress;
+  if (progress?.status !== 'processing') return null;
+  return { stage: progress.stage, percent: progress.percent, message: progress.message };
+}
+
+module.exports = { lockedResult, trialProgress };

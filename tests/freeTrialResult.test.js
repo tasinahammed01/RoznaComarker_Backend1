@@ -476,7 +476,7 @@ describe('the locked result', () => {
     expect(res.body.data.result.corrections[0]).toEqual({ ...SHOWN, suggestedText: undefined });
     expect(JSON.stringify(res.body)).not.toContain('better Students');
   });
-  test('before there is a result: only the status', async () => {
+  test('before there is a result: only the status, and while it is marked the real page\'s stage (B4)', async () => {
     reads(LONG);
     let open; const gate = new Promise(resolve => { open = resolve; });
     correct.mockImplementation(async input => { await gate; return corrected(input); });
@@ -485,7 +485,8 @@ describe('the locked result', () => {
     expect((await result(who)).body).toEqual({ success: true, data: { status: 'reserved' } });
     await send('image-check', who, page);
     await send('submit', who, page);
-    expect((await result(who)).body).toEqual({ success: true, data: { status: 'processing' } });
+    expect((await result(who)).body).toEqual({ success: true, data: { status: 'processing',
+      progress: { stage: expect.any(String), percent: expect.any(Number), message: expect.any(String) } } });
     open();
     expect(await settled(who)).toBe('failed');
     expect((await result(who)).body).toEqual({ success: true, data: { status: 'failed' } });
@@ -522,4 +523,49 @@ test('every ordinary guest address refuses the trial token', async () => {
     expect([method, address, header, [401, 403, 404, 410].includes(res.status)]).toEqual([method, address, header, true]);
     expect(JSON.stringify(res.body)).not.toMatch(/Students share|Planted|Shown message/);
   }
+});
+
+describe('the progress while it is marked (B4)', () => {
+  /** A finished try put back to a running stage: the same fields the marking sets. */
+  async function markingAgain(who, fields) {
+    await Submission.updateOne({ freeTrial: true }, { $set: { assessmentStatus: 'processing', analysisAttempt: 0, ...fields } });
+    expect(await statusNow(who)).toBe('processing');
+    return (await result(who)).body.data;
+  }
+
+  test('the stages of the real result page, and nothing but the stage, the percent and its sentence', async () => {
+    const { who, status } = await tried(sentences(5));
+    expect(status).toBe('ready');
+    expect(await markingAgain(who, { ocrStatus: 'processing' }))
+      .toEqual({ status: 'processing', progress: { stage: 'source', percent: 20, message: 'Checking the submitted handwriting' } });
+    const corrections = await markingAgain(who, { ocrStatus: 'completed', correctionStatus: 'processing' });
+    expect(corrections).toEqual({ status: 'processing', progress: { stage: 'corrections', percent: 50, message: 'Analyzing writing corrections' } });
+    // The same as the real page would say for this submission (submissionProgress.resultProgress), never a guess.
+    const { buildCanonicalResultState } = require('../src/services/canonicalResultState.service');
+    const submission = await Submission.findOne({ freeTrial: true }).lean();
+    const real = buildCanonicalResultState({ submission, feedback: await SubmissionFeedback.findOne({ submissionId: submission._id }).lean() }).processingProgress;
+    expect(corrections.progress).toEqual({ stage: real.stage, percent: real.percent, message: real.message });
+    expect(JSON.stringify(corrections)).not.toMatch(new RegExp(`Planted|Students share|${submission._id}|attempt|lease|status":"(failed|completed)`, 'u'));
+  });
+
+  test('no progress before the file is sent, once the result is ready, or when the real page would not say "processing"', async () => {
+    const reserved = await visitor();
+    expect((await result(reserved)).body.data).toEqual({ status: 'reserved' });
+    const { who } = await tried(sentences(5));
+    expect((await result(who)).body.data).not.toHaveProperty('progress');
+    // A failed reading while the try may still be retried: the real page says "failed", so the try says only "processing".
+    expect(await markingAgain(who, { ocrStatus: 'failed' })).toEqual({ status: 'processing' });
+  });
+
+  test('a fault in the progress never breaks the answer: the try is still processing, without a progress', async () => {
+    const { who } = await tried(sentences(5));
+    const progress = require('../src/services/submissionProgress.service');
+    const broken = jest.spyOn(progress, 'resultProgress').mockImplementation(() => { throw new Error('progress broke'); });
+    try {
+      const res = await Submission.updateOne({ freeTrial: true }, { $set: { assessmentStatus: 'processing', analysisAttempt: 0, ocrStatus: 'processing' } })
+        .then(() => result(who));
+      expect([res.status, res.body.data]).toEqual([200, { status: 'processing' }]);
+      expect(broken).toHaveBeenCalled();
+    } finally { broken.mockRestore(); }
+  });
 });
