@@ -11,8 +11,22 @@ const { loadStudentCorrectionView } = require('./studentCorrectionView.service')
 const { withholdSuggestions } = require('./suggestionWithholding.service');
 const { buildCanonicalSubmissionTranscript } = require('../utils/ocrTranscriptNormalizer');
 const { buildCanonicalResultState } = require('./canonicalResultState.service');
+const { unfinishedSentence } = require('./freeTrialText.service');
 
 const FIELDS = ['symbol', 'symbolLabel', 'category', 'quotedText', 'suggestedText', 'message', 'startChar', 'endChar'];
+/** Codes about a whole sentence or more (the legend's Fragment, Run-on, and the Content and Organization groups). */
+const SENTENCE_CODES = new Set(['FRAG', 'RO']), SENTENCE_GROUPS = new Set(['CONTENT', 'ORGANIZATION']);
+
+/**
+ * Whether a correction comes from the cut, not from the writer: when the cut leaves the last shown sentence unfinished, a sentence-level
+ * correction that reaches into that sentence, or a punctuation mark on its last word (the missing end of the sentence). Word-level marks
+ * (spelling, word choice, agreement ...) are kept on every shown word.
+ */
+function fromTheCut(item, unfinished) {
+  if (!unfinished || !(item.endChar > unfinished.start)) return false;
+  const code = String(item.symbol || '').trim().toUpperCase(), group = String(item.category || '').trim().toUpperCase();
+  return SENTENCE_CODES.has(code) || SENTENCE_GROUPS.has(group) || (code === 'P' && item.endChar > unfinished.lastWord);
+}
 
 /** A stored box (percent corners of the picture) as the photo view draws it (percent corner and size), or null. */
 function boxOf(bbox) {
@@ -59,7 +73,8 @@ async function lockedResult(submissionId) {
   const { photo, spans } = await photoOf(submission, exact);
   // A correction names the shown words it covers, by their names in the photo.
   const wordIdsOf = item => spans.map((span, index) => (span.start < item.endChar && span.end > item.startChar ? `w${index + 1}` : null)).filter(Boolean);
-  const corrections = view.corrections.filter(item => item.quotedText && exact.slice(item.startChar, item.endChar) === item.quotedText)
+  const unfinished = unfinishedSentence(exact, locked);
+  const corrections = view.corrections.filter(item => item.quotedText && exact.slice(item.startChar, item.endChar) === item.quotedText && !fromTheCut(item, unfinished))
     .map(item => ({ ...Object.fromEntries(FIELDS.filter(key => item[key] !== undefined).map(key => [key, item[key]])), wordIds: wordIdsOf(item) }))
     .sort((a, b) => a.startChar - b.startChar);
   return {
