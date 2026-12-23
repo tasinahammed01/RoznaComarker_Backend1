@@ -19,7 +19,7 @@ const { withActiveStatus } = require('../services/classLifecycle.service');
 const { normalizeAssignmentRubric } = require('../services/assignmentRubric.service');
 const credits = require('../services/assessmentCreditRouter.service');
 const humanCheck = require('../services/freeTrialHumanCheck.service');
-const { lockedResult } = require('../services/freeTrialResult.service');
+const { lockedResult, trialProgress } = require('../services/freeTrialResult.service');
 const { pageFilename } = require('../services/pdfSubmissionPages.service');
 const runs = require('../services/freeTrialRun.service');
 const slots = require('../services/freeTrialSlots.service');
@@ -103,12 +103,14 @@ const loadTry = endpoint('session', async (req, _res, next) => {
   next();
 });
 const myTry = endpoint('try', (req, res) => tell(req, res));
-/** The status, and the locked result once it is ready. */
+/** The status; while it is marked, the real page's stage; and the locked result once it is ready. */
 const myResult = endpoint('result', async (req, res) => {
   let status = await runs.tryStatus(req.trial);
   const result = status === 'ready' ? await lockedResult(req.trial.submissionId) : null;
   if (status === 'ready' && !result) status = 'failed';
-  res.json({ success: true, data: { status, ...(result ? { result } : {}) } });
+  // Only a picture of the progress: a fault here never fails the answer that the marking goes on.
+  const progress = status === 'processing' ? await trialProgress(req.trial.submissionId).catch(() => null) : null;
+  res.json({ success: true, data: { status, ...(progress ? { progress } : {}), ...(result ? { result } : {}) } });
 });
 
 /** The picture types a photo is sent as, each known by its first bytes: never anything else (no SVG, no HTML, no PDF). */
