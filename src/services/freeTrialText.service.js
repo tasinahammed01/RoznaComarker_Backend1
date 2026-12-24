@@ -144,4 +144,27 @@ function unfinishedSentence(text, locked) {
   return { start: tokens[end + 1].index, lastWord: tokens.at(-1).index };
 }
 
-module.exports = { fits, firstPart, firstPages, trialPages, unfinishedSentence, endsSentence };
+/** Codes about a whole sentence or more (the legend's Fragment, Run-on, and the Content and Organization groups). */
+const SENTENCE_CODES = new Set(['FRAG', 'RO']), SENTENCE_GROUPS = new Set(['CONTENT', 'ORGANIZATION']);
+
+/**
+ * Whether a correction comes from the cut, not from the writer: when the cut leaves the last shown sentence unfinished, a sentence-level
+ * correction that reaches into that sentence, or a punctuation mark on its last word (the missing end of the sentence). Word-level marks
+ * (spelling, word choice, agreement ...) are kept on every shown word.
+ */
+function fromTheCut(item, unfinished) {
+  if (!unfinished || !(item.endChar > unfinished.start)) return false;
+  const code = String(item.symbol || '').trim().toUpperCase(), group = String(item.category || '').trim().toUpperCase();
+  return SENTENCE_CODES.has(code) || SENTENCE_GROUPS.has(group) || (code === 'P' && item.endChar > unfinished.lastWord);
+}
+
+/**
+ * A free trial's corrections without those the cut made, for `text` (the marked text the corrections' characters count in) of which
+ * `locked` words were cut off. Used before the corrections are stored and scored, so the cut never lowers a score.
+ */
+function withoutCutMarks(corrections, text, locked) {
+  const unfinished = unfinishedSentence(text, locked);
+  return unfinished ? corrections.filter(item => !fromTheCut(item, unfinished)) : corrections;
+}
+
+module.exports = { fits, firstPart, firstPages, trialPages, unfinishedSentence, endsSentence, fromTheCut, withoutCutMarks };

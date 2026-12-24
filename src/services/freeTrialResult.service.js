@@ -12,32 +12,24 @@ const { loadStudentCorrectionView, studentPayload } = require('./studentCorrecti
 const { withholdSuggestions } = require('./suggestionWithholding.service');
 const { buildCanonicalSubmissionTranscript } = require('../utils/ocrTranscriptNormalizer');
 const { buildCanonicalResultState } = require('./canonicalResultState.service');
-const { unfinishedSentence } = require('./freeTrialText.service');
+// The pipeline drops the cut's marks before they are stored (canonicalCorrectionsPipeline); this filter stays for trials stored before that.
+const { unfinishedSentence, fromTheCut } = require('./freeTrialText.service');
 
 const FIELDS = ['symbol', 'symbolLabel', 'category', 'quotedText', 'suggestedText', 'message', 'startChar', 'endChar'];
-/** Codes about a whole sentence or more (the legend's Fragment, Run-on, and the Content and Organization groups). */
-const SENTENCE_CODES = new Set(['FRAG', 'RO']), SENTENCE_GROUPS = new Set(['CONTENT', 'ORGANIZATION']);
-
-/**
- * Whether a correction comes from the cut, not from the writer: when the cut leaves the last shown sentence unfinished, a sentence-level
- * correction that reaches into that sentence, or a punctuation mark on its last word (the missing end of the sentence). Word-level marks
- * (spelling, word choice, agreement ...) are kept on every shown word.
- */
-function fromTheCut(item, unfinished) {
-  if (!unfinished || !(item.endChar > unfinished.start)) return false;
-  const code = String(item.symbol || '').trim().toUpperCase(), group = String(item.category || '').trim().toUpperCase();
-  return SENTENCE_CODES.has(code) || SENTENCE_GROUPS.has(group) || (code === 'P' && item.endChar > unfinished.lastWord);
-}
 
 /**
  * The one part of the AI-assisted Evaluation a guest sees: the Grammar row of this try's finished evaluation, as stored (score, maximum and
  * comment; the evaluation saw only the shown words, as the text is cut before marking), with the comment's issue count restated for the
  * corrections the guest gets (the student pages' rule, rubricForView: the score is never recomputed), and the number of words it is based
- * on. Nothing else of the evaluation is read or sent. Null when the evaluation is not finished, grammar scoring is off, or the row is empty.
+ * on. Nothing else of the evaluation is read or sent. Null when the evaluation is not finished, grammar scoring is off, the row is empty,
+ * or the score was not calculated from the corrections (scoringAudit.scoringSourceByCategory.GRAMMAR, written by canonicalEvaluation):
+ * the fallback score is the AI's reading of the whole shown text, which may count the sentence the cut left unfinished.
  */
 async function grammarCard(submissionId, corrections, words) {
-  const feedback = await SubmissionFeedback.findOne({ submissionId }).select('evaluationStatus evaluationPolicy.checks rubricScores.GRAMMAR').lean();
-  const item = feedback?.evaluationStatus === 'completed' && feedback.evaluationPolicy?.checks?.grammarSpelling !== false ? feedback.rubricScores?.GRAMMAR : null;
+  const feedback = await SubmissionFeedback.findOne({ submissionId })
+    .select('evaluationStatus evaluationPolicy.checks scoringAudit.scoringSourceByCategory.GRAMMAR rubricScores.GRAMMAR').lean();
+  const item = feedback?.evaluationStatus === 'completed' && feedback.evaluationPolicy?.checks?.grammarSpelling !== false
+    && feedback.scoringAudit?.scoringSourceByCategory?.GRAMMAR === 'canonical_corrections' ? feedback.rubricScores?.GRAMMAR : null;
   if (!item || !Number.isFinite(item.score) || !(Number(item.maxScore) > 0) || typeof item.comment !== 'string' || !item.comment.trim()) return null;
   const count = corrections.filter(entry => String(entry.category || '').toUpperCase() === 'GRAMMAR').length;
   // Restated for the shown marks as on the student page (studentPayload rebuilds the count sentence); the score stays as stored.

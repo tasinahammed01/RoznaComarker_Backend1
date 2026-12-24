@@ -605,8 +605,9 @@ describe('the half split through the whole try', () => {
     expect(words).toEqual({ total: 60, shown: 30, locked: 30, label: '+30 more words locked' });
     expect(corrections.map(item => [item.symbol, item.quotedText]).sort()).toEqual([['CONC', 'Wb27'], ['FRAG', 'Wb1 Wb2'], ['P', 'Wb29'], ['P', 'Wb7.'], ['SP', 'Wb29']]);
     expect(photo.words).toHaveLength(30);
-    // Stored as they came: only the visitor's answer leaves the cut's marks out.
-    expect(doc.writingCorrections.map(item => item.id).sort()).toEqual(expect.arrayContaining(['ai_0000000000000014', 'ai_0000000000000015']));
+    // The cut's marks are dropped before they are stored or scored (canonicalCorrectionsPipeline): the store holds what the visitor gets.
+    expect(doc.writingCorrections.map(item => item.id).sort()).toEqual(['ai_0000000000000011', 'ai_0000000000000012', 'ai_0000000000000013',
+      'ai_0000000000000016', 'ai_0000000000000018']);
   });
   test('a cut at a sentence end keeps every mark, sentence-level ones included', async () => {
     // 6 lines of 10 words, a sentence every 10 words: every line end ends a sentence.
@@ -633,18 +634,31 @@ describe('the Grammar card (the one part of the AI-assisted Evaluation a guest s
     googleSees(SEVENS);
     correct.mockImplementation(async input => ({ ...corrected(input), corrections: [
       ...mark(input.transcript, 'Wd1 Wd2', 'FRAG', 'ai_0000000000000031'), ...mark(input.transcript, 'Wd12', 'AGR', 'ai_0000000000000032'),
-      ...mark(input.transcript, 'Wd29 Wd30', 'FRAG', 'ai_0000000000000033')] })); // the last one: the cut's, left out of the answer
+      ...mark(input.transcript, 'Wd29 Wd30', 'FRAG', 'ai_0000000000000033')] })); // the last one: the cut's, never stored or scored
     return tried(SEVENS);
   }
-  test('the stored score and maximum, with the comment\'s issue count for the marks the guest gets (the score is never recomputed)', async () => {
+  test('scored without the cut\'s mark: it is dropped before it is stored or scored, and the stored row is sent as it is', async () => {
     const { who } = await grammarTry();
-    const stored = (await SubmissionFeedback.findOne().lean()).rubricScores.GRAMMAR;
-    expect(stored.comment).toMatch(/^3 grammar issues detected\./);
+    const feedback = await SubmissionFeedback.findOne().lean(), stored = feedback.rubricScores.GRAMMAR;
+    // The evaluation scored the writer's two marks from the corrections; the cut's Fragment never reached the store or the score.
+    expect((await Submission.findOne({ freeTrial: true }).lean()).writingCorrections.map(item => item.quotedText).sort()).toEqual(['Wd1 Wd2', 'Wd12']);
+    expect(feedback.scoringAudit.scoringSourceByCategory.GRAMMAR).toBe('canonical_corrections');
+    expect(stored.comment).toMatch(/^2 grammar issues detected\./);
     const { evaluation, corrections, words } = (await result(who)).body.data.result;
     expect(corrections.filter(item => item.category === 'GRAMMAR').map(item => item.quotedText)).toEqual(['Wd1 Wd2', 'Wd12']);
     expect(evaluation).toEqual({ grammar: { score: stored.score, maxScore: stored.maxScore, comment: expect.stringMatching(/^2 grammar issues detected\./) }, words: 30 });
     expect(evaluation.words).toBe(words.shown);
-    expect(evaluation.grammar.comment.replace(/^\d+/, '')).toBe(stored.comment.replace(/^\d+/, ''));
+    expect(evaluation.grammar.comment).toBe(stored.comment);
+  });
+  test('none when the Grammar score was not calculated from the corrections (the AI fallback reads the cut sentence too), or it is not recorded', async () => {
+    const { who } = await grammarTry();
+    expect((await result(who)).body.data.result.evaluation).not.toBeNull();
+    await SubmissionFeedback.updateOne({}, { $set: { 'scoringAudit.scoringSourceByCategory.GRAMMAR': 'prepared_rubric' } });
+    expect((await result(who)).body.data.result.evaluation).toBeNull();
+    await SubmissionFeedback.updateOne({}, { $set: { 'scoringAudit.scoringSourceByCategory.GRAMMAR': 'reused_canonical_evaluation' } });
+    expect((await result(who)).body.data.result.evaluation).toBeNull();
+    await SubmissionFeedback.updateOne({}, { $unset: { scoringAudit: 1 } });
+    expect((await result(who)).body.data.result.evaluation).toBeNull();
   });
   test('none while the evaluation is not finished, when it failed, or without one', async () => {
     const { who } = await grammarTry();
