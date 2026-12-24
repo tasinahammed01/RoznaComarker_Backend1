@@ -1,13 +1,14 @@
 'use strict';
 // What a visitor sees of a finished free trial: the marked part of the text with its corrections, how many words there are, and what is
-// locked. Built field by field. The score and the feedback are not read here at all, so they cannot be in the answer.
+// locked. Built field by field. Of the evaluation, only its Grammar row is read (grammarCard); the overall score, the other rows and the
+// detailed feedback are never read here, so they cannot be in the answer.
 const Assignment = require('../models/assignment.model');
 const File = require('../models/File');
 const Submission = require('../models/Submission');
 const SubmissionFeedback = require('../models/SubmissionFeedback');
 const { MAX_PAGES } = require('../middlewares/freeTrialUpload.middleware');
 const { suggestionsHidden } = require('./assignmentAccessPolicy.service');
-const { loadStudentCorrectionView } = require('./studentCorrectionView.service');
+const { loadStudentCorrectionView, studentPayload } = require('./studentCorrectionView.service');
 const { withholdSuggestions } = require('./suggestionWithholding.service');
 const { buildCanonicalSubmissionTranscript } = require('../utils/ocrTranscriptNormalizer');
 const { buildCanonicalResultState } = require('./canonicalResultState.service');
@@ -26,6 +27,22 @@ function fromTheCut(item, unfinished) {
   if (!unfinished || !(item.endChar > unfinished.start)) return false;
   const code = String(item.symbol || '').trim().toUpperCase(), group = String(item.category || '').trim().toUpperCase();
   return SENTENCE_CODES.has(code) || SENTENCE_GROUPS.has(group) || (code === 'P' && item.endChar > unfinished.lastWord);
+}
+
+/**
+ * The one part of the AI-assisted Evaluation a guest sees: the Grammar row of this try's finished evaluation, as stored (score, maximum and
+ * comment; the evaluation saw only the shown words, as the text is cut before marking), with the comment's issue count restated for the
+ * corrections the guest gets (the student pages' rule, rubricForView: the score is never recomputed), and the number of words it is based
+ * on. Nothing else of the evaluation is read or sent. Null when the evaluation is not finished, grammar scoring is off, or the row is empty.
+ */
+async function grammarCard(submissionId, corrections, words) {
+  const feedback = await SubmissionFeedback.findOne({ submissionId }).select('evaluationStatus evaluationPolicy.checks rubricScores.GRAMMAR').lean();
+  const item = feedback?.evaluationStatus === 'completed' && feedback.evaluationPolicy?.checks?.grammarSpelling !== false ? feedback.rubricScores?.GRAMMAR : null;
+  if (!item || !Number.isFinite(item.score) || !(Number(item.maxScore) > 0) || typeof item.comment !== 'string' || !item.comment.trim()) return null;
+  const count = corrections.filter(entry => String(entry.category || '').toUpperCase() === 'GRAMMAR').length;
+  // Restated for the shown marks as on the student page (studentPayload rebuilds the count sentence); the score stays as stored.
+  const { comment } = studentPayload({ rubricScores: { GRAMMAR: item } }, { changed: true, corrections: [], editedById: new Map(), statistics: { grammar: count } }).rubricScores.GRAMMAR;
+  return { grammar: { score: item.score, maxScore: item.maxScore, comment }, words };
 }
 
 /** A stored box (percent corners of the picture) as the photo view draws it (percent corner and size), or null. */
@@ -83,6 +100,7 @@ async function lockedResult(submissionId) {
     correctionsAvailable: submission.semanticStatus !== 'failed',
     words: { total, shown, locked, label: locked ? `+${locked} more word${locked === 1 ? '' : 's'} locked` : null },
     locked: { score: true, feedback: true, words: locked > 0 },
+    evaluation: await grammarCard(submission._id, corrections, shown),
     photo
   };
 }

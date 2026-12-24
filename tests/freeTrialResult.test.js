@@ -456,12 +456,19 @@ describe('the locked result', () => {
     const res = await result(who);
     expect(res.status).toBe(200);
     expect(res.headers['cache-control']).toBe('no-store');
+    // Of the evaluation, only the stored Grammar row (no grammar mark here: the stored comment already says 0) and the words it is based on.
+    const grammar = feedback.rubricScores.GRAMMAR;
+    expect(grammar.comment).toMatch(/^0 grammar issues detected\./);
     expect(res.body).toEqual({ success: true, data: { status: 'ready', result: { text: expect.any(String), corrections: [SHOWN], correctionsAvailable: true,
       words: { total: 160, shown: 96, locked: 64, label: '+64 more words locked' }, locked: { score: true, feedback: true, words: true },
+      evaluation: { grammar: { score: grammar.score, maxScore: grammar.maxScore, comment: grammar.comment }, words: 96 },
       // This fake Google finds no words: the photo has no positions.
       photo: { status: 'unavailable', pages: [{ page: 1, width: 800, height: 1000, locked: false }], words: expect.any(Array) } } } });
     const raw = JSON.stringify([res.body, res.headers]);
     expect(raw).not.toMatch(/Planted|gemini|openrouter/i);
+    // No other row, score or feedback of the evaluation is sent.
+    expect(raw).not.toMatch(/"(CONTENT|ORGANIZATION|VOCABULARY|MECHANICS|PRESENTATION)":|overall|grade|rubricScores|strength|actionStep/i);
+    for (const [name, item] of Object.entries(feedback.rubricScores)) if (name !== 'GRAMMAR' && item?.comment) expect(raw).not.toContain(item.comment);
     for (const id of [doc._id, doc.files[0], demo.assignment._id, demo.assignment.qrToken, demo.klass._id, demo.teacher.user._id, demo.teacher.user.email]) expect(raw).not.toContain(String(id));
   });
   test('when the corrections failed, the part is shown and says that there are no corrections', async () => {
@@ -615,5 +622,44 @@ describe('the half split through the whole try', () => {
   test('without word positions: today\'s rule (the first 100 words up to a sentence end)', async () => {
     const { who } = await tried(LONG); // this fake Google finds no words
     expect((await result(who)).body.data.result.words).toMatchObject({ total: 160, shown: 96, locked: 64 });
+  });
+});
+
+describe('the Grammar card (the one part of the AI-assisted Evaluation a guest sees)', () => {
+  const mark = (text, quote, symbol, id) => { const startChar = text.indexOf(quote); return startChar < 0 ? [] : [{ ...finding(text, quote, id, `${symbol} message.`)[0],
+    symbol, symbolLabel: symbol, category: 'GRAMMAR', groupLabel: 'GRAMMAR' }]; };
+  const SEVENS = Array.from({ length: 60 }, (_, i) => `Wd${i + 1}${(i + 1) % 7 ? '' : '.'}`).join(' ');
+  async function grammarTry() {
+    googleSees(SEVENS);
+    correct.mockImplementation(async input => ({ ...corrected(input), corrections: [
+      ...mark(input.transcript, 'Wd1 Wd2', 'FRAG', 'ai_0000000000000031'), ...mark(input.transcript, 'Wd12', 'AGR', 'ai_0000000000000032'),
+      ...mark(input.transcript, 'Wd29 Wd30', 'FRAG', 'ai_0000000000000033')] })); // the last one: the cut's, left out of the answer
+    return tried(SEVENS);
+  }
+  test('the stored score and maximum, with the comment\'s issue count for the marks the guest gets (the score is never recomputed)', async () => {
+    const { who } = await grammarTry();
+    const stored = (await SubmissionFeedback.findOne().lean()).rubricScores.GRAMMAR;
+    expect(stored.comment).toMatch(/^3 grammar issues detected\./);
+    const { evaluation, corrections, words } = (await result(who)).body.data.result;
+    expect(corrections.filter(item => item.category === 'GRAMMAR').map(item => item.quotedText)).toEqual(['Wd1 Wd2', 'Wd12']);
+    expect(evaluation).toEqual({ grammar: { score: stored.score, maxScore: stored.maxScore, comment: expect.stringMatching(/^2 grammar issues detected\./) }, words: 30 });
+    expect(evaluation.words).toBe(words.shown);
+    expect(evaluation.grammar.comment.replace(/^\d+/, '')).toBe(stored.comment.replace(/^\d+/, ''));
+  });
+  test('none while the evaluation is not finished, when it failed, or without one', async () => {
+    const { who } = await grammarTry();
+    const seen = [];
+    for (const evaluationStatus of ['partial', 'failed', 'pending']) {
+      await SubmissionFeedback.updateOne({}, { $set: { evaluationStatus } });
+      seen.push([evaluationStatus, (await result(who)).body.data.result.evaluation]);
+    }
+    expect(seen).toEqual([['partial', null], ['failed', null], ['pending', null]]);
+    await SubmissionFeedback.deleteMany({});
+    expect((await result(who)).body.data.result.evaluation).toBeNull();
+  });
+  test('none when the evaluation policy turned grammar scoring off (its row would read as a full score)', async () => {
+    const { who } = await grammarTry();
+    await SubmissionFeedback.updateOne({}, { $set: { 'evaluationPolicy.checks.grammarSpelling': false } });
+    expect((await result(who)).body.data.result.evaluation).toBeNull();
   });
 });
