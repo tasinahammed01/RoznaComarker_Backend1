@@ -409,7 +409,11 @@ async function generateAndPersist(doc, { assignment = {}, force = false, correct
   if (!semanticError && mechanicsResult.corrections.length) ai = [...ai, ...mechanicsResult.corrections];
   const mergeStartedAt = Date.now();
   const merged = canonical.mergeCanonicalCorrections({ aiCorrections: ai });
-  const corrections = evidenceIdentity.bindCorrections(merged.corrections, canonicalTranscript, doc);
+  const bound = evidenceIdentity.bindCorrections(merged.corrections, canonicalTranscript, doc);
+  // A free trial is marked on the shown part of its text only. Marks that only the cut made (an unfinished last sentence) are dropped here,
+  // before they are stored, counted or scored, so the cut never lowers a score (freeTrialText.withoutCutMarks). Every other submission: unchanged.
+  const corrections = doc.freeTrial ? require('./freeTrialText.service').withoutCutMarks(bound, canonicalTranscript.text,
+    Math.max(0, Number(doc.trialWords?.total || 0) - Number(doc.trialWords?.shown || 0))) : bound;
   const combinedStatistics = canonical.statistics(corrections);
   const semanticCanonicalFingerprint = canonical.canonicalFingerprint(corrections, hash);
   const canonicalMergeMs = Date.now() - mergeStartedAt;

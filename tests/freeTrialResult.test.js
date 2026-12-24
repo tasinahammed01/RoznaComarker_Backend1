@@ -234,10 +234,11 @@ describe('word positions on the photo (B1)', () => {
     const [{ status }, logged] = await consoleOf(() => tried(PLACED));
     expect(status).toBe('ready');
     const doc = await Submission.findOne().lean(), words = doc.ocrPages.flatMap(page => page.words);
-    expect(words.map(word => word.text)).toEqual(named('Note', 96).split(' '));
+    // The half split: 16 lines of 10 words; the edge after line 8 is the middle of the writing, and line 8 ends a sentence ("Note80.").
+    expect(words.map(word => word.text)).toEqual(named('Note', 80).split(' '));
     // Stored as percent corners of the picture.
     expect({ boxed: words.filter(({ bbox }) => bbox?.x1 > bbox?.x0 && bbox?.y1 > bbox?.y0).length,
-      outcome: doc.ocrPages[0].sourceVerificationSummary.performance.geometry.safeOutcomeCode }).toEqual({ boxed: 96, outcome: 'GEOMETRY_ORDERED' });
+      outcome: doc.ocrPages[0].sourceVerificationSummary.performance.geometry.safeOutcomeCode }).toEqual({ boxed: 80, outcome: 'GEOMETRY_ORDERED' });
     for (const { name } of await mongoose.connection.db.listCollections().toArray()) {
       const stored = JSON.stringify(await mongoose.connection.db.collection(name).find().toArray());
       // The reading of the file check is kept as evidence until the trial is deleted: its text, but never a position.
@@ -269,7 +270,7 @@ describe('the photo in the result (B2)', () => {
     const { photo, corrections } = (await result(who)).body.data.result;
     expect(photo.status).toBe('ready');
     expect(photo.pages).toEqual([{ page: 1, width: 800, height: 1000, locked: false }]);
-    expect(photo.words).toHaveLength(96);
+    expect(photo.words).toHaveLength(80); // the half split (see "only the shown words are stored")
     // 20 px from the corner of an 800 x 1000 picture, 60 x 25 px: in percent.
     expect(photo.words[0]).toEqual({ id: 'w1', page: 1, text: 'Note1', bbox: { x: 2.5, y: 2, w: 7.5, h: 2.5 }, separatorBefore: '' });
     expect(photo.words.slice(9, 11).map(word => [word.id, word.separatorBefore])).toEqual([['w10', ' '], ['w11', '\n']]);
@@ -286,7 +287,7 @@ describe('the photo in the result (B2)', () => {
     // And a shown word whose stored box reaches past the picture: it is shown without a box.
     await Submission.collection.updateOne({ _id: doc._id }, { $set: { 'ocrPages.0.words.1.bbox': { x0: 50, y0: 2, x1: 140, y1: 4.5 } } });
     const res = await result(who), { photo } = res.body.data.result, raw = JSON.stringify(res.body);
-    expect(photo.words).toHaveLength(96);
+    expect(photo.words).toHaveLength(80);
     expect(photo.words[1]).toMatchObject({ id: 'w2', text: 'Note2', bbox: null });
     expect(photo.words.every(word => Object.keys(word).sort().join() === WORD_KEYS.join())).toBe(true);
     expect(Object.keys(photo).sort()).toEqual(['pages', 'status', 'words']);
@@ -455,12 +456,19 @@ describe('the locked result', () => {
     const res = await result(who);
     expect(res.status).toBe(200);
     expect(res.headers['cache-control']).toBe('no-store');
+    // Of the evaluation, only the stored Grammar row (no grammar mark here: the stored comment already says 0) and the words it is based on.
+    const grammar = feedback.rubricScores.GRAMMAR;
+    expect(grammar.comment).toMatch(/^0 grammar issues detected\./);
     expect(res.body).toEqual({ success: true, data: { status: 'ready', result: { text: expect.any(String), corrections: [SHOWN], correctionsAvailable: true,
       words: { total: 160, shown: 96, locked: 64, label: '+64 more words locked' }, locked: { score: true, feedback: true, words: true },
+      evaluation: { grammar: { score: grammar.score, maxScore: grammar.maxScore, comment: grammar.comment }, words: 96 },
       // This fake Google finds no words: the photo has no positions.
       photo: { status: 'unavailable', pages: [{ page: 1, width: 800, height: 1000, locked: false }], words: expect.any(Array) } } } });
     const raw = JSON.stringify([res.body, res.headers]);
     expect(raw).not.toMatch(/Planted|gemini|openrouter/i);
+    // No other row, score or feedback of the evaluation is sent.
+    expect(raw).not.toMatch(/"(CONTENT|ORGANIZATION|VOCABULARY|MECHANICS|PRESENTATION)":|overall|grade|rubricScores|strength|actionStep/i);
+    for (const [name, item] of Object.entries(feedback.rubricScores)) if (name !== 'GRAMMAR' && item?.comment) expect(raw).not.toContain(item.comment);
     for (const id of [doc._id, doc.files[0], demo.assignment._id, demo.assignment.qrToken, demo.klass._id, demo.teacher.user._id, demo.teacher.user.email]) expect(raw).not.toContain(String(id));
   });
   test('when the corrections failed, the part is shown and says that there are no corrections', async () => {
@@ -567,5 +575,105 @@ describe('the progress while it is marked (B4)', () => {
       expect([res.status, res.body.data]).toEqual([200, { status: 'processing' }]);
       expect(broken).toHaveBeenCalled();
     } finally { broken.mockRestore(); }
+  });
+});
+
+describe('the half split through the whole try', () => {
+  /** "Wb1 ... Wb60": a sentence ends every 7 words, never at a line end (10 words a line). */
+  const SEVENS = Array.from({ length: 60 }, (_, i) => `Wb${i + 1}${(i + 1) % 7 ? '' : '.'}`).join(' ');
+  const mark = (text, quote, symbol, category, id) => { const startChar = text.indexOf(quote); return startChar < 0 ? [] : [{ ...finding(text, quote, id, `${symbol} message.`)[0],
+    symbol, symbolLabel: symbol, category, groupLabel: category }]; };
+  test('short writing (60 words, 6 lines) cut at the middle line, inside a sentence: word-level marks stay, the cut\'s own marks go', async () => {
+    googleSees(SEVENS);
+    correct.mockImplementation(async input => ({ ...corrected(input), corrections: [
+      ...mark(input.transcript, 'Wb1 Wb2', 'FRAG', 'GRAMMAR', 'ai_0000000000000011'), // a finished sentence: the writer's
+      ...mark(input.transcript, 'Wb7.', 'P', 'MECHANICS', 'ai_0000000000000012'), // the writer's
+      ...mark(input.transcript, 'Wb29', 'SP', 'MECHANICS', 'ai_0000000000000013'), // word-level, in the unfinished sentence: kept
+      ...mark(input.transcript, 'Wb29 Wb30', 'FRAG', 'GRAMMAR', 'ai_0000000000000014'), // the cut's
+      ...mark(input.transcript, 'Wb30', 'P', 'MECHANICS', 'ai_0000000000000015'), // the missing end: the cut's
+      ...mark(input.transcript, 'Wb27', 'CONC', 'ORGANIZATION', 'ai_0000000000000016'), // in a finished sentence: kept
+      ...mark(input.transcript, 'Wb28. Wb29', 'COH', 'ORGANIZATION', 'ai_0000000000000017'), // reaches into the unfinished sentence: the cut's
+      ...mark(input.transcript, 'Wb29', 'P', 'MECHANICS', 'ai_0000000000000018'), // a mark inside it (a missing comma), not its end: kept
+    ] }));
+    const { who, status } = await tried(SEVENS);
+    expect(status).toBe('ready');
+    // Under 100 words, the half split applies too: 6 lines, the middle of the writing is after line 3 (30 words; line 3 ends "Wb30").
+    const doc = await Submission.findOne().lean();
+    expect(flat(doc.sourceTranscriptExact)).toBe(flat(SEVENS.split(' ').slice(0, 30).join(' ')));
+    expect(correct.mock.calls[0][0].transcript).not.toMatch(/Wb31/u);
+    const { words, corrections, photo } = (await result(who)).body.data.result;
+    expect(words).toEqual({ total: 60, shown: 30, locked: 30, label: '+30 more words locked' });
+    expect(corrections.map(item => [item.symbol, item.quotedText]).sort()).toEqual([['CONC', 'Wb27'], ['FRAG', 'Wb1 Wb2'], ['P', 'Wb29'], ['P', 'Wb7.'], ['SP', 'Wb29']]);
+    expect(photo.words).toHaveLength(30);
+    // The cut's marks are dropped before they are stored or scored (canonicalCorrectionsPipeline): the store holds what the visitor gets.
+    expect(doc.writingCorrections.map(item => item.id).sort()).toEqual(['ai_0000000000000011', 'ai_0000000000000012', 'ai_0000000000000013',
+      'ai_0000000000000016', 'ai_0000000000000018']);
+  });
+  test('a cut at a sentence end keeps every mark, sentence-level ones included', async () => {
+    // 6 lines of 10 words, a sentence every 10 words: every line end ends a sentence.
+    const TENS = Array.from({ length: 60 }, (_, i) => `Wc${i + 1}${(i + 1) % 10 ? '' : '.'}`).join(' ');
+    googleSees(TENS);
+    correct.mockImplementation(async input => ({ ...corrected(input), corrections: [...mark(input.transcript, 'Wc29 Wc30.', 'FRAG', 'GRAMMAR', 'ai_0000000000000021'),
+      ...mark(input.transcript, 'Wc30.', 'P', 'MECHANICS', 'ai_0000000000000022')] }));
+    const { who } = await tried(TENS);
+    const { words, corrections } = (await result(who)).body.data.result;
+    expect(words).toMatchObject({ shown: 30, locked: 30 });
+    expect(corrections.map(item => item.symbol)).toEqual(['FRAG', 'P']);
+  });
+  test('without word positions: today\'s rule (the first 100 words up to a sentence end)', async () => {
+    const { who } = await tried(LONG); // this fake Google finds no words
+    expect((await result(who)).body.data.result.words).toMatchObject({ total: 160, shown: 96, locked: 64 });
+  });
+});
+
+describe('the Grammar card (the one part of the AI-assisted Evaluation a guest sees)', () => {
+  const mark = (text, quote, symbol, id) => { const startChar = text.indexOf(quote); return startChar < 0 ? [] : [{ ...finding(text, quote, id, `${symbol} message.`)[0],
+    symbol, symbolLabel: symbol, category: 'GRAMMAR', groupLabel: 'GRAMMAR' }]; };
+  const SEVENS = Array.from({ length: 60 }, (_, i) => `Wd${i + 1}${(i + 1) % 7 ? '' : '.'}`).join(' ');
+  async function grammarTry() {
+    googleSees(SEVENS);
+    correct.mockImplementation(async input => ({ ...corrected(input), corrections: [
+      ...mark(input.transcript, 'Wd1 Wd2', 'FRAG', 'ai_0000000000000031'), ...mark(input.transcript, 'Wd12', 'AGR', 'ai_0000000000000032'),
+      ...mark(input.transcript, 'Wd29 Wd30', 'FRAG', 'ai_0000000000000033')] })); // the last one: the cut's, never stored or scored
+    return tried(SEVENS);
+  }
+  test('scored without the cut\'s mark: it is dropped before it is stored or scored, and the stored row is sent as it is', async () => {
+    const { who } = await grammarTry();
+    const feedback = await SubmissionFeedback.findOne().lean(), stored = feedback.rubricScores.GRAMMAR;
+    // The evaluation scored the writer's two marks from the corrections; the cut's Fragment never reached the store or the score.
+    expect((await Submission.findOne({ freeTrial: true }).lean()).writingCorrections.map(item => item.quotedText).sort()).toEqual(['Wd1 Wd2', 'Wd12']);
+    expect(feedback.scoringAudit.scoringSourceByCategory.GRAMMAR).toBe('canonical_corrections');
+    expect(stored.comment).toMatch(/^2 grammar issues detected\./);
+    const { evaluation, corrections, words } = (await result(who)).body.data.result;
+    expect(corrections.filter(item => item.category === 'GRAMMAR').map(item => item.quotedText)).toEqual(['Wd1 Wd2', 'Wd12']);
+    expect(evaluation).toEqual({ grammar: { score: stored.score, maxScore: stored.maxScore, comment: expect.stringMatching(/^2 grammar issues detected\./) }, words: 30 });
+    expect(evaluation.words).toBe(words.shown);
+    expect(evaluation.grammar.comment).toBe(stored.comment);
+  });
+  test('none when the Grammar score was not calculated from the corrections (the AI fallback reads the cut sentence too), or it is not recorded', async () => {
+    const { who } = await grammarTry();
+    expect((await result(who)).body.data.result.evaluation).not.toBeNull();
+    await SubmissionFeedback.updateOne({}, { $set: { 'scoringAudit.scoringSourceByCategory.GRAMMAR': 'prepared_rubric' } });
+    expect((await result(who)).body.data.result.evaluation).toBeNull();
+    await SubmissionFeedback.updateOne({}, { $set: { 'scoringAudit.scoringSourceByCategory.GRAMMAR': 'reused_canonical_evaluation' } });
+    expect((await result(who)).body.data.result.evaluation).toBeNull();
+    await SubmissionFeedback.updateOne({}, { $unset: { scoringAudit: 1 } });
+    expect((await result(who)).body.data.result.evaluation).toBeNull();
+  });
+  test('none while the evaluation is not finished, when it failed, or without one', async () => {
+    const { who } = await grammarTry();
+    const seen = [];
+    for (const evaluationStatus of ['partial', 'failed', 'pending']) {
+      await SubmissionFeedback.updateOne({}, { $set: { evaluationStatus } });
+      seen.push([evaluationStatus, (await result(who)).body.data.result.evaluation]);
+    }
+    expect(seen).toEqual([['partial', null], ['failed', null], ['pending', null]]);
+    await SubmissionFeedback.deleteMany({});
+    expect((await result(who)).body.data.result.evaluation).toBeNull();
+  });
+  test('none when the evaluation policy turned grammar scoring off (its row would read as a full score)', async () => {
+    const { who } = await grammarTry();
+    await SubmissionFeedback.updateOne({}, { $set: { 'evaluationPolicy.checks.grammarSpelling': false } });
+    expect((await result(who)).body.data.result.evaluation).toBeNull();
   });
 });
