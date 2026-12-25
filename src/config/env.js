@@ -8,10 +8,15 @@ function isPlaceholder(value) {
   return /replace|change[_-]?me|your[_-]|example|placeholder/iu.test(String(value || ''));
 }
 
-function assertHttpsUrl(name, value, expectedHost) {
+// Both domains are live on one backend: the old one and rubrilo.com (primary). Each check accepts either, so .env can move at any time.
+const PRODUCTION_FRONTEND_HOSTS = ['comarkers.roznahub.com', 'rubrilo.com'];
+const PRODUCTION_API_HOSTS = ['comarkerback.roznahub.com', 'rubrilo.com'];
+const PRODUCTION_CORS_ORIGINS = ['https://comarkers.roznahub.com', 'https://rubrilo.com'];
+
+function assertHttpsUrl(name, value, expectedHosts) {
   let url;
   try { url = new URL(String(value || '')); } catch { throw new Error(`${name} must be a valid HTTPS URL`); }
-  if (url.protocol !== 'https:' || url.username || url.password || (expectedHost && url.hostname !== expectedHost)) {
+  if (url.protocol !== 'https:' || url.username || url.password || (expectedHosts && !expectedHosts.includes(url.hostname))) {
     throw new Error(`${name} must be a trusted HTTPS URL`);
   }
   return url;
@@ -42,13 +47,14 @@ function validateProductionSecurity(environment = process.env) {
   if (/localhost|127\.0\.0\.1/iu.test(String(environment.MONGO_URI || ''))) {
     throw new Error('MONGO_URI must not use localhost in production');
   }
-  assertHttpsUrl('FRONTEND_URL', environment.FRONTEND_URL, 'comarkers.roznahub.com');
-  assertHttpsUrl('PUBLIC_API_URL', environment.PUBLIC_API_URL, 'comarkerback.roznahub.com');
+  assertHttpsUrl('FRONTEND_URL', environment.FRONTEND_URL, PRODUCTION_FRONTEND_HOSTS);
+  assertHttpsUrl('PUBLIC_API_URL', environment.PUBLIC_API_URL, PRODUCTION_API_HOSTS);
 
   const allowedOrigins = String(environment.CORS_ALLOWED_ORIGINS || environment.CORS_ORIGINS || '')
     .split(',').map((value) => value.trim()).filter(Boolean);
-  if (allowedOrigins.length !== 1 || allowedOrigins[0] !== 'https://comarkers.roznahub.com') {
-    throw new Error('Production CORS must allow exactly https://comarkers.roznahub.com');
+  if (!allowedOrigins.length || new Set(allowedOrigins).size !== allowedOrigins.length
+    || allowedOrigins.some((origin) => !PRODUCTION_CORS_ORIGINS.includes(origin))) {
+    throw new Error(`Production CORS must allow only ${PRODUCTION_CORS_ORIGINS.join(' and/or ')}, each once`);
   }
 
   paymentProvider(environment);

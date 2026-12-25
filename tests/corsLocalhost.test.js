@@ -83,6 +83,29 @@ describe('localhost CORS configuration', () => {
     expect(alias.headers['access-control-allow-origin']).toBeUndefined();
   });
 
+  test('allows both production domains when both are configured, and nothing else', async () => {
+    process.env.NODE_ENV = 'production';
+    process.env.FRONTEND_URL = 'https://rubrilo.com';
+    process.env.CORS_ALLOWED_ORIGINS = 'https://rubrilo.com,https://comarkers.roznahub.com';
+    const productionApp = app();
+    for (const origin of ['https://rubrilo.com', 'https://comarkers.roznahub.com']) {
+      const preflight = await request(productionApp).options('/health')
+        .set('Origin', origin)
+        .set('Access-Control-Request-Method', 'POST')
+        .set('Access-Control-Request-Headers', 'authorization,content-type');
+      expect(preflight.status).toBe(204);
+      expect(preflight.headers['access-control-allow-origin']).toBe(origin);
+      const simple = await request(productionApp).get('/health').set('Origin', origin);
+      expect(simple.status).toBe(200);
+      expect(simple.headers['access-control-allow-origin']).toBe(origin);
+    }
+    for (const origin of ['https://www.rubrilo.com', 'http://rubrilo.com', 'https://comarkerback.roznahub.com', 'http://localhost:4200']) {
+      const rejected = await request(productionApp).get('/health').set('Origin', origin);
+      expect(rejected.status).toBe(403);
+      expect(rejected.headers['access-control-allow-origin']).toBeUndefined();
+    }
+  });
+
   test('rejects a literal null browser origin', async () => {
     const response = await request(app()).get('/health').set('Origin', 'null');
     expect(response.status).toBe(403);
