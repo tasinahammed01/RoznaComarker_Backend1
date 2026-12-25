@@ -38,6 +38,19 @@ describe('Phase 4 production security configuration', () => {
     }))).not.toThrow();
   });
 
+  // Old domain and rubrilo.com run side by side on one backend: today's .env, the new one, and every mix in between must start.
+  test.each([
+    ['current values (old domain only)', {}],
+    ['new domain only', { FRONTEND_URL: 'https://rubrilo.com', PUBLIC_API_URL: 'https://rubrilo.com', CORS_ALLOWED_ORIGINS: 'https://rubrilo.com' }],
+    ['new domain primary, both origins allowed', { FRONTEND_URL: 'https://rubrilo.com', PUBLIC_API_URL: 'https://rubrilo.com',
+      CORS_ALLOWED_ORIGINS: 'https://rubrilo.com, https://comarkers.roznahub.com' }],
+    ['old URLs, both origins allowed', { CORS_ALLOWED_ORIGINS: 'https://comarkers.roznahub.com,https://rubrilo.com' }],
+    ['mixed hosts with a path', { FRONTEND_URL: 'https://rubrilo.com/', PUBLIC_API_URL: 'https://comarkerback.roznahub.com/' }],
+    ['both origins through CORS_ORIGINS', { CORS_ALLOWED_ORIGINS: undefined, CORS_ORIGINS: 'https://rubrilo.com,https://comarkers.roznahub.com' }]
+  ])('accepts both production domains: %s', (_label, values) => {
+    expect(() => validateProductionSecurity(production(values))).not.toThrow();
+  });
+
   test.each([
     ['weak JWT secret', { JWT_SECRET: 'short' }, /JWT_SECRET/],
     ['localhost database', { MONGO_URI: 'mongodb://127.0.0.1/rozna' }, /MONGO_URI/],
@@ -45,6 +58,17 @@ describe('Phase 4 production security configuration', () => {
     ['HTTP frontend', { FRONTEND_URL: 'http://comarkers.roznahub.com' }, /FRONTEND_URL/],
     ['wrong frontend host', { FRONTEND_URL: 'https://attacker.example' }, /FRONTEND_URL/],
     ['extra CORS origin', { CORS_ALLOWED_ORIGINS: 'https://comarkers.roznahub.com,https://attacker.example' }, /CORS/],
+    ['third CORS origin beside both domains', { CORS_ALLOWED_ORIGINS: 'https://rubrilo.com,https://comarkers.roznahub.com,https://attacker.example' }, /CORS/],
+    ['duplicate CORS origin', { CORS_ALLOWED_ORIGINS: 'https://rubrilo.com,https://rubrilo.com' }, /CORS/],
+    ['HTTP CORS origin on the new domain', { CORS_ALLOWED_ORIGINS: 'http://rubrilo.com' }, /CORS/],
+    ['www CORS origin (www redirects at the proxy)', { CORS_ALLOWED_ORIGINS: 'https://www.rubrilo.com' }, /CORS/],
+    ['empty CORS list', { CORS_ALLOWED_ORIGINS: ' , ' }, /CORS/],
+    ['HTTP frontend on the new domain', { FRONTEND_URL: 'http://rubrilo.com' }, /FRONTEND_URL/],
+    ['look-alike frontend host', { FRONTEND_URL: 'https://rubrilo.com.attacker.example' }, /FRONTEND_URL/],
+    ['old API host used as the frontend', { FRONTEND_URL: 'https://comarkerback.roznahub.com' }, /FRONTEND_URL/],
+    ['old frontend host used as the API', { PUBLIC_API_URL: 'https://comarkers.roznahub.com' }, /PUBLIC_API_URL/],
+    ['wrong API host', { PUBLIC_API_URL: 'https://attacker.example' }, /PUBLIC_API_URL/],
+    ['HTTP API on the new domain', { PUBLIC_API_URL: 'http://rubrilo.com' }, /PUBLIC_API_URL/],
     ['Stripe provider', { PAYMENT_PROVIDER: 'stripe' }, /PAYMENT_PROVIDER/],
     ['missing provider', { PAYMENT_PROVIDER: undefined }, /PAYMENT_PROVIDER/]
   ])('fails closed for %s', (_label, values, expected) => {
