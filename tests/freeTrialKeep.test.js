@@ -40,6 +40,8 @@ const contract = require('../src/services/gptVisionExact/contract');
 const logger = require('../src/utils/logger');
 const cleanup = require('../src/services/freeTrialCleanup.service');
 const selfDeletion = require('../src/services/selfDeletion.service');
+const accountStatus = require('../src/services/accountStatus.service');
+const { signTestJwt } = require('./helpers/auth');
 const { KEEP_CONSENT_VERSION } = require('../src/config/freeTrial');
 const { ensureTrialOwnerIndex } = require('../scripts/ensureTrialOwnerIndex');
 
@@ -309,6 +311,34 @@ describe('a kept try', () => {
     expect(await Submission.exists({ _id: first.doc._id })).toBeNull();
     expect(await File.exists({ _id: first.doc.file })).toBeNull();
     expect(await Submission.exists({ _id: second.doc._id })).not.toBeNull();
+  });
+});
+
+describe('a kept try when an admin removes the account (reversible, Privacy Policy retention row)', () => {
+  test('stays with the removed account, and opens again once the account is restored', async () => {
+    const [owner, admin] = await Promise.all([person('student', 'removed-owner'), person('admin', 'qa-admin')]);
+    const { who, doc } = await trial();
+    expect((await keep(owner, who)).status).toBe(200);
+    const file = (await File.findById(doc.file).lean()).filename;
+
+    await accountStatus.changeStatus({ admin: admin.user, targetId: owner.user._id, action: 'remove', requestId: 'r-remove', reason: 'Test' });
+    expect((await User.findById(owner.user._id).lean()).accountStatus).toBe('removed');
+    expect(await Submission.exists({ _id: doc._id, trialOwner: owner.user._id })).not.toBeNull();
+    expect(await File.exists({ _id: doc.file })).not.toBeNull();
+    expect(exists(file)).toBe(true);
+    expect(await TrialSession.exists({ submissionId: doc._id, keptBy: owner.user._id })).not.toBeNull();
+    // The removed account is refused, as everywhere (jwtAuth: inactive account).
+    expect((await get(owner, `/kept/${doc._id}`)).status).toBe(403);
+    // The 7-day cleanup still leaves it.
+    expect(await cleanup.run({ now: LATER() })).toMatchObject({ trials: 0, submissions: 0 });
+
+    await accountStatus.changeStatus({ admin: admin.user, targetId: owner.user._id, action: 'restore', requestId: 'r-restore', reason: 'Test' });
+    // A new sign-in after the restore (tokens from before the removal stay refused: sessionsRevokedAt). JWT times are whole seconds.
+    await new Promise(resolve => setTimeout(resolve, 1100));
+    const again = { token: signTestJwt({ id: owner.user._id, role: 'student', firebaseUid: owner.user.firebaseUid }) };
+    const res = await get(again, `/kept/${doc._id}`);
+    expect(res.status).toBe(200);
+    expect(res.body.data.id).toBe(String(doc._id));
   });
 });
 
