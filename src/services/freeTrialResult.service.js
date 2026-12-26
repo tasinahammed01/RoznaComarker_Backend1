@@ -90,7 +90,7 @@ async function lockedResult(submissionId) {
     text: exact.replace(/\f/gu, '\n'), // same length, so every position stays right
     corrections: suggestionsHidden(assignment) ? withholdSuggestions({ corrections }).corrections : corrections,
     correctionsAvailable: submission.semanticStatus !== 'failed',
-    words: { total, shown, locked, label: locked ? `+${locked} more word${locked === 1 ? '' : 's'} locked` : null },
+    words: { total, shown, locked, label: locked ? `+${locked} more word${locked === 1 ? '' : 's'} not marked in the free try` : null },
     locked: { score: true, feedback: true, words: locked > 0 },
     evaluation: await grammarCard(submission._id, corrections, shown),
     photo

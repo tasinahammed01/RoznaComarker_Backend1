@@ -66,6 +66,8 @@ async function removeUpload(file, submission, { dryRun, report }) {
 }
 
 async function removeTrial(session, { now, dryRun, report }) {
+  // Kept in an account after the list of work was read (in its last minute): it is not over any more.
+  if (!session.keptBy && await TrialSession.exists({ _id: session._id, keptBy: { $exists: true } })) return;
   const _id = session.submissionId;
   const submission = await Submission.findById(_id).select('freeTrial file files fileContentIdentity').lean();
   if (submission && submission.freeTrial !== true) throw Object.assign(new Error('Not a trial.'), { name: 'NotATrial' });
@@ -83,7 +85,7 @@ async function removeTrial(session, { now, dryRun, report }) {
 /** Keeps only that this browser had its try; the token's hash stays so that its owner is told that the time is over. */
 const close = (session, now) => TrialSession.updateOne({ _id: session._id, state: session.state },
   { $set: { cleanedAt: now }, $unset: { expiresAt: 1, submissionId: 1, submittedAt: 1, imageChecks: 1, passedFiles: 1, counted: 1,
-    consentAccepted: 1, consentAt: 1, consentVersion: 1 } });
+    consentAccepted: 1, consentAt: 1, consentVersion: 1, keptBy: 1, keptAt: 1, keepConsentVersion: 1 } });
 
 /** Trial uploads older than a day that no record names. Their names cannot belong to any other upload. */
 async function removeStrayFiles({ now, dryRun }) {
@@ -122,7 +124,8 @@ async function removeTrials(sessions, { now, dryRun, report = emptyReport() }) {
 async function run({ now = new Date(), dryRun = false } = {}) {
   const report = emptyReport();
   if (!dryRun) await releaseAbandoned(now); // first, while the counters it lowers are still there
-  const ended = await TrialSession.find({ state: 'used', expiresAt: { $lte: now }, submissionId: { $exists: true } }).lean();
+  // A try kept in an account is not over (freeTrialKeep.service.js): its owner deletes it, or it goes with the account.
+  const ended = await TrialSession.find({ state: 'used', expiresAt: { $lte: now }, submissionId: { $exists: true }, keptBy: { $exists: false } }).lean();
   const abandoned = await TrialSession.find({ state: { $in: ['reserved', 'abandoned'] }, expiresAt: { $lte: new Date(now.getTime() - GRACE_MS) } }).lean();
 
   await removeReadings(abandoned, { dryRun, report });

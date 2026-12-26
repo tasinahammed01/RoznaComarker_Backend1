@@ -2,7 +2,8 @@
 // The account owner deletes their own account (GET/POST /api/users/me/deletion). A soft delete with the same "removed" status an admin sets
 // (accountStatus.service.js): isActive false, so every existing check refuses the account; sessionsRevokedAt refuses every token issued
 // before it; the account is disabled in Firebase and its refresh tokens revoked; its notification streams are closed; one audit entry
-// (USER_SELF_REMOVED, the owner as the actor). An admin can restore it (Accounts page). Nothing else is deleted or changed: submissions,
+// (USER_SELF_REMOVED, the owner as the actor). An admin can restore it (Accounts page). Free tries the account kept are deleted for good (the
+// Privacy Policy promises it; freeTrialKeep.service.js), also if the account is restored later. Nothing else is deleted or changed: submissions,
 // grades, classes, assignments, the wallet and audit logs are kept. The same email cannot start a new account while the removed one exists
 // (firebaseAuth.middleware.js). A permanent anonymize step after a retention period is not built.
 //
@@ -15,6 +16,7 @@
 const User = require('../models/user.model');
 const Class = require('../models/class.model');
 const accounts = require('./accountStatus.service');
+const keptTries = require('./freeTrialKeep.service');
 const logger = require('../utils/logger');
 
 const CONFIRM_WORD = 'DELETE';
@@ -69,6 +71,9 @@ async function removeSelf({ userId, requestId, confirm }) {
   if (!removed) throw new SelfDeletionError(409, 'ACCOUNT_CHANGED_MEANWHILE', 'This account was changed meanwhile. Please sign in again.');
   logger.info({ event: 'account.self_removed', userId: String(removed._id), role: removed.role || null });
   accounts.closeStreams(removed._id);
+  // After the account is removed, so a refused deletion never loses them. A fault here is logged and does not undo the deletion.
+  await keptTries.deleteAllKept(removed._id).catch(error => logger.error({ event: 'account.self_removed_kept_trials_failed', userId: String(removed._id),
+    errorName: error?.name || 'Error' }));
   const firebase = await accounts.syncFirebase(removed, true);
   await accounts.writeAudit({ admin: removed, user: removed, action: 'USER_SELF_REMOVED', before: { accountStatus: 'active', isActive: true },
     after: { accountStatus: 'removed', isActive: false }, requestId, reason: 'Deleted by the account owner', changedFields: ['accountStatus', 'isActive'],
