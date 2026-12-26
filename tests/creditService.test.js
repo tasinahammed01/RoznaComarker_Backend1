@@ -19,6 +19,12 @@ beforeEach(async () => {
     role: 'teacher', plan: plan._id, planStartedAt: new Date() });
 });
 
+// Plan credits renew only on paid plans; Free credits are given once (credit.service.js). Renewal tests run on a paid plan with the same allowance.
+async function onPaidPlan() {
+  const paid = await Plan.create({ name: 'Essential', slug: 'essential', isActive: true, billingInterval: 'month', features: { essayAnalysesPerMonth: 2 } });
+  teacher.plan = paid._id; await teacher.save();
+}
+
 test('legacy teacher wallet is created once from the canonical plan allowance', async () => {
   const first = await service.getOrCreateWallet(teacher); const second = await service.getOrCreateWallet(teacher);
   expect(String(first.wallet._id)).toBe(String(second.wallet._id));
@@ -113,6 +119,7 @@ test('concurrent final-credit consumption cannot overspend', async () => {
 });
 
 test('monthly reset preserves bonus credits and is idempotent', async () => {
+  await onPaidPlan();
   const state = await service.getOrCreateWallet(teacher);
   await CreditWallet.updateOne({ _id: state.wallet._id }, { $set: { monthlyCreditsUsed: 2, bonusCredits: 3,
     billingCycleStart: new Date('2025-01-01'), billingCycleEnd: new Date('2025-02-01'), lastCreditReset: new Date('2025-01-01') } });
@@ -123,6 +130,7 @@ test('monthly reset preserves bonus credits and is idempotent', async () => {
 });
 
 test('purchased credits are consumed after monthly and before bonus and survive reset', async () => {
+  await onPaidPlan();
   const state = await service.getOrCreateWallet(teacher);
   await CreditWallet.updateOne({ _id: state.wallet._id }, { $set: { monthlyCreditsUsed: 2, purchasedCredits: 2, bonusCredits: 2 } });
   await service.consumeAssessmentCredit({ userId: teacher._id, submissionId: new mongoose.Types.ObjectId(), assessmentId: 'purchased-run' });
@@ -174,6 +182,7 @@ test('zero credits blocks assessment checks without modifying normal user state'
 });
 
 test('plan allowance refresh changes monthly allowance and preserves bonus', async () => {
+  await onPaidPlan();
   const state = await service.getOrCreateWallet(teacher);
   await CreditWallet.updateOne({ _id: state.wallet._id }, { $set: { bonusCredits: 4 } });
   await Plan.updateOne({ _id: teacher.plan }, { $set: { 'features.essayAnalysesPerMonth': 7 } });
@@ -214,6 +223,7 @@ test('bonus fallback leaves exhausted monthly usage unchanged', async () => {
 });
 
 test('repeated reset checks do not create another reset transaction', async () => {
+  await onPaidPlan();
   const state = await service.getOrCreateWallet(teacher); await CreditWallet.updateOne({ _id: state.wallet._id }, { $set: { billingCycleEnd: new Date('2020-01-01') } });
   await service.getOrCreateWallet(teacher); await service.getOrCreateWallet(teacher);
   expect(await CreditTransaction.countDocuments({ type: 'MONTHLY_RESET' })).toBe(1);
@@ -230,6 +240,7 @@ test('admin remove consumes available monthly credits safely', async () => {
 });
 
 test('80 percent nudge acknowledgement persists for one cycle and resets in the next cycle', async () => {
+  await onPaidPlan();
   const state = await service.getOrCreateWallet(teacher);
   await CreditWallet.updateOne({ _id: state.wallet._id }, { $set: { monthlyCreditsUsed: 2 } });
   const acknowledged = await service.acknowledgeNudge(teacher._id, 80);

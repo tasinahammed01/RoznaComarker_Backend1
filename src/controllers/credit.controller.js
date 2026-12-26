@@ -64,14 +64,22 @@ async function adminTeachers(req, res) {
         { $lookup: { from: 'plans', localField: 'plan', foreignField: '_id', as: 'planRecord' } },
         { $project: { _id: 1, displayName: 1, email: 1,
           plan: { $ifNull: [{ $first: '$planRecord.slug' }, { $ifNull: ['$planName', 'Unknown'] }] },
-          monthlyRemaining: { $max: [0, { $subtract: [{ $ifNull: [{ $first: '$wallet.monthlyCredits' }, 0] },
-            { $ifNull: [{ $first: '$wallet.monthlyCreditsUsed' }, 0] }] }] },
+          planRecord: { $first: '$planRecord' },
+          walletState: { $first: { $map: { input: '$wallet', as: 'w', in: { monthlyCredits: '$$w.monthlyCredits', monthlyCreditsUsed: '$$w.monthlyCreditsUsed',
+            billingCycleStart: '$$w.billingCycleStart', billingCycleEnd: '$$w.billingCycleEnd', allowanceKind: '$$w.allowanceKind',
+            freeAllowanceGrantedAt: '$$w.freeAllowanceGrantedAt', freeCreditsRemaining: '$$w.freeCreditsRemaining' } } } },
           purchasedCredits: { $ifNull: [{ $first: '$wallet.purchasedCredits' }, 0] },
           bonusCredits: { $ifNull: [{ $first: '$wallet.bonusCredits' }, 0] } } }],
         total: [{ $count: 'count' }] } }]);
     const total = Number(result?.total?.[0]?.count || 0);
-    const teachers = (result?.items || []).map((teacher) => ({ ...teacher,
-      totalAvailable: Number(teacher.monthlyRemaining || 0) + Number(teacher.purchasedCredits || 0) + Number(teacher.bonusCredits || 0) }));
+    // Wallets renew when their teacher is next active, so a stored wallet may still hold last month's remainder: show what it holds after
+    // the renewal rules (credit.service projectedMonthlyRemaining), for the plan stored on the account as before. No wallet: shown as 0.
+    const now = new Date();
+    const teachers = (result?.items || []).map(({ planRecord, walletState, ...teacher }) => {
+      const monthlyRemaining = walletState ? CreditService.projectedMonthlyRemaining(walletState, planRecord || {}, now) : 0;
+      return { ...teacher, monthlyRemaining,
+        totalAvailable: monthlyRemaining + Number(teacher.purchasedCredits || 0) + Number(teacher.bonusCredits || 0) };
+    });
     return res.json({ success: true, teachers, pagination: { page, limit, total, pages: Math.ceil(total / limit) } });
   } catch (error) { return fail(res, error); }
 }
