@@ -20,7 +20,12 @@ const trialSessionSchema = new mongoose.Schema({
   submissionId: mongoose.Schema.Types.ObjectId,
   submittedAt: Date,
   cleanedAt: Date, // everything this try left was removed (services/freeTrialCleanup.service.js); the browser is remembered 90 days more
-  counted: { type: [String], default: undefined } // the day and month counters this slot is in
+  counted: { type: [String], default: undefined }, // the day and month counters this slot is in
+  // Kept in an account (services/freeTrialKeep.service.js): who chose to keep it, when, and which version of the keep sentence they agreed to.
+  // A kept try is never removed by the 7-day cleanup; it is removed when its owner deletes it or deletes their account.
+  keptBy: mongoose.Schema.Types.ObjectId,
+  keptAt: Date,
+  keepConsentVersion: { type: String, maxlength: 60 }
 }, { versionKey: false });
 
 module.exports = mongoose.model('TrialSession', trialSessionSchema);

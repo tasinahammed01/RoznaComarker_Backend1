@@ -157,6 +157,8 @@ const NOT_COVERED = {
   '/api/trial/try': 'behind FREE_TRIAL_ENABLED (off here: 404); returns only { status, token } of the visitor\'s own try (freeTrialSubmit.test.js)',
   '/api/trial/result': 'behind FREE_TRIAL_ENABLED (off here: 404); a strict field-by-field DTO of the visitor\'s own try, no score, teacher or id (freeTrialResult.test.js)',
   '/api/trial/photo/:page': 'behind FREE_TRIAL_ENABLED (off here: 404); the visitor\'s own photo, only as a JPEG, PNG or WEBP picture, never JSON (freeTrialResult.test.js)',
+  '/api/trial/kept/:id': 'a kept free try of the signed-in account only (404 to any other account, and here no account has kept one); the same strict DTO as /api/trial/result (freeTrialKeep.test.js checks it for teacher ids, emails, account id and provider fields)',
+  '/api/trial/kept/:id/photo/:page': 'a kept free try\'s photo, owner only (404 otherwise, no kept try here); only as a JPEG, PNG or WEBP picture, never JSON (freeTrialKeep.test.js)',
   '/api/similarity/notice': 'behind SIMILARITY_ENABLED (off here: 404); a fixed notice text and version, no data (similarityNoLeak.test.js)',
   '/api/guest/speaking/submissions/:submissionId/coach': 'behind SPEAKING_COACH_ENABLED (off here: 404); the guest\'s own practice and notice, a strict DTO (speakingCoachRoutes.test.js)',
   '/api/guest/speaking/submissions/:submissionId/coach/sessions/:sessionId/attempts/:attemptId': 'behind SPEAKING_COACH_ENABLED (off here: 404); the guest\'s own attempt, a strict DTO (speakingCoachRoutes.test.js)',

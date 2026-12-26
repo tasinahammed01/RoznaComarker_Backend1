@@ -4,7 +4,10 @@
 
 // Which consent sentence the visitor agreed to. The sentence itself is in the frontend (pages/free-trial/free-trial-consent.ts): a new sentence
 // needs a new version here.
-const CONSENT_VERSION = 'free-trial-2026-12-v1';
+const CONSENT_VERSION = 'free-trial-2027-01-v2';
+// Which keep sentence a signed-in visitor agreed to when keeping their try in their account (frontend: pages/free-trial/free-trial-consent.ts,
+// FREE_TRIAL_KEEP). A new sentence needs a new version here.
+const KEEP_CONSENT_VERSION = 'free-trial-keep-2027-01-v1';
 
 const OBJECT_ID = /^[a-f\d]{24}$/i;
 // [setting, environment name, default, lowest, highest]. A cap of 0 means no tries.
@@ -36,4 +39,4 @@ function readSettings(env = process.env) {
 
 const freeTrialOn = (env = process.env) => env.FREE_TRIAL_ENABLED === 'true' && Boolean(readSettings(env).settings.assignmentId);
 
-module.exports = { CONSENT_VERSION, freeTrialOn, readSettings };
+module.exports = { CONSENT_VERSION, KEEP_CONSENT_VERSION, freeTrialOn, readSettings };

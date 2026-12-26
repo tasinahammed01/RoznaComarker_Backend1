@@ -157,7 +157,7 @@ describe('only the first part is marked', () => {
     const res = await result(who);
     expect(JSON.stringify([res.body, res.headers])).not.toContain(PLANTED);
     expect(flat(res.body.data.result.text)).toBe(sentences(12));
-    expect(res.body.data.result.words).toEqual({ total: 160, shown: 96, locked: 64, label: '+64 more words locked' });
+    expect(res.body.data.result.words).toEqual({ total: 160, shown: 96, locked: 64, label: '+64 more words not marked in the free try' });
   });
   test('marking sends the photo to Google once more, for the word positions, as for any student', async () => {
     reads(LONG);
@@ -460,7 +460,7 @@ describe('the locked result', () => {
     const grammar = feedback.rubricScores.GRAMMAR;
     expect(grammar.comment).toMatch(/^0 grammar issues detected\./);
     expect(res.body).toEqual({ success: true, data: { status: 'ready', result: { text: expect.any(String), corrections: [SHOWN], correctionsAvailable: true,
-      words: { total: 160, shown: 96, locked: 64, label: '+64 more words locked' }, locked: { score: true, feedback: true, words: true },
+      words: { total: 160, shown: 96, locked: 64, label: '+64 more words not marked in the free try' }, locked: { score: true, feedback: true, words: true },
       evaluation: { grammar: { score: grammar.score, maxScore: grammar.maxScore, comment: grammar.comment }, words: 96 },
       // This fake Google finds no words: the photo has no positions.
       photo: { status: 'unavailable', pages: [{ page: 1, width: 800, height: 1000, locked: false }], words: expect.any(Array) } } } });
@@ -602,7 +602,7 @@ describe('the half split through the whole try', () => {
     expect(flat(doc.sourceTranscriptExact)).toBe(flat(SEVENS.split(' ').slice(0, 30).join(' ')));
     expect(correct.mock.calls[0][0].transcript).not.toMatch(/Wb31/u);
     const { words, corrections, photo } = (await result(who)).body.data.result;
-    expect(words).toEqual({ total: 60, shown: 30, locked: 30, label: '+30 more words locked' });
+    expect(words).toEqual({ total: 60, shown: 30, locked: 30, label: '+30 more words not marked in the free try' });
     expect(corrections.map(item => [item.symbol, item.quotedText]).sort()).toEqual([['CONC', 'Wb27'], ['FRAG', 'Wb1 Wb2'], ['P', 'Wb29'], ['P', 'Wb7.'], ['SP', 'Wb29']]);
     expect(photo.words).toHaveLength(30);
     // The cut's marks are dropped before they are stored or scored (canonicalCorrectionsPipeline): the store holds what the visitor gets.

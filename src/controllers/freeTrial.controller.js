@@ -129,10 +129,17 @@ const uploadFolder = () => path.resolve(__dirname, '../..', (process.env.UPLOAD_
  * The file is found from the try's submission only, never from the request, and must be a free try's; what is sent must be a JPEG, PNG or
  * WEBP by its bytes. Never cached, never sniffed, never logged. The cleanup removes the same files, so after it there is nothing to send.
  */
+const pageNumber = page => (/^[1-9]$/.test(page) && Number(page) <= MAX_PAGES ? Number(page) : 0);
 const myPhoto = endpoint('photo', async (req, res) => {
-  const number = /^[1-9]$/.test(req.params.page) ? Number(req.params.page) : 0;
-  if (!number || number > MAX_PAGES || await runs.tryStatus(req.trial) !== 'ready') throw noPhoto();
-  const submission = await Submission.findOne({ _id: req.trial.submissionId, freeTrial: true, assessmentStatus: 'complete' })
+  const number = pageNumber(req.params.page);
+  if (!number || await runs.tryStatus(req.trial) !== 'ready') throw noPhoto();
+  await sendPhoto(res, req.trial.submissionId, number);
+});
+
+/** Sends one page of a finished free try's photo (the checks above), or throws TRIAL_NOT_FOUND. Also used for a kept try (freeTrialKeep). */
+async function sendPhoto(res, submissionId, number) {
+  if (!number) throw noPhoto();
+  const submission = await Submission.findOne({ _id: submissionId, freeTrial: true, assessmentStatus: 'complete' })
     .select('file fileContentIdentity').lean();
   const file = submission?.file ? await File.findById(submission.file).select('filename type').lean() : null;
   if (!file || file.type !== 'submissions' || !isTrialFile(file.filename)) throw noPhoto();
@@ -147,7 +154,7 @@ const myPhoto = endpoint('photo', async (req, res) => {
   if (!type || (pdf && type !== 'image/jpeg')) throw noPhoto();
   res.status(200).set({ 'Content-Type': type, 'Content-Length': String(bytes.length), 'X-Content-Type-Options': 'nosniff',
     'Content-Disposition': 'inline', 'Content-Security-Policy': "default-src 'none'; sandbox" }).end(bytes);
-});
+}
 
 // Both doors are asked again here, before a byte of the file is read.
 const beforeCheck = endpoint('check', async (req, _res, next) => {
@@ -241,4 +248,4 @@ const submit = endpoint('submit', async (req, res) => {
   res.status(202).json({ success: true, data: { status: 'processing', token: req.get('X-Trial-Token') } });
 });
 
-module.exports = { status, start, loadTry, myTry, myResult, myPhoto, beforeCheck, imageCheck, beforeSubmit, submit };
+module.exports = { status, start, loadTry, myTry, myResult, myPhoto, beforeCheck, imageCheck, beforeSubmit, submit, endpoint, sendPhoto, pageNumber };

@@ -29,6 +29,9 @@ const submissionSchema = new Schema(
     freeTrial: { type: Boolean, default: undefined, immutable: true },
     // Words in the whole text of a trial, and in the first part of it, the only part that is stored and marked (freeTrialText.service.js).
     trialWords: { type: new Schema({ total: Number, shown: Number }, { _id: false }), default: undefined },
+    // A free try its visitor chose to keep in their account (services/freeTrialKeep.service.js): only this account may open or delete it.
+    // Never read unless asked for, so no other answer (the demo teacher's pages included) carries the account's id.
+    trialOwner: { type: Schema.Types.ObjectId, ref: 'User', default: undefined, select: false },
     // Speaking work (audio + speech-to-text): 'audio'; essays leave it unset. An audio submission has no files and never gets ocrStatus, so
     // the essay recovery worker never selects it; essay-only routes refuse it (middlewares/essayOnly.middleware.js). Its audio, words and
     // transcript live in AudioRecording (audioRecording, never selected unless asked: no student surface needs the id).
@@ -392,6 +395,8 @@ submissionSchema.index({ assignment: 1, guestRequestKey: 1 }, { unique: true,
 submissionSchema.index({ assignment: 1, 'guest.normalizedEmail': 1, submittedAt: -1 },
   { name: 'guest_recovery_lookup_v1', partialFilterExpression: { submissionMode: 'guest' } });
 submissionSchema.index({ assignment: 1 });
+// The free tries kept in an account (production: scripts/ensureTrialOwnerIndex.js).
+submissionSchema.index({ trialOwner: 1 }, { name: 'trial_owner_v1', partialFilterExpression: { trialOwner: { $type: 'objectId' } } });
 submissionSchema.index({ submissionMode: 1, assessmentStatus: 1, 'guest.resultEmailSentAt': 1, 'guest.resultEmailNextAttemptAt': 1 }, { name: 'guest_result_email_queue_v1' });
 // Teacher uploads (created in production by scripts/migrateTeacherUploadIndexes.js): one submission per idempotency key and
 // assignment, the "Save and send" email queue, and the per-assignment status list.
