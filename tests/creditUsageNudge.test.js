@@ -16,7 +16,10 @@ beforeAll(async () => { await connectInMemoryMongo(); await Notification.syncInd
 afterAll(disconnectInMemoryMongo);
 beforeEach(async () => {
   await clearDatabase(); jest.restoreAllMocks();
-  const plan = await Plan.create({ name: 'Free', slug: 'free', isActive: true, billingInterval: 'month',
+  // A paid plan: these tests cover the monthly wording. Free credits are given once and use their own wording (last test).
+  // The Free plan must exist: ensureActivePlan needs it.
+  await Plan.create({ name: 'Free', slug: 'free', isActive: true, billingInterval: 'month', features: { essayAnalysesPerMonth: 10 } });
+  const plan = await Plan.create({ name: 'Essential', slug: 'essential', isActive: true, billingInterval: 'month',
     features: { essayAnalysesPerMonth: 10 } });
   teacher = await User.create({ firebaseUid: `nudge-${new mongoose.Types.ObjectId()}`,
     email: `nudge-${new mongoose.Types.ObjectId()}@example.com`, role: 'teacher', plan: plan._id,
@@ -226,4 +229,14 @@ test('interrupted debit finalization is reconciled once and then emits its nudge
     assessmentId: transaction.assessmentId });
   expect((await wallet()).monthlyCreditsUsed).toBe(5);
   expect(await nudges()).toHaveLength(1);
+});
+
+test('a Free wallet (credits given once) gets the Free wording, never "monthly" or "this cycle"', async () => {
+  teacher.plan = (await Plan.findOne({ slug: 'free' }))._id; await teacher.save();
+  await setUsed(4); await consume('free-50');
+  await setUsed(9); await consume('free-100');
+  const items = await nudges();
+  expect(items.map(item => item.title)).toEqual(['Half of your Free credits used', 'All assessment credits used']);
+  for (const item of items) expect(item.description).not.toMatch(/monthly|this cycle/);
+  expect((await wallet()).allowanceKind).toBe('one_time');
 });

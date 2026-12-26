@@ -22,8 +22,10 @@ function snapshot(wallet) {
   return { monthlyAllowance, monthlyUsed, monthlyRemaining, additionalCreditsRemaining };
 }
 
-function notificationCopy(threshold, usage) {
+/** `oneTime`: a Free wallet, whose credits are given once (credit.service.js), so the copy says "Free credits", not "monthly". */
+function notificationCopy(threshold, usage, oneTime = false) {
   const route = { path: '/billing/paypal/manage' };
+  if (oneTime) return freeCopy(threshold, usage, route);
   if (threshold === 50) return {
     title: 'Half of your monthly credits used',
     description: `You've used ${usage.monthlyUsed} of ${usage.monthlyAllowance} monthly assessment credits. You have ${usage.monthlyRemaining} monthly credits remaining.`,
@@ -44,6 +46,19 @@ function notificationCopy(threshold, usage) {
     description: "You've used all available assessment credits for this cycle.",
     actionLabel: 'Add credits', route
   };
+}
+
+function freeCopy(threshold, usage, route) {
+  if (threshold === 50) return { title: 'Half of your Free credits used',
+    description: `You've used ${usage.monthlyUsed} of your ${usage.monthlyAllowance} Free assessment credits. ${usage.monthlyRemaining} remain. Free credits are given once.`,
+    actionLabel: 'View usage', route };
+  if (threshold === 80) return { title: '80% of Free credits used',
+    description: `You've used ${usage.monthlyUsed} of your ${usage.monthlyAllowance} Free assessment credits. ${usage.monthlyRemaining} remain. Free credits are given once.`,
+    actionLabel: 'View plans', route };
+  if (usage.additionalCreditsRemaining > 0) return { title: 'Free credits fully used',
+    description: `You've used all ${usage.monthlyAllowance} Free credits. Future assessments will use your additional credits.`, actionLabel: 'View usage', route };
+  return { title: 'All assessment credits used', description: "You've used all your Free assessment credits. Choose a plan to keep assessing.",
+    actionLabel: 'View plans', route };
 }
 
 async function currentCycleState(wallet, cycleKey) {
@@ -81,7 +96,7 @@ async function evaluateCreditUsageNudge({ userId, beforeWallet, afterWallet, tra
   logger.info({ event: 'credit_usage_nudge_claimed', userId: String(userId), threshold, cycleKey,
     monthlyAllowance: usage.monthlyAllowance, monthlyRemaining: usage.monthlyRemaining });
   try {
-    const copy = notificationCopy(threshold, usage);
+    const copy = notificationCopy(threshold, usage, afterWallet.allowanceKind === 'one_time');
     const notification = await NotificationService.createNotification({ recipientId: userId, type: 'credit_usage_nudge',
       title: copy.title, description: copy.description, idempotencyKey, data: {
         threshold, cycleKey, ...usage, actionLabel: copy.actionLabel, route: copy.route
