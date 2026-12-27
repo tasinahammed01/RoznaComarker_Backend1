@@ -1279,7 +1279,9 @@ async function deleteAssignment(req, res) {
       } else if (resourceType === 'worksheet') {
         await WorksheetSubmission.deleteMany({ assignmentId: assignment._id });
       } else {
-        await Submission.deleteMany({ assignment: assignment._id });
+        // Free tries (the demo assignment) have their own life: one kept in an account never expires, any other goes with the 7-day cleanup,
+        // which also removes its files.
+        await Submission.deleteMany({ assignment: assignment._id, freeTrial: { $ne: true } });
       }
     } catch (cascadeErr) {
       logger.warn('deleteAssignment: cascade submissions delete failed', cascadeErr);
