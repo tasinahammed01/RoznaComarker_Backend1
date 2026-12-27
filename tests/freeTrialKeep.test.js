@@ -342,6 +342,99 @@ describe('a kept try when an admin removes the account (reversible, Privacy Poli
   });
 });
 
+describe('a kept try never expires: nothing but its owner removes it', () => {
+  /** Everything of the kept try is still there and opens: the submission, the upload, the reading, the result and the photo. */
+  async function whole(account, { doc, session }) {
+    expect(await Submission.exists({ _id: doc._id })).not.toBeNull();
+    const file = await File.findById(doc.file).lean();
+    expect(file && exists(file.filename)).toBe(true);
+    expect(await Evidence.countDocuments({ 'identity.ownerId': `trial:${session._id}` })).toBeGreaterThan(0);
+    const res = await get(account, `/kept/${doc._id}`);
+    expect([res.status, typeof res.body.data?.result?.text]).toEqual([200, 'string']);
+    expect((await get(account, `/kept/${doc._id}/photo/1`)).status).toBe(200);
+  }
+  const deleteAssignment = async () => {
+    const answer = await new Promise(resolve => {
+      const res = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json(body) { resolve({ status: this.statusCode, body }); return this; } };
+      void require('../src/controllers/assignment.controller').deleteAssignment({ params: { id: String(demo.assignment._id) }, user: demo.teacher.user }, res);
+    });
+    await new Promise(resolve => setTimeout(resolve, 200)); // the class notice it sends after the answer
+    return answer;
+  };
+
+  test('the cleanup leaves it 8 days, 60 days and 5 years later, and removes a guest try that was not kept', async () => {
+    const account = await person('student', 'forever');
+    const kept = await trial(), guest = await trial();
+    expect((await keep(account, kept.who)).status).toBe(200);
+    for (const days of [8, 60, 5 * 365]) {
+      expect(await cleanup.run({ now: new Date(Date.now() + days * DAY) })).toMatchObject({ failed: 0 });
+      expect(await Submission.exists({ _id: guest.doc._id })).toBeNull();
+      await whole(account, kept);
+    }
+  });
+
+  test('kept after the cleanup read its list: also its stored reading stays', async () => {
+    const account = await person('student', 'stale');
+    const kept = await trial();
+    const stale = await TrialSession.findById(kept.session._id).lean();
+    expect((await keep(account, kept.who)).status).toBe(200);
+    expect(await cleanup.removeTrials([stale], { now: LATER(), dryRun: false })).toMatchObject({ trials: 0, readings: 0, failed: 0 });
+    await whole(account, kept);
+  });
+
+  test('one mark is enough: with only the session\'s or only the submission\'s owner the cleanup leaves it', async () => {
+    const account = await person('student', 'marks');
+    const bySubmission = await trial(), bySession = await trial();
+    await Submission.updateOne({ _id: bySubmission.doc._id }, { $set: { trialOwner: account.user._id } });
+    await TrialSession.updateOne({ _id: bySession.session._id }, { $set: { keptBy: account.user._id } });
+    expect(await cleanup.run({ now: LATER() })).toMatchObject({ trials: 0, submissions: 0, failed: 0 });
+    for (const { doc } of [bySubmission, bySession]) expect(await Submission.exists({ _id: doc._id })).not.toBeNull();
+  });
+
+  test('the early deletion script refuses it and says why', async () => {
+    const account = await person('teacher', 'script');
+    const kept = await trial();
+    expect((await keep(account, kept.who)).status).toBe(200);
+    const res = await require('../scripts/deleteFreeTrial').run({ at: new Date(), window: 10, ids: [String(kept.doc._id)], apply: true });
+    expect(res).toMatchObject({ deleted: 0, exitCode: 1 });
+    expect(res.text).toContain('is kept in an account');
+    await whole(account, kept);
+  });
+
+  test('deleting the demo assignment leaves it; an unkept free try is left to its 7 days, ordinary work goes as before', async () => {
+    const account = await person('student', 'demo-gone');
+    const kept = await trial(), guest = await trial();
+    expect((await keep(account, kept.who)).status).toBe(200);
+    const ordinary = await Submission.create({ student: account.user._id, assignment: demo.assignment._id, class: demo.klass._id, status: 'submitted', submittedAt: new Date() });
+    expect((await deleteAssignment()).status).toBe(200);
+    expect(await Submission.exists({ _id: ordinary._id })).toBeNull();
+    await whole(account, kept);
+    expect(await Submission.exists({ _id: guest.doc._id })).not.toBeNull();
+    expect(await cleanup.run({ now: LATER() })).toMatchObject({ trials: 1, submissions: 1, failed: 0 });
+    await whole(account, kept);
+  });
+
+  test('the demo teacher cannot remove it from the submissions list', async () => {
+    const account = await person('student', 'demo-remove');
+    const kept = await trial();
+    expect((await keep(account, kept.who)).status).toBe(200);
+    await expect(require('../src/services/submissionRemoval.service').removeSubmissionForTeacher(String(kept.doc._id), demo.teacher.user._id))
+      .rejects.toMatchObject({ statusCode: 409, code: 'FREE_TRY_KEPT' });
+    await whole(account, kept);
+  });
+});
+
+test.each([['account_button', 'free-trial-keep-2027-01-v2'], ['banner', 'free-trial-keep-2027-01-v2'], [undefined, KEEP_CONSENT_VERSION], ['<other>', KEEP_CONSENT_VERSION]])(
+  'how it was agreed to is recorded (%s), and removed with the try', async (method, version) => {
+    const account = await person('student', 'method');
+    const { who, doc, session } = await trial();
+    expect((await keep(account, who, { keepConsent: true, method })).status).toBe(200);
+    const saved = await TrialSession.findById(session._id).lean();
+    expect([saved.keepMethod, saved.keepConsentVersion]).toEqual([version === KEEP_CONSENT_VERSION ? undefined : method, version]);
+    expect((await request(app).delete(`/api/trial/kept/${doc._id}`).set(bearer(account))).status).toBe(200);
+    expect((await TrialSession.findById(session._id).lean()).keepMethod).toBeUndefined();
+  });
+
 test('the index script creates the trial owner index once, and reports only without --apply', async () => {
   await Submission.collection.dropIndex('trial_owner_v1').catch(() => {});
   expect(await ensureTrialOwnerIndex()).toEqual({ present: false, created: false });

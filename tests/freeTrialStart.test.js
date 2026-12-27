@@ -69,7 +69,7 @@ describe('consent', () => {
     const visitorId = crypto.randomUUID(), before = Date.now();
     expect((await send({ visitorId, consentAccepted: true, consentVersion: 'made-up', consentAt: '2001-01-01' })).status).toBe(201);
     const saved = await TrialSession.findOne().lean();
-    expect(saved).toMatchObject({ state: 'reserved', consentAccepted: true, consentVersion: 'free-trial-2027-01-v2' });
+    expect(saved).toMatchObject({ state: 'reserved', consentAccepted: true, consentVersion: 'free-trial-2027-01-v3' });
     expect(saved.consentAt.getTime()).toBeGreaterThanOrEqual(before);
     expect(saved.consentAt.getTime()).toBeLessThanOrEqual(Date.now());
     expect(Object.keys(saved).sort()).toEqual(['_id', 'claimId', 'claimedAt', 'consentAccepted', 'consentAt', 'consentVersion', 'counted', 'expiresAt', 'state']);

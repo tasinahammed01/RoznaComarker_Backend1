@@ -5,6 +5,7 @@
 //   node scripts/deleteFreeTrial.js --at "2026-12-20 10:05" --window 3        a time without an offset is UTC
 //   node scripts/deleteFreeTrial.js --at "..." --apply                        deletes it, when exactly one matches
 //   node scripts/deleteFreeTrial.js --at "..." --apply --ids <id>,<id>        when more than one matches: exactly these
+// A free try kept in an account is never deleted here: its owner deletes it on its page in the account.
 // Prints ids, times and counts only, never a text or a file name. Either every chosen trial may be deleted, or nothing is.
 if (require.main === module) require('dotenv').config({ path: require('path').join(__dirname, '..', '.env'), quiet: true });
 const mongoose = require('mongoose');
@@ -46,6 +47,7 @@ const iso = date => (date ? date.toISOString().replace(/\.\d{3}Z$/, 'Z') : '-');
 async function obstacle(session, now) {
   const Submission = require('../src/models/Submission');
   if (session.state !== 'used') return 'was never sent; the hourly cleanup removes it by itself, about two and a half hours after its start at the latest';
+  if (await require('../src/services/freeTrialCleanup.service').isKept(session.submissionId)) return 'is kept in an account; only its owner can delete it, on its page in the account';
   const submission = await Submission.findById(session.submissionId).select('analysisLeaseOwner analysisLeaseExpiresAt').lean();
   const held = submission?.analysisLeaseOwner && submission.analysisLeaseExpiresAt > now; // also for a moment after the result is ready
   return held || await require('../src/services/freeTrialRun.service').tryStatus(session, now) === 'processing' ? 'is still being marked; try again in a few minutes' : null;
@@ -84,7 +86,7 @@ async function run({ at, window, ids, apply }, { now = new Date() } = {}) {
   const done = [], failed = [];
   for (const { id, session } of chosen) {
     const report = await removeTrials([session], { now, dryRun: false });
-    if (report.failed) { failed.push(id); continue; }
+    if (report.failed || !report.trials) { failed.push(id); continue; }
     await leavePlace(session.submissionId);
     done.push(id);
     lines.push(`  ${id}: removed readings ${report.readings}, submissions ${report.submissions}, linked records ${report.linkedRecords}, files ${report.files}`);

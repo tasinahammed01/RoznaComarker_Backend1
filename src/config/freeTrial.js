@@ -4,10 +4,15 @@
 
 // Which consent sentence the visitor agreed to. The sentence itself is in the frontend (pages/free-trial/free-trial-consent.ts): a new sentence
 // needs a new version here.
-const CONSENT_VERSION = 'free-trial-2027-01-v2';
+const CONSENT_VERSION = 'free-trial-2027-01-v3';
 // Which keep sentence a signed-in visitor agreed to when keeping their try in their account (frontend: pages/free-trial/free-trial-consent.ts,
-// FREE_TRIAL_KEEP). A new sentence needs a new version here.
+// FREE_TRIAL_KEEP). A new sentence needs a new version here. v1: the dialog of the first version (a page still open from before sends no method).
+// v2: the banner in the account, or "Create a free account to keep this result" on /try, whose try is kept at the sign-in that follows.
 const KEEP_CONSENT_VERSION = 'free-trial-keep-2027-01-v1';
+const KEEP_METHODS = Object.freeze({ account_button: 'free-trial-keep-2027-01-v2', banner: 'free-trial-keep-2027-01-v2' });
+/** What is recorded for a keep: { keepConsentVersion, keepMethod? }. */
+const keepRecord = method => (typeof method === 'string' && Object.hasOwn(KEEP_METHODS, method)
+  ? { keepConsentVersion: KEEP_METHODS[method], keepMethod: method } : { keepConsentVersion: KEEP_CONSENT_VERSION });
 
 const OBJECT_ID = /^[a-f\d]{24}$/i;
 // [setting, environment name, default, lowest, highest]. A cap of 0 means no tries.
@@ -39,4 +44,4 @@ function readSettings(env = process.env) {
 
 const freeTrialOn = (env = process.env) => env.FREE_TRIAL_ENABLED === 'true' && Boolean(readSettings(env).settings.assignmentId);
 
-module.exports = { CONSENT_VERSION, KEEP_CONSENT_VERSION, freeTrialOn, readSettings };
+module.exports = { CONSENT_VERSION, KEEP_CONSENT_VERSION, keepRecord, freeTrialOn, readSettings };

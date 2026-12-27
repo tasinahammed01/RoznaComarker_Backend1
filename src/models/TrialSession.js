@@ -25,7 +25,8 @@ const trialSessionSchema = new mongoose.Schema({
   // A kept try is never removed by the 7-day cleanup; it is removed when its owner deletes it or deletes their account.
   keptBy: mongoose.Schema.Types.ObjectId,
   keptAt: Date,
-  keepConsentVersion: { type: String, maxlength: 60 }
+  keepConsentVersion: { type: String, maxlength: 60 },
+  keepMethod: { type: String, maxlength: 20 } // account_button or banner (config/freeTrial.js)
 }, { versionKey: false });
 
 module.exports = mongoose.model('TrialSession', trialSessionSchema);

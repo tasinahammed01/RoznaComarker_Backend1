@@ -184,6 +184,10 @@ async function deleteDatabaseState(context, mongoSession = null) {
 
 async function removeSubmissionForTeacher(submissionId, teacherId) {
   const authorized = await loadAuthorizedContext(submissionId, teacherId);
+  // A free try kept in an account belongs to that account: only its owner deletes it (freeTrialKeep.service.js).
+  if (authorized.submission.freeTrial && await require('./freeTrialCleanup.service').isKept(authorized.submission._id)) {
+    throw new SubmissionRemovalError(409, 'FREE_TRY_KEPT', 'This free try is kept in an account. Only its owner can delete it.');
+  }
   const cleanup = await collectCleanupContext(authorized.submission);
   const context = { ...authorized, ...cleanup };
   // A transcription still running is cancelled first, so its minutes reservation is released and a late result has nowhere to go.

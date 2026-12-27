@@ -65,9 +65,11 @@ async function removeUpload(file, submission, { dryRun, report }) {
     { $subtract: [{ $ifNull: ['$usage.storageMB', 0] }, bytesToMB(removed.sizeBytes)] }] } } }], { updatePipeline: true });
 }
 
+/** Whether this submission is a free try kept in an account. Read now, and either mark is enough: the submission's owner or the session's. */
+const isKept = async submissionId => Boolean(submissionId && (await Submission.exists({ _id: submissionId, trialOwner: { $exists: true } })
+  || await TrialSession.exists({ submissionId, keptBy: { $exists: true } })));
+
 async function removeTrial(session, { now, dryRun, report }) {
-  // Kept in an account after the list of work was read (in its last minute): it is not over any more.
-  if (!session.keptBy && await TrialSession.exists({ _id: session._id, keptBy: { $exists: true } })) return;
   const _id = session.submissionId;
   const submission = await Submission.findById(_id).select('freeTrial file files fileContentIdentity').lean();
   if (submission && submission.freeTrial !== true) throw Object.assign(new Error('Not a trial.'), { name: 'NotATrial' });
@@ -85,7 +87,7 @@ async function removeTrial(session, { now, dryRun, report }) {
 /** Keeps only that this browser had its try; the token's hash stays so that its owner is told that the time is over. */
 const close = (session, now) => TrialSession.updateOne({ _id: session._id, state: session.state },
   { $set: { cleanedAt: now }, $unset: { expiresAt: 1, submissionId: 1, submittedAt: 1, imageChecks: 1, passedFiles: 1, counted: 1,
-    consentAccepted: 1, consentAt: 1, consentVersion: 1, keptBy: 1, keptAt: 1, keepConsentVersion: 1 } });
+    consentAccepted: 1, consentAt: 1, consentVersion: 1, keptBy: 1, keptAt: 1, keepConsentVersion: 1, keepMethod: 1 } });
 
 /** Trial uploads older than a day that no record names. Their names cannot belong to any other upload. */
 async function removeStrayFiles({ now, dryRun }) {
@@ -107,11 +109,18 @@ const emptyReport = () => ({ trials: 0, abandoned: 0, readings: 0, submissions: 
 const removeReadings = async (sessions, { dryRun, report }) => {
   if (sessions.length) report.readings += await remove(SourceFidelityEvidence, { 'identity.ownerId': { $in: sessions.map(session => `trial:${session._id}`) } }, dryRun);
 };
-/** Removes these sent trials and nothing else. Also used for an early deletion (scripts/deleteFreeTrial.js). One that fails does not stop the others. */
-async function removeTrials(sessions, { now, dryRun, report = emptyReport() }) {
-  await removeReadings(sessions, { dryRun, report });
-  for (const session of sessions) {
-    try { await removeTrial(session, { now, dryRun, report }); }
+/**
+ * Removes these sent trials and nothing else. Also used for an early deletion (scripts/deleteFreeTrial.js). One that fails does not stop the others.
+ * A try kept in an account never expires: it is left out here, whatever the caller's list says, unless `owner` is the account that kept it
+ * (its owner deletes it or their account, freeTrialKeep.service.js). Checked before the readings go and again just before the rest.
+ */
+async function removeTrials(sessions, { now, dryRun, owner, report = emptyReport() }) {
+  const allowed = async session => (owner ? String(session.keptBy) === String(owner) : !(await isKept(session.submissionId)));
+  const due = [];
+  for (const session of sessions) if (await allowed(session)) due.push(session);
+  await removeReadings(due, { dryRun, report });
+  for (const session of due) {
+    try { if (await allowed(session)) await removeTrial(session, { now, dryRun, report }); }
     catch (error) {
       report.failed += 1;
       logger.error({ event: 'free_trial_cleanup_trial_failed', submissionId: String(session.submissionId), errorName: error?.name || 'Error', errorCode: error?.code });
@@ -154,4 +163,4 @@ function startFreeTrialCleanupWorker({ intervalMs = HOUR, job = run } = {}) {
   return { intervalMs, stop() { clearTimeout(first); clearInterval(timer); } };
 }
 
-module.exports = { run, removeTrials, startFreeTrialCleanupWorker };
+module.exports = { run, removeTrials, isKept, startFreeTrialCleanupWorker };

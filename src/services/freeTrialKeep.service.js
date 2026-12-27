@@ -5,7 +5,7 @@
 // alone, or a token from another browser, is refused. A try is kept once, by one account: one conditional update of its session sets
 // keptBy, so two requests (or two accounts) at the same moment can never both win. Asking again from the same account answers the same.
 //
-// What changes: the session remembers the account (keptBy, keptAt, keepConsentVersion), the submission names it (trialOwner, never read
+// What changes: the session remembers the account (keptBy, keptAt, keepConsentVersion, keepMethod), the submission names it (trialOwner, never read
 // unless asked for), and the upload's storage moves from the demo teacher to the account. Nothing is marked again, no credit is used, and
 // the result stays the one the free try showed (lockedResult). The 7-day cleanup skips a kept try (freeTrialCleanup.service.js); it is
 // removed when its owner deletes it here or deletes their account (selfDeletion.service.js), by the same removal the cleanup uses.
@@ -14,7 +14,7 @@ const File = require('../models/File');
 const Submission = require('../models/Submission');
 const TrialSession = require('../models/TrialSession');
 const User = require('../models/user.model');
-const { KEEP_CONSENT_VERSION } = require('../config/freeTrial');
+const { keepRecord } = require('../config/freeTrial');
 const { bytesToMB } = require('../middlewares/usage.middleware');
 const { lockedResult } = require('./freeTrialResult.service');
 const { removeTrials } = require('./freeTrialCleanup.service');
@@ -51,7 +51,7 @@ async function finish(session, userId) {
  * 401 TRIAL_SESSION_INVALID (no try, or not this browser's token), 409 TRIAL_EXPIRED (its 7 days are over or it was removed),
  * 409 TRIAL_NOT_SENT, 409 TRIAL_NOT_READY, 409 TRIAL_FAILED, 409 TRIAL_ALREADY_KEPT (by another account).
  */
-async function keepTry({ user, visitorId, token, keepConsent, now = new Date() }) {
+async function keepTry({ user, visitorId, token, keepConsent, method, now = new Date() }) {
   if (!user || !ROLES.includes(user.role)) throw fail(403, 'Only teacher and student accounts can keep a free try.', 'TRIAL_KEEP_ROLE');
   if (keepConsent !== true) throw fail(400, 'Please agree to keep your free try in your account.', 'TRIAL_KEEP_CONSENT_NEEDED');
   const session = await runs.findTry({ visitorId, token, now });
@@ -66,7 +66,7 @@ async function keepTry({ user, visitorId, token, keepConsent, now = new Date() }
 
   const claimed = await TrialSession.findOneAndUpdate({ _id: session._id, tokenHash: session.tokenHash, state: 'used', submissionId: session.submissionId,
     expiresAt: { $gt: now }, cleanedAt: { $exists: false }, keptBy: { $exists: false } },
-  { $set: { keptBy: user._id, keptAt: now, keepConsentVersion: KEEP_CONSENT_VERSION } }, { returnDocument: 'after' }).lean();
+  { $set: { keptBy: user._id, keptAt: now, ...keepRecord(method) } }, { returnDocument: 'after' }).lean();
   if (!claimed) {
     // Someone else won the same moment, or the try ended meanwhile: say which.
     const latest = await TrialSession.findById(session._id).lean();
@@ -106,8 +106,8 @@ async function deleteKept(userId, id, now = new Date()) {
   const submission = await ownKept(userId, id);
   const session = await TrialSession.findOne({ submissionId: submission._id, keptBy: userId }).lean();
   if (!session) throw notFound();
-  const report = await removeTrials([session], { now, dryRun: false });
-  if (report.failed) throw new Error('The kept try could not be deleted.');
+  const report = await removeTrials([session], { now, dryRun: false, owner: userId });
+  if (report.failed || !report.trials) throw new Error('The kept try could not be deleted.');
   logger.info({ event: 'free_trial_kept_deleted', submissionId: String(submission._id) });
   return { deleted: true };
 }
@@ -116,7 +116,7 @@ async function deleteKept(userId, id, now = new Date()) {
 async function deleteAllKept(userId, now = new Date()) {
   const sessions = await TrialSession.find({ keptBy: userId, submissionId: { $exists: true } }).lean();
   if (!sessions.length) return 0;
-  const report = await removeTrials(sessions, { now, dryRun: false });
+  const report = await removeTrials(sessions, { now, dryRun: false, owner: userId });
   return report.trials;
 }
 
