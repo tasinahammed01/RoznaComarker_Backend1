@@ -10,6 +10,7 @@ const File = require('../models/File');
 const SourceFidelityEvidence = require('../models/SourceFidelityEvidence');
 const Submission = require('../models/Submission');
 const TrialCounter = require('../models/TrialCounter');
+const TrialFullCheck = require('../models/TrialFullCheck');
 const TrialRun = require('../models/TrialRun');
 const TrialSession = require('../models/TrialSession');
 const User = require('../models/user.model');
@@ -69,12 +70,34 @@ async function removeUpload(file, submission, { dryRun, report }) {
 const isKept = async submissionId => Boolean(submissionId && (await Submission.exists({ _id: submissionId, trialOwner: { $exists: true } })
   || await TrialSession.exists({ submissionId, keptBy: { $exists: true } })));
 
+async function removeLinked(_id, { dryRun, report }) {
+  for (const [name, field, convert] of LINKED)
+    report.linkedRecords += await remove(require(`../models/${name}`), { [field]: convert ? convert(_id) : _id }, dryRun);
+}
+/** The full result of a kept try: everything but the uploaded file, which it shares with the try. */
+async function removeFull(submissionId, { dryRun, report }) {
+  await removeLinked(submissionId, { dryRun, report });
+  if (!dryRun) await require('./submissionFeedbackPdfCache.service').removeCachedPdfs(submissionId);
+  report.submissions += await remove(Submission, { _id: submissionId, trialFull: true }, dryRun);
+}
+/** A full check that was still running when its try was deleted can write for a while: what it left is removed again an hour later. */
+async function sweepDeletedFull({ now, dryRun, report }) {
+  for (const record of await TrialFullCheck.find({ deletedAt: { $lte: new Date(now.getTime() - HOUR) }, submissionId: { $exists: true } }).lean()) {
+    await removeFull(record.submissionId, { dryRun, report });
+    if (!dryRun) await TrialFullCheck.updateOne({ _id: record._id }, { $unset: { submissionId: 1 } });
+  }
+}
+
 async function removeTrial(session, { now, dryRun, report }) {
   const _id = session.submissionId;
   const submission = await Submission.findById(_id).select('freeTrial file files fileContentIdentity').lean();
   if (submission && submission.freeTrial !== true) throw Object.assign(new Error('Not a trial.'), { name: 'NotATrial' });
-  for (const [name, field, convert] of LINKED)
-    report.linkedRecords += await remove(require(`../models/${name}`), { [field]: convert ? convert(_id) : _id }, dryRun);
+  const full = session.keptBy ? await TrialFullCheck.findOne({ _id: session.keptBy, sourceId: _id, submissionId: { $exists: true } }).lean() : null;
+  if (full) {
+    if (!dryRun) await TrialFullCheck.updateOne({ _id: full._id }, { $set: { deletedAt: now }, $unset: { consentVersion: 1, consentAt: 1 } });
+    await removeFull(full.submissionId, { dryRun, report });
+  }
+  await removeLinked(_id, { dryRun, report });
   if (submission) {
     const ids = [...new Set([submission.file, ...(submission.files || [])].filter(Boolean).map(String))];
     for (const file of await File.find({ _id: { $in: ids } }).lean()) await removeUpload(file, submission, { dryRun, report });
@@ -141,6 +164,7 @@ async function run({ now = new Date(), dryRun = false } = {}) {
   for (const session of abandoned) { if (!dryRun) await close({ ...session, state: 'abandoned' }, now); report.abandoned += 1; }
   await removeTrials(ended, { now, dryRun, report });
 
+  await sweepDeletedFull({ now, dryRun, report });
   report.strayFiles = await removeStrayFiles({ now, dryRun });
   report.places = await remove(TrialRun, { claimedAt: { $lte: new Date(now.getTime() - RUN_MAX_MS) } }, dryRun);
   report.counters = await remove(TrialCounter, { expiresAt: { $lte: now } }, dryRun);

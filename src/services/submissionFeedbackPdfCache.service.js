@@ -45,6 +45,16 @@ function cacheIdentity({ submission, submissionFeedback, feedback, identity, mar
     ...(hideSuggestions ? { hiddenSuggestionsVersion: HIDDEN_SUGGESTIONS_PDF_VERSION } : {}) };
   return { ...result, cacheKey: digest(result), scope: digest([String(submission._id), audience, marksVisible, ...(hideSuggestions ? ['hideSuggestions'] : [])]) };
 }
+/** Removes the stored PDFs that a guest, or the owner of a kept free try, downloaded of this submission. */
+async function removeCachedPdfs(submissionId) {
+  const root = path.resolve(process.env.PDF_FEEDBACK_CACHE_DIR || path.join(os.tmpdir(), 'rozna-feedback-pdf-cache'));
+  for (const marksVisible of [true, false]) for (const hidden of [[], ['hideSuggestions']]) {
+    const manifest = path.join(root, `${digest([String(submissionId), 'guest', marksVisible, ...hidden])}.json`);
+    const saved = await fs.promises.readFile(manifest, 'utf8').then(JSON.parse).catch(() => null);
+    if (/^[a-f0-9]{64}$/.test(saved?.cacheKey || '')) await fs.promises.unlink(path.join(root, `${saved.cacheKey}.pdf`)).catch(() => {});
+    await fs.promises.unlink(manifest).catch(() => {});
+  }
+}
 async function sourceFileIdentity(submission) {
   const files = submission.files?.length ? submission.files : submission.file ? [submission.file] : [];
   return Promise.all(files.map(async file => {
@@ -109,4 +119,4 @@ async function cachedSubmissionPdf({ identity, submissionId, generate, signal })
   }
 }
 module.exports = { PDF_RENDERER_VERSION, PDF_ANNOTATION_VERSION, HIDDEN_SUGGESTIONS_PDF_VERSION, rendererFingerprint, annotationFingerprint,
-  cacheIdentity, cachedSubmissionPdf, sourceFileIdentity, digest };
+  cacheIdentity, cachedSubmissionPdf, removeCachedPdfs, sourceFileIdentity, digest };

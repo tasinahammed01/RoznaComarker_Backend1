@@ -255,7 +255,7 @@ async function runOcrAndPersistForFiles({ fileIds, targetDoc, jobId }) {
   if (exactMode) {
     // Exact source never traverses legacy normalizers or trimmed aliases as authority.
     targetDoc.ocrPages=ocrPages;
-    if(targetDoc.freeTrial){
+    if(targetDoc.freeTrial&&!targetDoc.trialFull){
       const part=require('./freeTrialText.service').trialPages(ocrPages,require('../config/freeTrial').readSettings().settings.maxWords);
       Object.assign(targetDoc,{ocrPages:part.pages,trialWords:part.words});
     }

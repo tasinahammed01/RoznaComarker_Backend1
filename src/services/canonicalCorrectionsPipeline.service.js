@@ -412,7 +412,7 @@ async function generateAndPersist(doc, { assignment = {}, force = false, correct
   const bound = evidenceIdentity.bindCorrections(merged.corrections, canonicalTranscript, doc);
   // A free trial is marked on the shown part of its text only. Marks that only the cut made (an unfinished last sentence) are dropped here,
   // before they are stored, counted or scored, so the cut never lowers a score (freeTrialText.withoutCutMarks). Every other submission: unchanged.
-  const corrections = doc.freeTrial ? require('./freeTrialText.service').withoutCutMarks(bound, canonicalTranscript.text,
+  const corrections = doc.freeTrial && !doc.trialFull ? require('./freeTrialText.service').withoutCutMarks(bound, canonicalTranscript.text,
     Math.max(0, Number(doc.trialWords?.total || 0) - Number(doc.trialWords?.shown || 0))) : bound;
   const combinedStatistics = canonical.statistics(corrections);
   const semanticCanonicalFingerprint = canonical.canonicalFingerprint(corrections, hash);
@@ -738,8 +738,8 @@ async function generateAndPersist(doc, { assignment = {}, force = false, correct
     categoryAudit: persistedSemanticMetrics.categoryAudit, rubricConcernCategories, categoryCoverageDisagreements });
   // One automatic correction-only retry when the correction stage failed for a reason a retry can fix. It runs after this analysis is complete,
   // never during it, and it cannot change the score or charge again (correctionStageRetry.service.js).
-  // Not for a free trial: it is marked once and never paid for again.
-  if (semanticError && !doc.freeTrial) await require('./correctionStageRetry.service').scheduleAutomatic(doc.constructor, doc._id, semanticError).catch(() => {});
+  // Not for a free trial's preview: it is marked once and never paid for again.
+  if (semanticError && (!doc.freeTrial || doc.trialFull)) await require('./correctionStageRetry.service').scheduleAutomatic(doc.constructor, doc._id, semanticError).catch(() => {});
   return { reused: false, semanticSourceKey, semanticSucceeded: !semanticError && semanticRun?.status === 'completed',
     correctionsAvailable: !semanticError, correctionsCompleteness: semanticError ? 'none' : semanticRun?.status || 'complete',
     semanticMetrics: semanticRun?.metrics || null };

@@ -26,7 +26,7 @@ const trialSessionSchema = new mongoose.Schema({
   keptBy: mongoose.Schema.Types.ObjectId,
   keptAt: Date,
   keepConsentVersion: { type: String, maxlength: 60 },
-  keepMethod: { type: String, maxlength: 20 } // account_button or banner (config/freeTrial.js)
+  keepMethod: { type: String, maxlength: 20 } // account_button or banner, with _full since the whole text is checked (config/freeTrial.js)
 }, { versionKey: false });
 
 module.exports = mongoose.model('TrialSession', trialSessionSchema);

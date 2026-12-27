@@ -119,4 +119,4 @@ async function useSlot(session, { submissionId, retentionDays, now = new Date() 
 const returnSlot = (session, submissionId) => TrialSession.updateOne({ _id: session._id, state: 'used', submissionId },
   { $set: { state: 'reserved', expiresAt: session.expiresAt }, $unset: { submissionId: 1, submittedAt: 1 } });
 
-module.exports = { findTry, takeCheck, rememberPassed, textFits, tooLong, tryStatus, hasFreePlace, takePlace, leavePlace, useSlot, returnSlot, busy, RUN_MAX_MS };
+module.exports = { findTry, takeCheck, rememberPassed, textFits, tooLong, statusOf, tryStatus, hasFreePlace, takePlace, leavePlace, useSlot, returnSlot, busy, RUN_MAX_MS };

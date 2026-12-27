@@ -11,7 +11,7 @@ const ID = '507f1f77bcf86cd799439011';
 const NAMES = ['FREE_TRIAL_ENABLED', 'FREE_TRIAL_ASSIGNMENT_ID'];
 afterEach(() => NAMES.forEach(name => delete process.env[name]));
 
-const DEFAULTS = { assignmentId: null, dailyCap: 10, monthlyCap: 300, perIpDaily: 3, maxRunning: 2, retentionDays: 7, maxInputWords: 600, maxWords: 100 };
+const DEFAULTS = { assignmentId: null, dailyCap: 10, monthlyCap: 300, perIpDaily: 3, maxRunning: 2, retentionDays: 7, maxInputWords: 600, maxWords: 100, fullDailyCap: 20, fullPracticeChecks: 50 };
 
 describe('settings', () => {
   test('nothing set: off, with the approved defaults', () => {
@@ -28,8 +28,9 @@ describe('settings', () => {
   });
   test('every limit can be set; a value that is not valid keeps the default and is reported by name only', () => {
     expect(config.readSettings({ FREE_TRIAL_ASSIGNMENT_ID: ID, FREE_TRIAL_DAILY_CAP: '4', FREE_TRIAL_MONTHLY_CAP: '50', FREE_TRIAL_PER_IP_DAILY: '1',
-      FREE_TRIAL_MAX_RUNNING: '3', FREE_TRIAL_RETENTION_DAYS: '14', FREE_TRIAL_MAX_INPUT_WORDS: '400', FREE_TRIAL_MAX_WORDS: '300' }))
-      .toEqual({ settings: { assignmentId: ID, dailyCap: 4, monthlyCap: 50, perIpDaily: 1, maxRunning: 3, retentionDays: 14, maxInputWords: 400, maxWords: 300 }, issues: [] });
+      FREE_TRIAL_MAX_RUNNING: '3', FREE_TRIAL_RETENTION_DAYS: '14', FREE_TRIAL_MAX_INPUT_WORDS: '400', FREE_TRIAL_MAX_WORDS: '300',
+      FREE_TRIAL_FULL_DAILY_CAP: '7', FREE_TRIAL_PRACTICE_CHECKS: '9' }))
+      .toEqual({ settings: { assignmentId: ID, dailyCap: 4, monthlyCap: 50, perIpDaily: 1, maxRunning: 3, retentionDays: 14, maxInputWords: 400, maxWords: 300, fullDailyCap: 7, fullPracticeChecks: 9 }, issues: [] });
     expect(config.readSettings({ FREE_TRIAL_DAILY_CAP: '-1', FREE_TRIAL_MONTHLY_CAP: 'Infinity', FREE_TRIAL_PER_IP_DAILY: '2.5',
       FREE_TRIAL_MAX_RUNNING: '99999', FREE_TRIAL_RETENTION_DAYS: '0', FREE_TRIAL_MAX_INPUT_WORDS: '0', FREE_TRIAL_MAX_WORDS: '301', FREE_TRIAL_ASSIGNMENT_ID: 'nope' }))
       .toEqual({ settings: DEFAULTS, issues: ['FREE_TRIAL_DAILY_CAP', 'FREE_TRIAL_MONTHLY_CAP', 'FREE_TRIAL_PER_IP_DAILY', 'FREE_TRIAL_MAX_RUNNING',

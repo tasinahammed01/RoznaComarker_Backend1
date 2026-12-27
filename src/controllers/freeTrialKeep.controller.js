@@ -7,7 +7,8 @@ const { endpoint, sendPhoto, pageNumber } = require('./freeTrial.controller');
 const keepTry = endpoint('keep', async (req, res) => {
   const data = await keep.keepTry({ user: req.user, visitorId: req.get('X-Trial-Visitor'), token: req.get('X-Trial-Token'),
     keepConsent: req.body?.keepConsent, method: req.body?.method });
-  res.json({ success: true, data });
+  const fullUsed = await require('../services/freeTrialFull.service').startAfterKeep(req.user, data.id);
+  res.json({ success: true, data: fullUsed ? { ...data, fullUsed } : data });
 });
 const listKept = endpoint('kept_list', async (req, res) => res.json({ success: true, data: { kept: await keep.listKept(req.user._id) } }));
 const keptResult = endpoint('kept_result', async (req, res) => res.json({ success: true, data: await keep.keptResult(req.user._id, req.params.id) }));
