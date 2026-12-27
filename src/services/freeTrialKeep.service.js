@@ -6,8 +6,8 @@
 // keptBy, so two requests (or two accounts) at the same moment can never both win. Asking again from the same account answers the same.
 //
 // What changes: the session remembers the account (keptBy, keptAt, keepConsentVersion, keepMethod), the submission names it (trialOwner, never read
-// unless asked for), and the upload's storage moves from the demo teacher to the account. Nothing is marked again, no credit is used, and
-// the result stays the one the free try showed (lockedResult). The 7-day cleanup skips a kept try (freeTrialCleanup.service.js); it is
+// unless asked for), and the upload's storage moves from the demo teacher to the account. This result stays the one the free try showed
+// (lockedResult); the whole text is checked once per account as a second submission (freeTrialFull.service.js), which is removed with it. The 7-day cleanup skips a kept try (freeTrialCleanup.service.js); it is
 // removed when its owner deletes it here or deletes their account (selfDeletion.service.js), by the same removal the cleanup uses.
 const mongoose = require('mongoose');
 const File = require('../models/File');
@@ -82,14 +82,14 @@ const alreadyKept = () => fail(409, 'This free try is already kept in another ac
 /** A kept try of this account, or 404 (also for an id that is not a kept try, or not this account's). */
 async function ownKept(userId, id) {
   if (!mongoose.Types.ObjectId.isValid(String(id || '')) || String(new mongoose.Types.ObjectId(String(id))) !== String(id)) throw notFound();
-  const submission = await Submission.findOne({ _id: id, freeTrial: true, trialOwner: userId }).select('_id submittedAt createdAt').lean();
+  const submission = await Submission.findOne({ _id: id, freeTrial: true, trialFull: { $ne: true }, trialOwner: userId }).select('_id submittedAt createdAt').lean();
   if (!submission) throw notFound();
   return submission;
 }
 
 /** The account's kept tries, newest first: their ids and when they were sent. Nothing else. */
 async function listKept(userId) {
-  const kept = await Submission.find({ freeTrial: true, trialOwner: userId }).select('_id submittedAt createdAt').sort({ _id: -1 }).lean();
+  const kept = await Submission.find({ freeTrial: true, trialFull: { $ne: true }, trialOwner: userId }).select('_id submittedAt createdAt').sort({ _id: -1 }).lean();
   return kept.map(item => ({ id: String(item._id), submittedAt: item.submittedAt || item.createdAt || null }));
 }
 

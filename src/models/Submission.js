@@ -27,6 +27,8 @@ const submissionSchema = new Schema(
     // A try from the landing page's free trial (always with submissionMode 'guest'): set once at creation, absent on every other submission.
     // Only /api/trial may serve it.
     freeTrial: { type: Boolean, default: undefined, immutable: true },
+    // The full result of a kept free try (services/freeTrialFull.service.js): a free try whose whole text is stored and marked, like ordinary work.
+    trialFull: { type: Boolean, default: undefined, immutable: true },
     // Words in the whole text of a trial, and in the first part of it, the only part that is stored and marked (freeTrialText.service.js).
     trialWords: { type: new Schema({ total: Number, shown: Number }, { _id: false }), default: undefined },
     // A free try its visitor chose to keep in their account (services/freeTrialKeep.service.js): only this account may open or delete it.

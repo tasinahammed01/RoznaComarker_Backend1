@@ -99,6 +99,10 @@ async function takeCheckOfDay({ settings, now }) {
   return false;
 }
 
+/** Counts one full check of a kept try (freeTrialFull.service.js) for the day. False when the day's are used up. */
+const takeFullOfDay = ({ cap, now }) => take({ id: `full:${dayId(now)}`, cap, expiresAt: periods(now).dayEnds });
+const returnFullOfDay = now => uncount([`full:${dayId(now)}`]);
+
 /** { token, expiresAt } for one free try, or throws an error with statusCode and code. Only the hash of the token is stored. Only for a visitor who
  *  agreed (the controller refuses anyone else): that is recorded here. */
 async function reserve({ visitorId, ip, settings, now = new Date() }) {
@@ -150,4 +154,4 @@ async function capsOpen({ settings, now = new Date() }) {
 /** Whether a file check is still possible today and this month. Reads only. */
 const checksOpen = ({ settings, now = new Date() }) => allBelow(checkCounters(settings, now));
 
-module.exports = { reserve, releaseAbandoned, capsOpen, checksOpen, takeCheckOfDay, visitorKey, validVisitorId, full, expired, CHECKS_PER_TRY };
+module.exports = { reserve, releaseAbandoned, capsOpen, checksOpen, takeCheckOfDay, takeFullOfDay, returnFullOfDay, visitorKey, validVisitorId, full, expired, CHECKS_PER_TRY };

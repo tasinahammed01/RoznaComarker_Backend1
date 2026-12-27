@@ -185,7 +185,7 @@ async function getProgressSummary(session) {
     percentage: totalQuestions ? Math.round(completedQuestions / totalQuestions * 100) : 0, activities };
 }
 
-async function checkResponse(sessionId, activityId, studentId, body = {}) {
+async function checkResponse(sessionId, activityId, studentId, body = {}, { beforeProvider } = {}) {
   const { session, activity, question, legacy, attemptActivityId } = await loadOwnedSession(sessionId, studentId, activityId, body.questionId);
   const gradingQuestion = { ...question, category: activity.category };
   const response = validateResponse(body.response, gradingQuestion);
@@ -197,6 +197,8 @@ async function checkResponse(sessionId, activityId, studentId, body = {}) {
   let reused = Boolean(attempt);
   if (attempt?.status === 'ready' || (attempt?.status === 'checking' && Date.now() - attempt.updatedAt.getTime() < ADAPTIVE_PRACTICE_CHECK_STALE_MS)) return { state: attempt.status, attempt, progress: await getProgressSummary(session), reused: true };
   if (attempt?.status === 'failed' && body.retry !== true) return { state: 'failed', attempt, progress: await getProgressSummary(session), reused: true };
+  // A kept free try's limit on answers the AI checks: throws when it is used up, before anything is written or paid for.
+  if (beforeProvider && questionTypeOf(gradingQuestion) === 'open_response') await beforeProvider();
   if (attempt) {
     const previousUpdatedAt = attempt.updatedAt;
     attempt = await AdaptivePracticeAttempt.findOneAndUpdate({ _id: attempt._id, status: { $in: ['failed', 'checking'] }, updatedAt: previousUpdatedAt }, { $set: { status: 'checking', 'checking.startedAt': new Date(), 'checking.completedAt': null, 'checking.errorCode': null, 'checking.errorMessage': null } }, { returnDocument: 'after' });

@@ -132,6 +132,7 @@ describe('every GET route a student or guest can reach, against realistic fixtur
 });
 
 // Reachable routes the scan cannot call with a 200, with the reason. A route that starts answering must be removed from this list.
+const KEPT_FULL = 'the full result of a kept free try, owner only (404 otherwise, no kept try here), from the same handlers as the guest routes scanned here (freeTrialFull.test.js checks it for teacher ids, emails and internal fields)';
 const NOT_COVERED = {
   '/api/demo/student': 'mounted only when NODE_ENV is development (src/app.js)',
   '/api/demo/shared': 'mounted only when NODE_ENV is development (src/app.js)',
@@ -158,6 +159,16 @@ const NOT_COVERED = {
   '/api/trial/result': 'behind FREE_TRIAL_ENABLED (off here: 404); a strict field-by-field DTO of the visitor\'s own try, no score, teacher or id (freeTrialResult.test.js)',
   '/api/trial/photo/:page': 'behind FREE_TRIAL_ENABLED (off here: 404); the visitor\'s own photo, only as a JPEG, PNG or WEBP picture, never JSON (freeTrialResult.test.js)',
   '/api/trial/kept/:id': 'a kept free try of the signed-in account only (404 to any other account, and here no account has kept one); the same strict DTO as /api/trial/result (freeTrialKeep.test.js checks it for teacher ids, emails, account id and provider fields)',
+  '/api/trial/kept/:id/full': KEPT_FULL,
+  '/api/trial/kept/:id/full/results': KEPT_FULL,
+  '/api/trial/kept/:id/full/presentation': KEPT_FULL,
+  '/api/trial/kept/:id/full/feedback': KEPT_FULL,
+  '/api/trial/kept/:id/full/drafts': KEPT_FULL,
+  '/api/trial/kept/:id/full/ocr-corrections': KEPT_FULL,
+  '/api/trial/kept/:id/full/practice': KEPT_FULL,
+  '/api/trial/kept/:id/full/practice/:sessionId/attempts': KEPT_FULL,
+  '/api/trial/kept/:id/full/media/:fileId/:filename': KEPT_FULL,
+  '/api/trial/kept/:id/full/pdf': KEPT_FULL,
   '/api/trial/kept/:id/photo/:page': 'a kept free try\'s photo, owner only (404 otherwise, no kept try here); only as a JPEG, PNG or WEBP picture, never JSON (freeTrialKeep.test.js)',
   '/api/similarity/notice': 'behind SIMILARITY_ENABLED (off here: 404); a fixed notice text and version, no data (similarityNoLeak.test.js)',
   '/api/guest/speaking/submissions/:submissionId/coach': 'behind SPEAKING_COACH_ENABLED (off here: 404); the guest\'s own practice and notice, a strict DTO (speakingCoachRoutes.test.js)',

@@ -1196,7 +1196,7 @@ async function getOcrCorrections(req, res) {
     if (submissionAccess.isGuest(req.guestAccessContext)) {
       if (kind !== 'submission' || !submissionAccess.ownsSubmission(doc, req.guestAccessContext)) return sendError(res, 403, 'Forbidden');
       const assignmentPolicy = await Assignment.findById(doc.assignment).select('showMarksToStudent hideSuggestionsFromStudents isActive').lean();
-      if (!assignmentPolicy?.isActive) return sendError(res, 404, 'Assignment unavailable');
+      if (!assignmentPolicy?.isActive && !req.guestAccessContext.keptTry) return sendError(res, 404, 'Assignment unavailable');
       marksVisible = showMarksToStudent(assignmentPolicy);
       hideSuggestions = suggestionsHidden(assignmentPolicy);
     } else if (user.role === 'student') {

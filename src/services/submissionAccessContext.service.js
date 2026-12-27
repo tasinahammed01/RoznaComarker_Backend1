@@ -2,9 +2,10 @@
 // These capabilities are created only after dedicated guest token authorization.
 // They are never deserialized from a request or accepted by Firebase middleware.
 const guests = new WeakSet();
-function guestContext(submission) {
+/** `kept`: the signed-in owner of a kept free try ({ keptTry, displayName }): their result stays when the demo assignment is closed. */
+function guestContext(submission, kept = {}) {
   if (submission?.submissionMode !== 'guest' || !submission._id) throw new Error('Invalid guest context');
-  const context = Object.freeze({ submissionId: String(submission._id) });
+  const context = Object.freeze({ submissionId: String(submission._id), ...kept });
   guests.add(context);
   return context;
 }

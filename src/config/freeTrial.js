@@ -9,7 +9,13 @@ const CONSENT_VERSION = 'free-trial-2027-01-v3';
 // FREE_TRIAL_KEEP). A new sentence needs a new version here. v1: the dialog of the first version (a page still open from before sends no method).
 // v2: the banner in the account, or "Create a free account to keep this result" on /try, whose try is kept at the sign-in that follows.
 const KEEP_CONSENT_VERSION = 'free-trial-keep-2027-01-v1';
-const KEEP_METHODS = Object.freeze({ account_button: 'free-trial-keep-2027-01-v2', banner: 'free-trial-keep-2027-01-v2' });
+// v3: the same two, now saying that the whole text is sent to be checked once and the full result is shown. Only a try kept with these words
+// is checked in full by itself; one kept earlier needs a press on "Check my whole text" (FULL_CONSENT_VERSION), which is recorded as well.
+const FULL_KEEP_VERSION = 'free-trial-keep-2027-01-v3', FULL_CONSENT_VERSION = 'free-trial-full-2027-01-v1';
+// v3-preview: the banner for an account that used its full check on another try. It says that only the first part is shown, so these words never
+// start a full check.
+const KEEP_METHODS = Object.freeze({ account_button: 'free-trial-keep-2027-01-v2', banner: 'free-trial-keep-2027-01-v2',
+  account_button_full: FULL_KEEP_VERSION, banner_full: FULL_KEEP_VERSION, banner_preview: 'free-trial-keep-2027-01-v3-preview' });
 /** What is recorded for a keep: { keepConsentVersion, keepMethod? }. */
 const keepRecord = method => (typeof method === 'string' && Object.hasOwn(KEEP_METHODS, method)
   ? { keepConsentVersion: KEEP_METHODS[method], keepMethod: method } : { keepConsentVersion: KEEP_CONSENT_VERSION });
@@ -23,7 +29,9 @@ const NUMBERS = Object.freeze([
   ['maxRunning', 'FREE_TRIAL_MAX_RUNNING', 2, 1, 20],
   ['retentionDays', 'FREE_TRIAL_RETENTION_DAYS', 7, 1, 90],
   ['maxInputWords', 'FREE_TRIAL_MAX_INPUT_WORDS', 600, 50, 2000], // a longer text is refused
-  ['maxWords', 'FREE_TRIAL_MAX_WORDS', 100, 20, 300] // the first part that is marked
+  ['maxWords', 'FREE_TRIAL_MAX_WORDS', 100, 20, 300], // the first part that is marked
+  ['fullDailyCap', 'FREE_TRIAL_FULL_DAILY_CAP', 20, 0, 10000], // full checks of kept tries per day, for everyone together
+  ['fullPracticeChecks', 'FREE_TRIAL_PRACTICE_CHECKS', 50, 0, 1000] // practice answers the AI checks for one kept try
 ]);
 
 /** { settings, issues }. A value that is not a whole number in range keeps the default; issues holds names only, never a value. */
@@ -44,4 +52,7 @@ function readSettings(env = process.env) {
 
 const freeTrialOn = (env = process.env) => env.FREE_TRIAL_ENABLED === 'true' && Boolean(readSettings(env).settings.assignmentId);
 
-module.exports = { CONSENT_VERSION, KEEP_CONSENT_VERSION, keepRecord, freeTrialOn, readSettings };
+/** The full check of kept tries. On with the free trial; FREE_TRIAL_FULL_ENABLED with any value but "true" turns only this off. */
+const fullCheckOn = (env = process.env) => freeTrialOn(env) && ['', 'true'].includes(String(env.FREE_TRIAL_FULL_ENABLED ?? '').trim());
+
+module.exports = { FULL_KEEP_VERSION, FULL_CONSENT_VERSION, fullCheckOn, CONSENT_VERSION, KEEP_CONSENT_VERSION, keepRecord, freeTrialOn, readSettings };

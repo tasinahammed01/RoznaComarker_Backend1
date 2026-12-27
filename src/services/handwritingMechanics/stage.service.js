@@ -41,8 +41,8 @@ function settings(env = process.env) {
 }
 
 const isExact = doc => require('../../utils/sourceFidelity').isExact(doc);
-// Never for a free trial: no extra paid check.
-const applies = (doc, env = process.env) => settings(env).enabled && isExact(doc) && !doc.freeTrial;
+// Never for a free trial's preview: no extra paid check. The full result of a kept one is checked like ordinary work.
+const applies = (doc, env = process.env) => settings(env).enabled && isExact(doc) && (!doc.freeTrial || doc.trialFull === true);
 
 /** What goes into correctionSourceHash: null (nothing added, hash unchanged) unless the check applies to this essay. */
 function hashIdentity(doc, env = process.env) {

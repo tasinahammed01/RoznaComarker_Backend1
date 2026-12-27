@@ -248,4 +248,4 @@ const submit = endpoint('submit', async (req, res) => {
   res.status(202).json({ success: true, data: { status: 'processing', token: req.get('X-Trial-Token') } });
 });
 
-module.exports = { status, start, loadTry, myTry, myResult, myPhoto, beforeCheck, imageCheck, beforeSubmit, submit, endpoint, sendPhoto, pageNumber };
+module.exports = { status, start, loadTry, myTry, myResult, myPhoto, beforeCheck, imageCheck, beforeSubmit, submit, endpoint, sendPhoto, pageNumber, demoContext };

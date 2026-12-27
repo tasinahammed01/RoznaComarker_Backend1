@@ -46,7 +46,7 @@ async function getSubmissionWithPermissionsOrThrow({ user, submissionId, guestCo
   }
 
   if (submissionAccess.isGuest(guestContext)) {
-    if (!submissionAccess.ownsSubmission(submission, guestContext) || !submission.assignment?.isActive) throw new ApiError(403, 'Forbidden');
+    if (!submissionAccess.ownsSubmission(submission, guestContext) || (!submission.assignment?.isActive && !guestContext.keptTry)) throw new ApiError(403, 'Forbidden');
     return submission;
   }
 
@@ -139,7 +139,7 @@ async function downloadSubmissionPdf(req, res, next) {
         : null;
 
     const identity = {
-      studentName: studentName || submission.guest?.displayName || '',
+      studentName: studentName || req.guestAccessContext?.displayName || submission.guest?.displayName || '',
       studentEmail,
       title: String(submission.assignment?.title || submission.assignment?.name || ""),
       className: String(submission.class?.name || ""),

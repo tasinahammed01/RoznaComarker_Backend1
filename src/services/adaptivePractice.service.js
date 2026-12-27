@@ -503,6 +503,7 @@ async function generateSession(submissionId, studentId, options = {}) {
     activities: [],
     generation: { provider: aiConfig.provider, model: aiConfig.model, promptVersion: ADAPTIVE_PRACTICE_PROMPT_VERSION, startedAt: new Date(), metrics: { ...timings, promptCharacters, inputTokenEstimate, retryCount: 0, retryDelayMs: 0 } }
   };
+  await options.beforeProvider?.(); // a kept free try's limit: throws when it is used up, before anything is written or paid for
   try {
     session = await AdaptivePracticeSession.findOneAndUpdate(
       { ...key, $or: [{ status: { $ne: 'generating' } }, { updatedAt: { $lt: new Date(Date.now() - ADAPTIVE_PRACTICE_STALE_MS) } }] },

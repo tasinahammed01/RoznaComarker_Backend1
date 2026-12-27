@@ -183,14 +183,15 @@ const presentation = endpoint(async (req, res) => {
     'evaluationStatus', 'assessmentStatus', 'assessmentCompletedAt', 'correctionSourceHash',
     'evaluationSourceHash', 'transcriptLayoutVersion', 'correctionStatistics'];
   const visible = (await require('../services/studentCorrectionView.service').loadStudentCorrectionView(doc)).submission;
+  const mediaBase = req.guestMediaBase || `/api/guest/submissions/${doc._id}/media`;
   const submission = Object.fromEntries(fields.filter(key => visible[key] != null).map(key => [key, visible[key]]));
   const files = await File.find({ _id: { $in: doc.files?.length ? doc.files : [doc.file] } }).lean();
   const byId = new Map(files.map(file => [String(file._id), file]));
   submission.files = (doc.files?.length ? doc.files : [doc.file]).map(id => byId.get(String(id))).filter(Boolean)
     .map(file => studentIdentity.fileForStudent({ _id: String(file._id), originalName: file.originalName,
-      url: `/api/guest/submissions/${doc._id}/media/${file._id}/${encodeURIComponent(file.originalName)}` }));
+      url: `${mediaBase}/${file._id}/${encodeURIComponent(file.originalName)}` }));
   submission.ocrPages = (doc.toJSON().ocrPages || []).map(({ pageImageUrl, ...page }) => studentIdentity.ocrPageForStudent({ ...page,
-    ...(page.derivedImageFileId ? { pageImageUrl: `/api/guest/submissions/${doc._id}/media/${page.derivedImageFileId}/page.png` } : {}) }));
+    ...(page.derivedImageFileId ? { pageImageUrl: `${mediaBase}/${page.derivedImageFileId}/page.png` } : {}) }));
   submission.file = submission.files[0];
   submission.fileUrls = submission.files.map(file => file.url);
   submission.fileUrl = submission.fileUrls[0];
@@ -202,6 +203,7 @@ const presentation = endpoint(async (req, res) => {
   const assignmentDto = Object.fromEntries(['_id', 'title', 'instructions', 'deadline', 'rubric', 'rubrics',
     'showMarksToStudent', 'hideSuggestionsFromStudents', 'allowResubmission', 'requireAdaptiveBeforeResubmission', 'qrToken', 'maxDrafts']
     .filter(key => assignment[key] != null).map(key => [key, assignment[key]]));
+  if (req.guestAccessContext.keptTry) assignmentDto.allowResubmission = false; // checked once: there is no next draft
   ok(res, { submission, assignment: require('../services/draftLimit.service').forStudent(assignmentDto),
     classSummary: { name: req.guestClass.name, gradingScale: req.guestClass.gradingScale } });
 });
@@ -314,7 +316,7 @@ const submit = endpoint(async (req, res) => {
 const results = endpoint(async (req, res) => {
   const doc = req.guestSubmission;
   const assignment = await Assignment.findById(doc.assignment);
-  if (!assignment?.isActive) throw access.fail(404, 'Results unavailable.');
+  if (!assignment?.isActive && !req.guestAccessContext.keptTry) throw access.fail(404, 'Results unavailable.');
   const feedback = require('../services/teacherEvaluation.service').finalFeedback(await Feedback.findOne({ submissionId: doc._id }).select('+teacherEvaluation').lean(), doc);
   const corrections = require('../services/studentCorrectionView.service');
   const view = await corrections.loadStudentCorrectionView(doc);
@@ -350,12 +352,12 @@ const recover = endpoint(async (req, res) => {
 });
 const practice = endpoint(async (req, res) => {
   const service = require('../services/adaptivePractice.service');
-  ok(res, studentIdentity.withoutInternal(await (req.method === 'POST' ? service.generateSession(req.guestSubmission._id, req.guestAccessContext, { retry: req.body?.retry === true })
+  ok(res, studentIdentity.withoutInternal(await (req.method === 'POST' ? service.generateSession(req.guestSubmission._id, req.guestAccessContext, { retry: req.body?.retry === true, beforeProvider: req.takePracticeSet })
     : service.getCurrentSession(req.guestSubmission._id, req.guestAccessContext))));
 });
 const attempt = endpoint(async (req, res) => {
   ok(res, studentIdentity.withoutInternal(await require('../services/adaptivePracticeAttempt.service').checkResponse(req.params.sessionId,
-    req.params.activityId, req.guestAccessContext, req.body)));
+    req.params.activityId, req.guestAccessContext, req.body, { beforeProvider: req.takePracticeCheck })));
 });
 const drafts = endpoint(async (req, res) => {
   const comparison = require('../services/draftComparison.service');
