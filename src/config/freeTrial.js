@@ -12,8 +12,10 @@ const KEEP_CONSENT_VERSION = 'free-trial-keep-2027-01-v1';
 // v3: the same two, now saying that the whole text is sent to be checked once and the full result is shown. Only a try kept with these words
 // is checked in full by itself; one kept earlier needs a press on "Check my whole text" (FULL_CONSENT_VERSION), which is recorded as well.
 const FULL_KEEP_VERSION = 'free-trial-keep-2027-01-v3', FULL_CONSENT_VERSION = 'free-trial-full-2027-01-v1';
+// v3-preview: the banner for an account that used its full check on another try. It says that only the first part is shown, so these words never
+// start a full check.
 const KEEP_METHODS = Object.freeze({ account_button: 'free-trial-keep-2027-01-v2', banner: 'free-trial-keep-2027-01-v2',
-  account_button_full: FULL_KEEP_VERSION, banner_full: FULL_KEEP_VERSION });
+  account_button_full: FULL_KEEP_VERSION, banner_full: FULL_KEEP_VERSION, banner_preview: 'free-trial-keep-2027-01-v3-preview' });
 /** What is recorded for a keep: { keepConsentVersion, keepMethod? }. */
 const keepRecord = method => (typeof method === 'string' && Object.hasOwn(KEEP_METHODS, method)
   ? { keepConsentVersion: KEEP_METHODS[method], keepMethod: method } : { keepConsentVersion: KEEP_CONSENT_VERSION });

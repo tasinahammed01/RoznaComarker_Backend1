@@ -189,6 +189,9 @@ async function startAfterKeep(user, id) {
   return false;
 }
 
+/** Whether the account's one full check went to a try already, so that one kept from now on stays a preview. */
+const accountUsed = async userId => Boolean(await TrialFullCheck.exists({ _id: userId }));
+
 /** The finished full result of this kept try as a mongoose document, or 404. */
 async function ownFull(userId, id) {
   const source = await keep.ownKept(userId, id);
@@ -208,4 +211,4 @@ const takePracticeSet = limited('practiceSets', () => MAX_PRACTICE_SETS, 'Practi
 const takePracticeCheck = limited('practiceChecks', () => readSettings().settings.fullPracticeChecks,
   'You have used all the checked practice answers of your free try. Your results so far are saved.');
 
-module.exports = { MAX_STARTS, MAX_PRACTICE_SETS, fullStatus, startFull, startAfterKeep, ownFull, takePracticeSet, takePracticeCheck };
+module.exports = { MAX_STARTS, MAX_PRACTICE_SETS, fullStatus, startFull, startAfterKeep, accountUsed, ownFull, takePracticeSet, takePracticeCheck };

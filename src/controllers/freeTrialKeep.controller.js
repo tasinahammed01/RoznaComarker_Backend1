@@ -10,7 +10,10 @@ const keepTry = endpoint('keep', async (req, res) => {
   const fullUsed = await require('../services/freeTrialFull.service').startAfterKeep(req.user, data.id);
   res.json({ success: true, data: fullUsed ? { ...data, fullUsed } : data });
 });
-const listKept = endpoint('kept_list', async (req, res) => res.json({ success: true, data: { kept: await keep.listKept(req.user._id) } }));
+const listKept = endpoint('kept_list', async (req, res) => {
+  const [kept, fullUsed] = await Promise.all([keep.listKept(req.user._id), require('../services/freeTrialFull.service').accountUsed(req.user._id)]);
+  res.json({ success: true, data: fullUsed ? { kept, fullUsed } : { kept } });
+});
 const keptResult = endpoint('kept_result', async (req, res) => res.json({ success: true, data: await keep.keptResult(req.user._id, req.params.id) }));
 const keptPhoto = endpoint('kept_photo', async (req, res) => {
   const kept = await keep.ownKept(req.user._id, req.params.id);

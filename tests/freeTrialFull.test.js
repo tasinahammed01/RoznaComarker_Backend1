@@ -232,6 +232,9 @@ describe('only once', () => {
   test('a second free try in the same account stays a preview, also after the first one was deleted', async () => {
     const first = await finished();
     const second = await trial();
+    // Known before anything is kept, so that the banner that offers it promises no full result.
+    expect((await get(first.account, '')).body.data.fullUsed).toBe(true);
+    expect('fullUsed' in (await get(await person('student', 'fresh'), '')).body.data).toBe(false);
     const saved = await keep(first.account, second.who, 'account_button_full');
     expect([saved.status, saved.body.data.fullUsed]).toEqual([200, true]); // so that the saved message promises no full result
     await idle();
@@ -242,6 +245,18 @@ describe('only once', () => {
     expect((await get(first.account, `${second.id}/full/results`)).status).toBe(404);
     expect((await request(app).delete(`/api/trial/kept/${first.id}`).set(bearer(first.account))).status).toBe(200);
     expect((await begin(first.account, second.id)).body.code).toBe('TRIAL_FULL_USED');
+    expect(since(paid(), before)).toEqual({ reads: 0, corrections: 0, scoring: 0 });
+  });
+
+  test('a try kept with the words for an account whose full check is used records them, and they never start a full check', async () => {
+    const { account } = await finished(), second = await trial();
+    expect((await keep(account, second.who, 'banner_preview')).status).toBe(200);
+    const session = await TrialSession.findById(second.session._id).lean();
+    expect([session.keepMethod, session.keepConsentVersion]).toEqual(['banner_preview', 'free-trial-keep-2027-01-v3-preview']);
+    const other = await person('student', 'never-checked'), third = await trial(), before = paid();
+    expect((await keep(other, third.who, 'banner_preview')).status).toBe(200);
+    await idle();
+    expect(await stateOf(other, third.id)).toMatchObject({ state: 'none', automatic: false });
     expect(since(paid(), before)).toEqual({ reads: 0, corrections: 0, scoring: 0 });
   });
 
