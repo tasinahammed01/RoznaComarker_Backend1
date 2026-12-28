@@ -165,6 +165,10 @@ class PayPalClient {
   getSubscription(subscriptionId) {
     return this.request(`/v1/billing/subscriptions/${encodeURIComponent(subscriptionId)}`);
   }
+  listSubscriptionTransactions(subscriptionId, startTime, endTime) {
+    const range = new URLSearchParams({ start_time: startTime, end_time: endTime });
+    return this.request(`/v1/billing/subscriptions/${encodeURIComponent(subscriptionId)}/transactions?${range}`);
+  }
   cancelSubscription(subscriptionId, reason, requestId) {
     this.assertMutationAllowed();
     return this.request(`/v1/billing/subscriptions/${encodeURIComponent(subscriptionId)}/cancel`, {

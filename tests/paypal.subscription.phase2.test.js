@@ -12,7 +12,7 @@ process.env.PAYPAL_WEBHOOK_ID = 'WH-SAFE';
 process.env.PAYPAL_RETURN_URL = 'http://localhost:4200/billing/paypal/success';
 process.env.PAYPAL_CANCEL_URL = 'http://localhost:4200/billing/paypal/cancel';
 
-const paypalMock = { createSubscription: jest.fn(), getSubscription: jest.fn(), verifyWebhookSignature: jest.fn() };
+const paypalMock = { createSubscription: jest.fn(), getSubscription: jest.fn(), listSubscriptionTransactions: jest.fn(), verifyWebhookSignature: jest.fn() };
 jest.mock('../src/services/paypal/paypalClient.service', () => ({
   PayPalClient: jest.fn(() => paypalMock), PayPalApiError: class PayPalApiError extends Error {}
 }));
@@ -24,6 +24,7 @@ const User = require('../src/models/user.model');
 const PaymentCheckoutAttempt = require('../src/models/PaymentCheckoutAttempt');
 const PaymentProviderEvent = require('../src/models/PaymentProviderEvent');
 const CreditWallet = require('../src/models/CreditWallet');
+const { createSubscription } = require('../src/services/paypal/paypalSubscription.service');
 const { connectInMemoryMongo, disconnectInMemoryMongo, clearDatabase } = require('./helpers/testServer');
 const { signTestJwt } = require('./helpers/auth');
 
@@ -42,7 +43,11 @@ function event(id, type) { return { id, event_type: type, resource: { id: SUBSCR
 function webhookHeaders() { return { 'paypal-auth-algo': 'SHA256withRSA', 'paypal-cert-url': 'https://api-m.sandbox.paypal.com/cert',
   'paypal-transmission-id': 'tx-safe', 'paypal-transmission-sig': 'sig-safe', 'paypal-transmission-time': '2026-08-31T00:00:00Z' }; }
 async function createAttempt(checkoutAttemptId = ATTEMPT) {
-  return request(app).post('/api/subscription/paypal/create').set(auth()).send({ planCode: 'essential_monthly', checkoutAttemptId });
+  // The route is closed (paypal.subscription.payment-required.test.js); subscriptions made by it still have to be followed.
+  try {
+    const attempt = await createSubscription({ user: await User.findById(teacher._id), planKey: 'essential_monthly', attemptId: checkoutAttemptId, client: paypalMock });
+    return { status: 200, body: { data: { subscriptionId: attempt.providerSubscriptionId, approvalUrl: attempt.approvalUrl, status: attempt.status, checkoutAttemptId: attempt.attemptId } } };
+  } catch (error) { return { status: error.statusCode, body: { code: error.code } }; }
 }
 async function sendWebhook(payload) { return request(app).post('/api/webhooks/paypal').set(webhookHeaders()).set('Content-Type', 'application/json').send(payload); }
 
@@ -60,20 +65,16 @@ describe('PayPal Sandbox subscription Phase 2', () => {
     ] });
     paypalMock.verifyWebhookSignature.mockResolvedValue({ verification_status: 'SUCCESS' });
     paypalMock.getSubscription.mockResolvedValue(subscription());
+    paypalMock.listSubscriptionTransactions.mockResolvedValue({ transactions: [{ id: 'T-1', status: 'COMPLETED', time: new Date().toISOString(),
+      amount_with_breakdown: { gross_amount: { value: '9.99', currency_code: 'USD' } } }] });
   });
 
-  test('authenticated teacher creates a trusted subscription and receives only safe approval data', async () => {
+  test('creates a trusted subscription and receives only safe approval data', async () => {
     const res = await createAttempt(); expect(res.status).toBe(200);
     expect(res.body.data).toEqual({ subscriptionId: SUBSCRIPTION,
       approvalUrl: 'https://www.sandbox.paypal.com/webapps/billing/subscriptions?ba_token=SAFE', status: 'approval_pending', checkoutAttemptId: ATTEMPT });
     expect(paypalMock.createSubscription).toHaveBeenCalledWith(expect.objectContaining({ plan_id: 'P-ESSENTIAL-MONTHLY', custom_id: ATTEMPT }), ATTEMPT);
     expect(JSON.stringify(res.body)).not.toContain('sandbox-secret');
-  });
-
-  test('arbitrary financial fields and frontend Plan IDs are rejected', async () => {
-    const res = await request(app).post('/api/subscription/paypal/create').set(auth()).send({ planCode: 'essential_monthly',
-      checkoutAttemptId: ATTEMPT, planId: 'P-ATTACK', price: 0, credits: 9999 });
-    expect(res.status).toBe(400); expect(paypalMock.createSubscription).not.toHaveBeenCalled();
   });
 
   test('same checkout attempt is idempotent and creates one provider subscription', async () => {
@@ -169,8 +170,8 @@ describe('PayPal Sandbox subscription Phase 2', () => {
   });
 
   test('free/custom plans cannot create a PayPal subscription', async () => {
-    const res = await request(app).post('/api/subscription/paypal/create').set(auth()).send({ planCode: 'free', checkoutAttemptId: ATTEMPT });
-    expect(res.status).toBe(400); expect(res.body.code).toBe('PLAN_NOT_PURCHASABLE');
+    await expect(createSubscription({ user: teacher, planKey: 'free', attemptId: ATTEMPT, client: paypalMock }))
+      .rejects.toMatchObject({ statusCode: 400, code: 'PLAN_NOT_PURCHASABLE' });
   });
 
   test('historical Stripe is ignored while active PayPal blocks parallel subscription', async () => {
