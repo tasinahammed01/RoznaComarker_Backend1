@@ -12,6 +12,7 @@ const CATEGORIES = ['CONTENT', 'GRAMMAR', 'ORGANIZATION', 'VOCABULARY', 'MECHANI
 const COLORS = Object.fromEntries(require('../../services/correctionLegendResolver.service').fallbackLegend().groups.map(group => [group.key, group.color]));
 // The shared display order and labels (src/constants/assessmentCategories.js).
 const { ASSESSMENT_CATEGORY_ORDER, ASSESSMENT_CATEGORY_LABELS, sortByAssessmentCategory } = require('../../constants/assessmentCategories');
+const { hasRubricPoints } = require('../../services/rubricPoints.service');
 const AI_FEEDBACK_CATEGORIES = ASSESSMENT_CATEGORY_ORDER.map((key) => [key, ASSESSMENT_CATEGORY_LABELS[key]]);
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 const feedbackText = (value) => typeof value === 'string' ? value.trim() : '';
@@ -37,6 +38,22 @@ function evaluationFeedbackItems(evaluation, evaluationCurrent) {
   const rubricScores = evaluation?.rubricScores && typeof evaluation.rubricScores === 'object' ? evaluation.rubricScores : {};
   return AI_FEEDBACK_CATEGORIES.map(([key, category]) => ({ category, feedback: feedbackText(rubricScores?.[key]?.comment) }))
     .filter((item) => item.feedback);
+}
+
+/** The teacher's own criteria on their own scale, or null (no teacher rubric, or an older result that cannot be converted). */
+function teacherRubricRows(evaluation, evaluationCurrent) {
+  const scores = evaluation?.customRubricScores;
+  if (!evaluationCurrent || evaluation?.scoringAudit?.overallMethod !== 'custom_rubric_weighted_total' || !hasRubricPoints(scores)) return null;
+  const round = (value) => Math.round(value * 100) / 100;
+  return scores.criteria.map((criterion) => ({ category: String(criterion.title || '').trim(), score: round(criterion.rubricScore), maxScore: round(criterion.rubricMaxScore),
+    percentage: Math.round(criterion.rubricScore / criterion.rubricMaxScore * 100), level: String(criterion.selectedLevel ?? criterion.levelTitle ?? '').trim(),
+    issueCount: null, feedback: feedbackText(criterion.comment) }));
+}
+
+/** Detailed Feedback cards name our built-in categories: with the teacher's criteria shown, their built-in scores are left out. */
+function withoutCategoryScores(detailed) {
+  const strip = (items) => (Array.isArray(items) ? items.map((item) => { if (!item || typeof item !== 'object') return item; const { score: _score, maxScore: _max, ...rest } = item; return rest; }) : items);
+  return { ...detailed, areasForImprovement: strip(detailed.areasForImprovement), strengths: strip(detailed.strengths) };
 }
 
 function normalizeBox(box, imageWidth, imageHeight) {
@@ -162,10 +179,11 @@ function buildReportViewModel(input = {}) {
   });
   const rubric = evaluationCurrent ? evaluation.rubricScores || {} : {};
   const categoryScores = sortByAssessmentCategory(Object.entries(rubric), ([category]) => category).map(([category, item]) => { const maxScore = Math.max(0, Number(item?.maxScore || 0)); const score = clamp(Number(item?.score || 0), 0, maxScore); return { category, score, maxScore, percentage: maxScore ? Math.round(score / maxScore * 100) : 0, issueCount: CATEGORIES.includes(category) ? statistics[category.toLowerCase()] : null, feedback: String(item?.comment || '') }; });
+  const teacherRows = teacherRubricRows(evaluation, evaluationCurrent);
   const rubricTotal = categoryScores.reduce((sum, item) => sum + item.score, 0); const maximumScore = categoryScores.reduce((sum, item) => sum + item.maxScore, 0) || 100;
   const persistedOverall = finite(evaluation.overallScore) ? Number(evaluation.overallScore) : null;
   const completeLegend = legend; const activeLegendItems = completeLegend.filter((item) => corrections.some((c) => c.symbol === item.symbol)).map((item) => ({ ...item, count: corrections.filter((c) => c.symbol === item.symbol).length }));
-  return { report: { generatedAt: input.generatedAt || new Date().toISOString(), reportVersion: 'submission-feedback-2.0' }, submission: { ...(input.identity || {}), submissionId: id(submission._id) || 'submission', wordCount: String(submission.canonicalText || '').trim().split(/\s+/).filter(Boolean).length, uploadedPageCount: submittedPages.length }, result: { overallScore: evaluationCurrent && categoryScores.length && persistedOverall !== null ? persistedOverall : null, maximumScore, grade: evaluationCurrent ? evaluation.grade || null : null, evaluationStatus: evaluationCurrent ? evaluation.status || 'completed' : 'stale', correctionStatus: submission.correctionStatus, correctionSourceHash: submission.correctionSourceHash || null, evaluationSourceHash: evaluationCurrent ? evaluation.evaluationSourceHash || submission.correctionSourceHash : null, teacherAdjusted: teacherOverride }, statistics, statisticsBySymbol, categoryScores, submittedPages, detailedFeedback: detailedCurrent ? feedback.detailedFeedback || { areasForImprovement: [], strengths: [], actionSteps: [] } : { status: 'stale', areasForImprovement: [], strengths: [], actionSteps: [] }, teacherComments: feedbackText(feedback.teacherComments || input.teacherComments || ''), aiEvaluationFeedback: evaluationFeedbackItems(evaluation, evaluationCurrent), activeLegendItems, completeLegend, diagnostics: { persistedStatisticsMismatch: CATEGORIES.some((category) => Number(submission.correctionStatistics?.[category.toLowerCase()] || 0) !== statistics[category.toLowerCase()]), persistedScoreMismatch: persistedOverall !== null && Math.abs(persistedOverall - rubricTotal) > 0.001, rejectedCorrections: rawCorrections.length - corrections.length }, esc };
+  return { report: { generatedAt: input.generatedAt || new Date().toISOString(), reportVersion: 'submission-feedback-2.0' }, submission: { ...(input.identity || {}), submissionId: id(submission._id) || 'submission', wordCount: String(submission.canonicalText || '').trim().split(/\s+/).filter(Boolean).length, uploadedPageCount: submittedPages.length }, result: { overallScore: evaluationCurrent && categoryScores.length && persistedOverall !== null ? persistedOverall : null, maximumScore, grade: evaluationCurrent ? evaluation.grade || null : null, evaluationStatus: evaluationCurrent ? evaluation.status || 'completed' : 'stale', correctionStatus: submission.correctionStatus, correctionSourceHash: submission.correctionSourceHash || null, evaluationSourceHash: evaluationCurrent ? evaluation.evaluationSourceHash || submission.correctionSourceHash : null, teacherAdjusted: teacherOverride }, statistics, statisticsBySymbol, categoryScores: teacherRows || categoryScores, submittedPages, detailedFeedback: detailedCurrent ? (teacherRows && feedback.detailedFeedback ? withoutCategoryScores(feedback.detailedFeedback) : feedback.detailedFeedback) || { areasForImprovement: [], strengths: [], actionSteps: [] } : { status: 'stale', areasForImprovement: [], strengths: [], actionSteps: [] }, teacherComments: feedbackText(feedback.teacherComments || input.teacherComments || ''), aiEvaluationFeedback: evaluationFeedbackItems(evaluation, evaluationCurrent), activeLegendItems, completeLegend, diagnostics: { persistedStatisticsMismatch: CATEGORIES.some((category) => Number(submission.correctionStatistics?.[category.toLowerCase()] || 0) !== statistics[category.toLowerCase()]), persistedScoreMismatch: persistedOverall !== null && Math.abs(persistedOverall - rubricTotal) > 0.001, rejectedCorrections: rawCorrections.length - corrections.length }, esc };
 }
 
 function buildSubmissionFeedbackReportViewModel(input = {}) {

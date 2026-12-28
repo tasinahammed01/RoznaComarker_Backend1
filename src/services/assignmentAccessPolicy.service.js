@@ -10,6 +10,8 @@ const MARK_KEYS = new Set([
   'percentage',
   'earnedPoints',
   'weightedPoints',
+  'rubricScore',
+  'rubricMaxScore',
   'configuredLevelPercentage',
   'selectedLevel',
   'levelTitle',

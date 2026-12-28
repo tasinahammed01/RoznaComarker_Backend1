@@ -278,7 +278,7 @@ async function persistProvisionalScore({ submission, assignment, sourceHash, job
   }, stats);
   if (!hasValidRubricScores(rubricScores)) throw new Error('Provisional assessment is missing required rubric categories');
   const customRubricScores = customRubricResult.status === 'valid'
-    ? calculateCustomRubricScore(customRubricResult.rubric, semantic.customCriteria) : null;
+    ? require('./rubricPoints.service').withRubricPoints(calculateCustomRubricScore(customRubricResult.rubric, semantic.customCriteria), assignment) : null;
   const overallScore = customRubricScores ? customRubricScores.overallScore
     : Object.values(rubricScores).reduce((sum, item) => sum + item.score, 0);
   const grade = gradeFromOverallScore(overallScore);
@@ -598,7 +598,7 @@ async function generate({ submission, assignment, prelockedJobId = null, allowDe
     }
     
     const customRubricScores = customRubricResult.status === 'valid'
-      ? calculateCustomRubricScore(customRubricResult.rubric, finalSemanticCustomCriteria) : null;
+      ? require('./rubricPoints.service').withRubricPoints(calculateCustomRubricScore(customRubricResult.rubric, finalSemanticCustomCriteria), assignment) : null;
     const overallScore = customRubricScores
       ? customRubricScores.overallScore
       : Object.values(rubricScores).reduce((sum, item) => sum + item.score, 0);

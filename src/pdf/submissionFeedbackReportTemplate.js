@@ -85,7 +85,7 @@ function fullAssignmentDescription(vm) {
   const shown = briefText(vm);
   return shown ? `<div class="assignment-description"><h2>Assignment description</h2><p class="assignment-description-text">${esc(shown)}</p></div>` : '';
 }
-function scoreRows(vm) { return vm.categoryScores.map((item) => `<div class="score-row"><div><b>${esc(item.category)}</b><small>${item.issueCount == null ? 'Provisional' : `${item.issueCount} issues`}</small></div><div class="bar"><i style="width:${item.percentage}%"></i></div><strong>${item.score}/${item.maxScore}</strong></div>`).join(''); }
+function scoreRows(vm) { return vm.categoryScores.map((item) => `<div class="score-row"><div><b>${esc(item.category)}</b><small>${item.level ? `Level: ${esc(item.level)}` : item.issueCount == null ? 'Provisional' : `${item.issueCount} issues`}</small></div><div class="bar"><i style="width:${item.percentage}%"></i></div><strong>${item.score}/${item.maxScore}</strong></div>`).join(''); }
 function feedbackCard(item, type, correctionRefs) {
   if (typeof item === 'string') return `<article class="feedback-card"><p>${esc(item)}</p></article>`;
   const examples = list(item.examples).slice(0, 2).map((example) => {

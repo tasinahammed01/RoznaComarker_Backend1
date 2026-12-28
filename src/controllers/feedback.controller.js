@@ -861,6 +861,15 @@ async function readTeacherCommentStatus(submission, evaluationStatus = null) {
   return teacherCommentStatus({ feedback, legacyFeedback, submission, evaluationStatus: current });
 }
 
+/** A saved result for the teacher page, with the criterion scores on the teacher's rubric scale as in the GET. A failed lookup never fails the save. */
+async function onRubricScale(saved, submission) {
+  if (!saved?.customRubricScores?.criteria?.length) return saved;
+  try {
+    const assignment = await Assignment.findById(submission.assignment?._id || submission.assignment).select('title rubric rubrics').lean();
+    return require('../services/rubricPoints.service').presentRubricPoints(saved.toJSON(), assignment);
+  } catch { return saved; }
+}
+
 async function getSubmissionFeedback(req, res) {
   try {
     const { submissionId } = req.params;
@@ -920,6 +929,8 @@ async function getSubmissionFeedback(req, res) {
       // GET/result retrieval is strictly read-only. Legacy normalization is a
       // response-only compatibility transform and is never persisted here.
       feedback = normalizeLegacyFeedback(feedbackObj);
+      // Criterion scores on the teacher's own rubric scale (display fields only; every stored score stays as it is).
+      feedback = require('../services/rubricPoints.service').presentRubricPoints(feedback, assignment);
     }
 
     // Result reads must never invoke a provider-backed legacy fallback. An empty
@@ -1363,7 +1374,7 @@ async function generateRubricDesignerFromContext(req, res) {
       base.overriddenByTeacher &&
       base.rubricDesigner
     ) {
-      return sendSuccess(res, existing);
+      return sendSuccess(res, await onRubricScale(existing, submission));
     }
 
     const systemInstruction = `
@@ -1436,7 +1447,7 @@ Rules:
       { upsert: true, new: true, setDefaultsOnInsert: true },
     );
 
-    return sendSuccess(res, saved);
+    return sendSuccess(res, await onRubricScale(saved, submission));
   } catch (err) {
     return sendError(res, 500, "Failed to generate rubric");
   }
@@ -1533,7 +1544,7 @@ async function generateRubricDesignerFromFile(req, res) {
         { upsert: true, new: true, setDefaultsOnInsert: true },
       );
 
-      return sendSuccess(res, saved);
+      return sendSuccess(res, await onRubricScale(saved, submission));
     }
 
     if (
@@ -1586,7 +1597,7 @@ async function generateRubricDesignerFromFile(req, res) {
         { upsert: true, new: true, setDefaultsOnInsert: true },
       );
 
-      return sendSuccess(res, saved);
+      return sendSuccess(res, await onRubricScale(saved, submission));
     }
 
     // JSON rubrics can be ingested directly without Gemini.
@@ -1640,7 +1651,7 @@ async function generateRubricDesignerFromFile(req, res) {
         { upsert: true, new: true, setDefaultsOnInsert: true },
       );
 
-      return sendSuccess(res, saved);
+      return sendSuccess(res, await onRubricScale(saved, submission));
     }
 
     const fileCall = await callGeminiGenerateRubricFromFile({
@@ -1696,7 +1707,7 @@ async function generateRubricDesignerFromFile(req, res) {
       { upsert: true, new: true, setDefaultsOnInsert: true },
     );
 
-    return sendSuccess(res, saved);
+    return sendSuccess(res, await onRubricScale(saved, submission));
   } catch (err) {
     return sendError(res, 500, "Failed to generate rubric from file");
   }
@@ -2006,7 +2017,7 @@ async function generateAiRubricFromDesigner(req, res) {
       { upsert: true, new: true, setDefaultsOnInsert: true },
     );
 
-    return sendSuccess(res, saved);
+    return sendSuccess(res, await onRubricScale(saved, submission));
   } catch (err) {
     return sendError(res, 500, "Failed to generate rubric");
   }
@@ -2296,7 +2307,7 @@ async function generateAiRubricDesigner(req, res) {
       { upsert: true, new: true, setDefaultsOnInsert: true },
     );
 
-    return sendSuccess(res, saved);
+    return sendSuccess(res, await onRubricScale(saved, submission));
   } catch (err) {
     return sendError(res, 500, "Failed to generate rubric");
   }
@@ -2462,7 +2473,7 @@ async function upsertSubmissionFeedback(req, res) {
       { upsert: true, new: true, setDefaultsOnInsert: true },
     );
 
-    return sendSuccess(res, saved);
+    return sendSuccess(res, await onRubricScale(saved, submission));
   } catch (err) {
     return sendError(res, 500, "Failed to save feedback");
   }
@@ -3112,7 +3123,7 @@ Rules:
       { upsert: true, new: true, setDefaultsOnInsert: true },
     );
 
-    return sendSuccess(res, saved);
+    return sendSuccess(res, await onRubricScale(saved, submission));
   } catch (err) {
     return sendError(res, 500, "Failed to generate rubric from prompt");
   }

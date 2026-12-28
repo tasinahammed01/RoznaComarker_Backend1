@@ -114,9 +114,10 @@ async function downloadSubmissionPdf(req, res, next) {
     const feedback = await Feedback.findOne({ submission: submission._id });
 
     // Phase B2: the PDF shows the teacher's final values (and its cache key follows them).
-    const submissionFeedback = require('../services/teacherEvaluation.service').finalFeedback(await SubmissionFeedback.findOne({
+    // Criterion scores are shown on the teacher's own rubric scale, for older results too when they can be converted.
+    const submissionFeedback = require('../services/rubricPoints.service').presentRubricPoints(require('../services/teacherEvaluation.service').finalFeedback(await SubmissionFeedback.findOne({
       submissionId: submission._id,
-    }).select('+teacherEvaluation').lean(), submission);
+    }).select('+teacherEvaluation').lean(), submission), submission.assignment);
 
     // A class member's account email, or the address a guest (or the teacher, on a teacher upload) typed for this submission.
     const studentEmail =
