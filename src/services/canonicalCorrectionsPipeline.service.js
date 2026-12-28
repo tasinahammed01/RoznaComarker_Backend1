@@ -212,6 +212,8 @@ async function generateAndPersist(doc, { assignment = {}, force = false, correct
   const legend = await resolveLegend();
   const assessmentPolicy = await canonicalEvaluation.resolveAssessmentPolicy(doc);
   assignment = deepFreeze(JSON.parse(JSON.stringify({ ...inputIdentity.assessmentContext(assignment),
+    // For the marking prompt only: the correction request and its hashes do not read it.
+    ...require('./genreGuidance.service').genreContext(assignment),
     ...(assignment.rubric !== undefined ? { rubric: assignment.rubric } : {}),
     ...(assignment.rubrics !== undefined ? { rubrics: assignment.rubrics } : {}) })));
   const hash = buildCorrectionSourceHash({ transcript, pages: canonicalTranscript.pages, assignment,

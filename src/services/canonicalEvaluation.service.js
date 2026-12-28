@@ -28,12 +28,14 @@ const analysisInputHash = ({ sourceHash, rubricHash, policyHash, contextHash }) 
       rubricWireVersion:semanticRubricAssessment.contractVersions().wireVersion}: {}) } });
 const stable = (value) => value == null ? null : Array.isArray(value) ? value.map(stable) : typeof value === 'object'
   ? Object.keys(value).sort().reduce((out, key) => { if (!['createdAt', 'updatedAt', '__v', '_id'].includes(key)) out[key] = stable(value[key]); return out; }, {}) : value;
+// genreContext adds a key only for a genre whose guidance is in the marking prompt; every other assignment hashes exactly as before.
+const { genreContext } = require('./genreGuidance.service');
 const hashRubric = (assignment) => crypto.createHash('sha256').update(JSON.stringify(stable({
   rubric: assignment?.rubric || assignment?.rubrics || null,
-  title: assignment?.title || '', instructions: assignment?.instructions || assignment?.description || ''
+  title: assignment?.title || '', instructions: assignment?.instructions || assignment?.description || '', ...genreContext(assignment)
 }))).digest('hex');
 const hashBuiltInContext = (assignment) => crypto.createHash('sha256').update(JSON.stringify(stable({
-  title: assignment?.title || '', instructions: assignment?.instructions || assignment?.description || ''
+  title: assignment?.title || '', instructions: assignment?.instructions || assignment?.description || '', ...genreContext(assignment)
 }))).digest('hex');
 // Reference files (REFERENCE_FILES_ENABLED): the files in use become part of the analysis identity only when there are any, so a result marked
 // with other files is not reused, while marking without files keeps exactly today's identity.
