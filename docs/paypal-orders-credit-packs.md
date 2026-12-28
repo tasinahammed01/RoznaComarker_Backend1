@@ -46,6 +46,7 @@ If Order creation succeeds but local persistence fails, the attempt stays `creat
 The existing `POST /api/webhooks/paypal` verification, `PaymentProviderEvent` unique event ledger, processing lease, and retry behavior are reused. Phase 4 registers only the documented payment events needed here:
 
 - `PAYMENT.CAPTURE.COMPLETED` — fetch the Order, validate it, and perform duplicate-safe recovery/grant;
+- `PAYMENT.CAPTURE.DENIED` and `PAYMENT.CAPTURE.DECLINED` — free the checkout of a prepaid plan; for a credit pack they are acknowledged and change nothing;
 - `PAYMENT.CAPTURE.REFUNDED` — fetch the capture and reconcile the refund;
 - `PAYMENT.CAPTURE.REVERSED` — fetch the capture and apply the same conservative reversal policy.
 

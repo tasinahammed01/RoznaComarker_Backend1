@@ -263,6 +263,15 @@ async function reconcileCaptureWebhook({ orderId, captureId, client = new PayPal
   return grantCaptured(attempt, order);
 }
 
+/** PayPal denied or declined a capture. A plan payment is settled from PayPal's own answer; a credit pack granted nothing, so nothing changes. */
+async function reconcileDeclinedCapture({ orderId, captureId, client = new PayPalClient() }) {
+  const attempt = await PaymentPurchaseAttempt.findOne({ provider: 'paypal', $or: [
+    { providerCaptureId: captureId }, ...(orderId ? [{ providerOrderId: orderId }] : []) ] });
+  if (!attempt) throw purchaseError('PAYPAL_PAYMENT_CORRELATION_FAILED', 'Payment cannot be correlated', 422);
+  if (attempt.purpose !== 'plan_purchase') return publicAttempt(attempt);
+  return require('./paypalPlanPurchase.service').reconcileCaptureWebhook({ orderId, captureId, client });
+}
+
 async function reconcileRefundOrReversal({ captureId, orderId, eventId, eventType, client = new PayPalClient() }) {
   let attempt = await PaymentPurchaseAttempt.findOne({ provider: 'paypal', $or: [
     { providerCaptureId: captureId }, ...(orderId ? [{ providerOrderId: orderId }] : [])
@@ -326,4 +335,4 @@ async function getAttempt({ user, attemptId }) {
 }
 
 module.exports = { PROCESSING_LEASE_MS, trustedMoney, sameMoney, safeApprovalUrl, safeFailureCode, publicAttempt, classify, createPayload,
-  createOrder, captureOrder, reconcileCaptureWebhook, reconcileRefundOrReversal, cancelAttempt, getAttempt, validatedCapture };
+  createOrder, captureOrder, reconcileCaptureWebhook, reconcileDeclinedCapture, reconcileRefundOrReversal, cancelAttempt, getAttempt, validatedCapture };

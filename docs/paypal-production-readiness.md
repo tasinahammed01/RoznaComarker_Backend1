@@ -29,9 +29,13 @@ The endpoint is `POST /api/webhooks/paypal`. `src/app.js` mounts it before gener
 | `BILLING.SUBSCRIPTION.SUSPENDED` | Payment/access issue | same | Records provider/payment issue through reconciliation |
 | `BILLING.SUBSCRIPTION.EXPIRED` | End of lifecycle | same | Reconciles expiry |
 | `BILLING.SUBSCRIPTION.PAYMENT.FAILED` | Failed recurring payment | same | Fetches state and records payment issue |
-| `PAYMENT.CAPTURE.COMPLETED` | Pack capture | webhook controller → `paypalPurchase.service.js` | Fetches order/capture and grants purchased credits once |
+| `PAYMENT.CAPTURE.COMPLETED` | Prepaid plan or pack payment | webhook controller → `paypalPlanPurchase.service.js` / `paypalPurchase.service.js` | Fetches order/capture and grants the plan or the purchased credits once |
+| `PAYMENT.CAPTURE.DENIED` | A pending payment was refused | same | Plan: fetches the order, grants nothing and frees the checkout. Pack: acknowledged, no change |
+| `PAYMENT.CAPTURE.DECLINED` | Same, under PayPal's other name | same | Same as `DENIED` |
 | `PAYMENT.CAPTURE.REFUNDED` | Refund | same | Applies safe economic reversal once or marks review |
 | `PAYMENT.CAPTURE.REVERSED` | Reversal | same | Applies safe economic reversal once or marks review |
+
+Select all twelve events, in Sandbox and in Live. Prepaid plans and credit packs use the five `PAYMENT.CAPTURE.*` events; the seven `BILLING.SUBSCRIPTION.*` events serve the older recurring flow. A webhook registered before `DENIED` and `DECLINED` were added must be edited in PayPal: `npm run paypal:webhook:sandbox` stops with `PAYPAL_WEBHOOK_AMBIGUOUS` when the same URL has a different event list.
 
 Do not subscribe to `*`. Unknown well-formed non-capture events are acknowledged and ignored. Unknown capture events are retained as `review_required`. Malformed events return a safe client error. Duplicate IDs converge through the unique provider/event ledger and processing lease.
 
@@ -44,6 +48,27 @@ The PayPal client uses a 10-second request timeout. Mutations use stable `PayPal
 Alert on repeated `PAYPAL_AUTH_FAILED`, webhook verification failure responses, provider-event `failed`, any `review_required`, attempts whose processing lease has expired, `PAYPAL_PLAN_*` mapping/product/price/currency errors, capture amount/currency mismatch, and rising PayPal 5xx/timeouts. Correlate with environment, event type/ID, internal attempt ID, PayPal order/subscription/capture ID, result, and sanitized debug ID. Never add credentials, authorization headers, full signatures, Firebase tokens, or raw payment payloads.
 
 Suggested database checks: count `PaymentProviderEvent` by status/updated age; count `PaymentPurchaseAttempt` in `capturing` past its lease; count `PaymentManagementAttempt` in `processing` past its lease; and page immediately on new `review_required` credit transactions or purchases.
+
+## Stuck plan payments
+
+A plan payment that PayPal is still processing stays `capturing` with `PAYPAL_CAPTURE_PENDING`, and the webhook above settles it. For payments that are locked in `review_required`, or have waited more than an hour:
+
+```text
+npm run paypal:stuck-plans
+npm run paypal:stuck-plans -- --attempt=<id>
+npm run paypal:stuck-plans -- --attempt=<id> --apply --backup-confirmed --admin-email=<email> --reason="<why>"
+```
+
+The first two change nothing. `--apply` settles one payment and writes an admin audit entry; with `NODE_ENV=production` it also needs `--confirm-production`. The tool only reads at PayPal: it never charges, captures or refunds. The `action` it prints:
+
+| Action | When | Result |
+|---|---|---|
+| `grant` | PayPal shows a completed payment with the expected amount, currency and owner, and the account has not changed since the quote | The plan starts today, once |
+| `wait` | PayPal still processes it | Waits for the webhook |
+| `release` | PayPal declined it | No plan; the teacher can buy again |
+| `refunded` | PayPal refunded it in full | No plan; the teacher can buy again |
+| `refuse` | Anything else, with a reason | Nothing changes; a person decides, for example a refund in PayPal |
+| `none` | Already settled, or already waiting | Nothing changes |
 
 ## Index audit
 

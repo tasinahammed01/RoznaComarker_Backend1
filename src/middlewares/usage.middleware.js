@@ -61,7 +61,9 @@ async function ensureActivePlan(user) {
   // manual entitlement. Active recurring billing still has its original precedence.
   if (user.role === 'teacher' && user.$__ && user.paypalSubscriptionStatus
     && !['ACTIVE', 'SUSPENDED', 'APPROVAL_PENDING', 'APPROVED'].includes(String(user.paypalSubscriptionStatus).toUpperCase())
-    && await PlanEntitlement.exists({ userId: user._id, source: 'admin', adminOperationId: { $type: 'string' } })) {
+    && await PlanEntitlement.exists({ userId: user._id, $or: [{ source: 'admin', adminOperationId: { $type: 'string' } },
+      // A running prepaid term: without it a teacher whose old subscription has ended would pay and stay on Free.
+      { source: 'paypal', status: { $in: ['active', 'scheduled'] }, startsAt: { $lte: new Date() }, endsAt: { $gt: new Date() } }] })) {
     const manual = await resolveEffectivePlan(user);
     if (manual?.plan) {
       user.plan = manual.plan._id; user.planStartedAt = manual.entitlement?.startsAt || user.planStartedAt;
