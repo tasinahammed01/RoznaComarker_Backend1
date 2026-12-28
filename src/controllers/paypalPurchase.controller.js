@@ -2,7 +2,7 @@
 
 const service = require('../services/paypal/paypalPurchase.service');
 const { PayPalClient } = require('../services/paypal/paypalClient.service');
-const { getPaypalConfig, isPaypalAdvancedCardEnabled, isPaypalEnabled } = require('../config/paypal');
+const { getPaypalConfig, isAutoRenewalEnabled, isPaypalAdvancedCardEnabled, isPaypalEnabled } = require('../config/paypal');
 
 function fail(res, error) {
   return res.status(error?.statusCode || 500).json({ success: false, code: error?.code || 'PAYPAL_PURCHASE_FAILED',
@@ -30,6 +30,7 @@ function capabilities(_req, res) {
     advancedCardPayments: advancedCards, embeddedCardFields: advancedCards,
     cardTopups, cardSubscriptions: false,
     subscriptionCheckout: paypalCheckout, subscriptionHostedCardFunding: 'unknown', embeddedCardSubscriptions: false,
+    autoRenewal: isAutoRenewalEnabled(),
   } });
 }
 async function cardClientToken(_req, res) {

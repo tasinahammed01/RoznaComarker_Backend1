@@ -33,7 +33,7 @@ async function loadTerm(user, now) {
 }
 const termOfPlan = (term, plan) => (term && String(term.planId) === String(plan?._id) ? term : null);
 /** The paid term an upgrade replaced. Only for PayPal purchases: an admin assignment always starts a full new period. */
-const REPLACED = { status: 'superseded', planSlug: { $ne: 'free' } };
+const REPLACED = { status: 'superseded', planSlug: { $ne: 'free' }, grace: { $ne: true } };
 const loadReplaced = term => (term?.source === 'paypal' ? PlanEntitlement.findOne({ ...REPLACED, userId: term.userId, supersededBy: term._id }).lean() : null);
 
 /** The current credit period: of the term, or, without a stored term, of the plan's start date. */
@@ -48,12 +48,14 @@ function cycleFor(user, term, now = new Date()) {
  * What the current period means for a stored paid wallet: 'renew' (full allowance), 'keep' (new dates, used credits still count) or 'none'.
  *   - same term: renew when a new period has started;
  *   - an upgrade: the credits used in the period it replaced still count; the next period is full;
+ *   - the grace days after a renewal that was not paid: never new credits, what is left stays usable;
  *   - any other new term (purchase, renewal, downgrade, admin assignment): renew;
  *   - a wallet from before this rule, or no stored term: renew only if a period has started since its last reset.
  */
 function periodChange(wallet, term, replaced, cycle, now) {
   const adopted = wallet.creditTermId !== undefined; const held = wallet.creditTermId ? String(wallet.creditTermId) : null;
   const started = new Date(wallet.billingCycleStart);
+  if (term?.grace) return held === String(term._id) ? 'none' : 'keep';
   if (adopted && held === (term ? String(term._id) : null)) return new Date(wallet.billingCycleEnd) <= now || started < cycle.start ? 'renew' : 'none';
   const lastReset = Math.max(new Date(wallet.lastCreditReset).getTime() || 0, new Date(wallet.createdAt || 0).getTime());
   if (term && replaced && cycle.start.getTime() === new Date(term.startsAt).getTime()) {
@@ -96,7 +98,7 @@ async function getOrCreateWallet(userOrId, retry = true) {
   const term = await loadTerm(user, new Date());
   if (retry && term && !termOfPlan(term, plan)) return getOrCreateWallet(user._id, false);
   wallet = await resetMonthlyCreditsIfNeeded(user, plan, wallet, now, termOfPlan(term, plan));
-  return { user, plan, wallet };
+  return { user, plan, wallet, ...(term?.grace ? { grace: true } : {}) };
 }
 
 /** The fields that start a fresh nudge cycle (50/80/100 % warnings) for the given cycle. */
@@ -287,12 +289,12 @@ async function adjustBonusCredits({ userId, amount, reason, idempotencyKey, acto
   return result.transaction;
 }
 
-const toDto = ({ plan, wallet }) => ({ plan: plan.slug || plan.name, monthlyCredits: wallet.monthlyCredits,
+const toDto = ({ plan, wallet, grace }) => ({ plan: plan.slug || plan.name, monthlyCredits: wallet.monthlyCredits,
   monthlyCreditsUsed: wallet.monthlyCreditsUsed, monthlyCreditsRemaining: Math.max(wallet.monthlyCredits - wallet.monthlyCreditsUsed, 0),
   purchasedCredits: Number(wallet.purchasedCredits || 0), bonusCredits: wallet.bonusCredits, availableCredits: available(wallet),
   billingCycleStart: wallet.billingCycleStart, billingCycleEnd: wallet.billingCycleEnd,
   // Free credits are given once: no reset date. A paid plan: the end of the current period (new credits then need a running term).
-  creditsRenew: wallet.allowanceKind !== 'one_time', resetDate: wallet.allowanceKind === 'one_time' ? null : wallet.billingCycleEnd,
+  creditsRenew: wallet.allowanceKind !== 'one_time', resetDate: grace || wallet.allowanceKind === 'one_time' ? null : wallet.billingCycleEnd,
   usagePercent: wallet.monthlyCredits > 0 ? Math.min(100, Math.round((wallet.monthlyCreditsUsed / wallet.monthlyCredits) * 100)) : 100,
   nudgeThresholds: { soft: plan.assessmentCreditNudges?.softThresholdPercent ?? 50,
     warning: plan.assessmentCreditNudges?.warningThresholdPercent ?? 80 },

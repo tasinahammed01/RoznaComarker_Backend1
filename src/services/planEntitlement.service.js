@@ -6,6 +6,7 @@ const User = require('../models/user.model');
 const PlanEntitlement = require('../models/PlanEntitlement');
 const PlanEntitlementLock = require('../models/PlanEntitlementLock');
 const { createNotification } = require('./notification.service');
+const { liveRenewal, startGrace } = require('./renewalState.service');
 const { periodEnd, nextAnchorDay, daysToLastDay } = require('../utils/omanCalendar');
 
 const LOCK_MS = 30_000;
@@ -64,7 +65,8 @@ async function expireAndPromote(user, now = new Date()) {
     $or: [{ endsAt: null }, { endsAt: { $gt: now } }] }, { $set: { status: 'active', activatedAt: now } },
   { new: true, sort: { startsAt: 1, createdAt: 1 } });
   const current = due || await PlanEntitlement.findOne({ userId: user._id, status: 'active', startsAt: { $lte: now },
-    $or: [{ endsAt: null }, { endsAt: { $gt: now } }] }).sort({ startsAt: -1 });
+    $or: [{ endsAt: null }, { endsAt: { $gt: now } }] }).sort({ startsAt: -1 })
+    || await startGrace(user._id, now);
   if (current) {
     const plan = await Plan.findById(current.planId);
     if (plan?.isActive) { await syncCompatibility(user._id, current, plan, user); return { entitlement: current, plan }; }
@@ -121,13 +123,16 @@ async function processExpiriesAndReminders(now = new Date()) {
   const horizon = new Date(now.getTime() + 2 * 86400000);
   const candidates = await PlanEntitlement.find({ status: 'active', endsAt: { $gt: now, $lte: horizon } }).lean();
   for (const item of candidates) {
+    // A renewal is on its way: nothing for the teacher to do. A grace term does end, so it keeps its reminder.
+    if (!item.grace && await liveRenewal(item.userId)) continue;
     const ms = new Date(item.endsAt).getTime() - now.getTime();
     const days = ms > 86400000 ? 2 : 1;   // the two reminders; the text names the real last day
     const left = daysToLastDay(item.endsAt, now);
     const when = left <= 0 ? 'today' : left === 1 ? 'tomorrow' : `in ${left} days`;
     await createNotification({ recipientId: item.userId, type: 'plan_expiry', category: 'ACCOUNT',
       priority: 'HIGH', title: `Your ${item.planSlug} plan expires ${when}`,
-      description: days === 2 ? `Renew to continue using ${item.planSlug} limits and features.`
+      description: item.grace ? 'We could not renew your plan. Subscribe again to keep it, or your account will move to the Free plan.'
+        : days === 2 ? `Renew to continue using ${item.planSlug} limits and features.`
         : 'Your account will move to the Free plan if you do not renew.',
       data: { entitlementId: String(item._id), endsAt: item.endsAt, route: { path: '/pricing' } },
       idempotencyKey: `plan-expiry:${item._id}:${days}-days` });
@@ -138,6 +143,8 @@ async function processExpiriesAndReminders(now = new Date()) {
     if (!user) continue;
     const effective = await expireAndPromote(user, now);
     if (!effective) continue;
+    // Renewed, or in the grace days (they have their own message): the plan has not ended.
+    if (effective.entitlement?.autoRenew && effective.entitlement.planSlug === item.planSlug) continue;
     await createNotification({ recipientId: item.userId, type: 'plan_expired', category: 'ACCOUNT', priority: 'NORMAL',
       title: `Your ${item.planSlug} plan has expired`,
       description: effective?.plan?.slug === 'free'

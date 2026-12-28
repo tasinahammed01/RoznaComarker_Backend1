@@ -16,6 +16,7 @@
 const User = require('../models/user.model');
 const Class = require('../models/class.model');
 const accounts = require('./accountStatus.service');
+const { liveRenewal } = require('./renewalState.service');
 const keptTries = require('./freeTrialKeep.service');
 const logger = require('../utils/logger');
 
@@ -33,13 +34,16 @@ function renewingSubscription(user) {
   return stripe || PAYPAL_RENEWING.includes(user.paypalSubscriptionStatus);
 }
 
+/** The same for either kind of subscription: the older ones on the user record and auto-renewal. */
+const paidSubscriptionOf = async user => renewingSubscription(user) || Boolean(await liveRenewal(user._id));
+
 /** Classes the account owns that are neither archived nor deactivated. */
 const activeClassesOf = userId => Class.countDocuments({ teacher: userId, status: { $ne: 'archived' }, isActive: { $ne: false } });
 
 /** Whether the account may be deleted now, and what stops it (counts only). */
 async function check(user) {
   const activeClasses = await activeClassesOf(user._id);
-  const paidSubscription = renewingSubscription(user);
+  const paidSubscription = await paidSubscriptionOf(user);
   return { allowed: user.role !== 'admin' && !activeClasses && !paidSubscription, role: user.role || 'student',
     blockers: { activeClasses, paidSubscription }, confirmWord: CONFIRM_WORD };
 }
@@ -81,4 +85,4 @@ async function removeSelf({ userId, requestId, confirm }) {
   return { removed: true };
 }
 
-module.exports = { check, removeSelf, renewingSubscription, activeClassesOf, SelfDeletionError, CONFIRM_WORD };
+module.exports = { check, removeSelf, renewingSubscription, paidSubscriptionOf, activeClassesOf, SelfDeletionError, CONFIRM_WORD };

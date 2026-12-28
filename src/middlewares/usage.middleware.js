@@ -7,6 +7,7 @@ const logger = require('../utils/logger');
 const { getPlanByPayPalPlanId } = require('../services/paypal/paypalPlanMapping.service');
 const PlanEntitlement = require('../models/PlanEntitlement');
 const { resolveEffectivePlan } = require('../services/planEntitlement.service');
+const { GRACE_MS } = require('../services/renewalState.service');
 
 function sendError(res, statusCode, message) {
   return res.status(statusCode).json({
@@ -63,7 +64,9 @@ async function ensureActivePlan(user) {
     && !['ACTIVE', 'SUSPENDED', 'APPROVAL_PENDING', 'APPROVED'].includes(String(user.paypalSubscriptionStatus).toUpperCase())
     && await PlanEntitlement.exists({ userId: user._id, $or: [{ source: 'admin', adminOperationId: { $type: 'string' } },
       // A running prepaid term: without it a teacher whose old subscription has ended would pay and stay on Free.
-      { source: 'paypal', status: { $in: ['active', 'scheduled'] }, startsAt: { $lte: new Date() }, endsAt: { $gt: new Date() } }] })) {
+      { source: 'paypal', status: { $in: ['active', 'scheduled'] }, startsAt: { $lte: new Date() }, endsAt: { $gt: new Date() } },
+      // An auto-renewed term that just ended may have grace days (renewalState.service).
+      { autoRenew: true, endsAt: { $gt: new Date(Date.now() - GRACE_MS), $lte: new Date() } }] })) {
     const manual = await resolveEffectivePlan(user);
     if (manual?.plan) {
       user.plan = manual.plan._id; user.planStartedAt = manual.entitlement?.startsAt || user.planStartedAt;

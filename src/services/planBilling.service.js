@@ -10,6 +10,8 @@ const Quote = require('../models/BillingQuote');
 const Audit = require('../models/AdminAuditLog');
 const Promo = require('./promoCode.service');
 const { fail, minor, money, prorate, planMinor } = require('./billingMoney.service');
+const Renewal = require('./renewalState.service');
+const SubscriptionPayment = require('../models/SubscriptionPayment');
 const { nextAnchorDay } = require('../utils/omanCalendar');
 const terms = () => require('./planEntitlement.service');
 const QUOTE_MS = 10 * 60 * 1000;
@@ -17,6 +19,11 @@ const ORDER_MS = 30 * 60 * 1000;
 const rank = slug => ({ free: 0, essential: 1, pro: 2 })[String(slug).replace(/_(monthly|annual|yearly)$/, '')];
 const recurring = user => Boolean(user.paypalSubscriptionId && ['ACTIVE', 'SUSPENDED', 'APPROVAL_PENDING', 'APPROVED'].includes(String(user.paypalSubscriptionStatus).toUpperCase()));
 const recurringMessage = 'This user has an active legacy recurring PayPal subscription. Review or resolve the recurring billing before manually changing the plan.';
+const renewingMessage = 'This user has auto-renewal on. They must turn it off on their Account & Plan page before the plan can be changed here.';
+/** A subscription that renews would keep charging next to another plan change, so renewal is switched off first. */
+async function assertNoRenewal(userId, session = null) {
+  if (await Renewal.liveRenewal(userId, session)) throw fail('AUTO_RENEWAL_ACTIVE', Renewal.RENEWAL_ACTIVE_MESSAGE, 409);
+}
 const adminTier = slug => /^(free|essential|pro)(?:_(monthly|annual))?$/.exec(String(slug || ''))?.[1] || null;
 const { planPeriods: adminPeriods } = require('./planCatalogPeriods.service');
 
@@ -61,12 +68,13 @@ async function createQuote({ userId, planSlug, billingPeriod, promoCode, now = n
   const plan = await selectedPlan(planSlug, billingPeriod);
   const ctx = await context(userId, now);
   if (recurring(ctx.user) || terms().recurringPaidThrough(ctx.user, now)) throw fail('LEGACY_SUBSCRIPTION_ACTIVE', 'Manage existing recurring billing before prepaid checkout.', 409);
+  await assertNoRenewal(userId);
   if ((ctx.future.length && (!ctx.current || ctx.current.planSlug === 'free'))
     || ctx.entitlements.filter(item => new Date(item.startsAt) <= now).length > 1)
     throw fail('SCHEDULED_PLAN_REVIEW_REQUIRED', 'Review overlapping or future paid terms before starting a new plan.', 409);
   const base = planMinor(plan, billingPeriod);
   if (base < 1) throw fail('PLAN_PRICE_INVALID', 'Plan checkout requires a positive price.');
-  let transition = 'purchase'; let credit = 0; let historicalPayment = null;
+  let transition = 'purchase'; let credit = 0; let historicalPayment = null; let renewalPayment = null;
   if (ctx.current && ctx.current.planSlug !== 'free') {
     if (!ctx.current.endsAt || (ctx.current.planSlug !== plan.slug && (rank(ctx.current.planSlug) == null || rank(plan.slug) == null)))
       throw fail('PRORATION_REVIEW_REQUIRED', 'This plan change requires billing review.', 409);
@@ -76,7 +84,12 @@ async function createQuote({ userId, planSlug, billingPeriod, promoCode, now = n
       if (ctx.future.length) throw fail('SCHEDULED_PLAN_REVIEW_REQUIRED', 'Review scheduled paid terms before upgrading.', 409);
       // Admin grants provide access without paid value. Only this explicit
       // server-side provenance permits zero credit without payment evidence.
-      if (ctx.current.source !== 'admin') {
+      if (ctx.current.subscriptionPaymentId) {
+        renewalPayment = await SubscriptionPayment.findOne({ _id: ctx.current.subscriptionPaymentId, userId, status: 'applied',
+          currency: String(plan.currency).toUpperCase() }).lean();
+        if (!renewalPayment) throw fail('PRORATION_REVIEW_REQUIRED', 'The amount paid for the current term could not be verified. Contact billing support.', 409);
+        credit = Math.min(base, prorate(minor(renewalPayment.amount), ctx.current.startsAt, ctx.current.endsAt, now));
+      } else if (ctx.current.source !== 'admin') {
         historicalPayment = await Attempt.findOne({ _id: ctx.current.paymentAttemptId, userId,
           purpose: 'plan_purchase', planSlug: ctx.current.planSlug, providerCaptureId: ctx.current.providerCaptureId,
           status: { $in: ['fulfilled', 'captured'] }, currency: String(plan.currency).toUpperCase() }).lean();
@@ -97,6 +110,7 @@ async function createQuote({ userId, planSlug, billingPeriod, promoCode, now = n
     currentEntitlementId: ctx.current ? String(ctx.current._id) : null,
     historicalPaymentId: historicalPayment ? String(historicalPayment._id) : null,
     historicalPaidAmount: historicalPayment?.expectedAmount || null,
+    ...(renewalPayment ? { renewalPaymentId: String(renewalPayment._id) } : {}),
     currentStartsAt: ctx.current?.startsAt || null, currentEndsAt: ctx.current?.endsAt || null,
     scheduledStartsAt: ctx.entitlements.at(-1)?.endsAt || null,
     baseAmount: money(base), prorationCredit: money(credit), subtotalBeforeDiscount: money(subtotal) };
@@ -133,6 +147,7 @@ async function prepareAttempt({ user, planSlug, billingPeriod, quoteId, attemptI
     if (!quote || quote.snapshot.planSlug !== planSlug || quote.snapshot.billingPeriod !== billingPeriod) throw fail('BILLING_QUOTE_EXPIRED', 'Refresh your price quote before paying.', 409);
     const ctx = await context(user._id, new Date(), session);
     if (ctx.fingerprint !== quote.snapshot.fingerprint || recurring(ctx.user)) throw fail('BILLING_QUOTE_CHANGED', 'Your plan changed. Refresh the quote.', 409);
+    await assertNoRenewal(user._id, session);
     await selectedPlan(planSlug, billingPeriod, session);
     await Promo.reserve(quote.snapshot, user._id, session);
     const attempt = (await Attempt.create([{ provider: 'paypal', providerEnvironment, purpose: 'plan_purchase', purchaseType: undefined,
@@ -150,6 +165,7 @@ async function assertCaptureAllowed(attempt) {
   if (attempt.checkoutExpiresAt <= new Date()) throw fail('BILLING_ORDER_EXPIRED', 'This checkout expired. Cancel it and request a new quote.', 409);
   const ctx = await context(attempt.userId);
   if (ctx.fingerprint !== attempt.pricingSnapshot.fingerprint || recurring(ctx.user)) throw fail('BILLING_QUOTE_CHANGED', 'Your billing state changed. Contact support before paying.', 409);
+  await assertNoRenewal(attempt.userId);
 }
 /**
  * The billing state the price was quoted for. A payment can stay pending at PayPal for days, so a term that simply ran out since the quote
@@ -217,6 +233,11 @@ async function fulfill(attempt, plan, capture, now = new Date(), { resolution = 
         currency: saved.currency, refundedAt: null }, { $set: { prorationAppliedAt: now } }, { session });
       if (!verified.matchedCount) throw fail('BILLING_REVIEW_REQUIRED', 'The original payment changed. Billing review is required.', 409);
     }
+    if (snap.renewalPaymentId) {
+      const verified = await SubscriptionPayment.updateOne({ _id: snap.renewalPaymentId, userId: saved.userId, status: 'applied' },
+        { $set: { prorationAppliedAt: now } }, { session });
+      if (!verified.matchedCount) throw fail('BILLING_REVIEW_REQUIRED', 'The original payment changed. Billing review is required.', 409);
+    }
     await Entitlement.updateMany({ userId: saved.userId, status: { $in: ['active', 'scheduled'] }, endsAt: { $ne: null, $lte: now } }, { $set: { status: 'expired', expiredAt: now } }, { session });
     const id = new mongoose.Types.ObjectId();
     if (ctx.current && (snap.transition === 'upgrade' || ctx.current.planSlug === 'free')) await Entitlement.updateOne({ _id: ctx.current._id, status: { $in: ['active', 'scheduled'] } },
@@ -267,6 +288,7 @@ async function lookup(email) {
   const matches = await User.find({ email: email.trim().toLowerCase() }).select('_id').limit(2).lean();
   if (matches.length !== 1) throw fail('USER_LOOKUP_REVIEW', matches.length ? 'Multiple accounts match this email. Contact support.' : 'User not found.', matches.length ? 409 : 404);
   const ctx = await context(matches[0]._id);
+  const renewing = Boolean(await Renewal.liveRenewal(ctx.user._id));
   const cacheExpired = !ctx.current && ctx.user.planExpiresAt && ctx.user.planExpiresAt <= new Date();
   const currentPlan = ctx.current ? await Plan.findById(ctx.current.planId).select('name slug').lean()
     : cacheExpired ? await Plan.findOne({ slug: 'free', isActive: true }).select('name slug').lean()
@@ -274,12 +296,12 @@ async function lookup(email) {
   return { userId: String(ctx.user._id), email: ctx.user.email, displayName: ctx.user.displayName,
     currentPlan: currentPlan?.name || 'Free', currentExpiry: ctx.current ? ctx.current.endsAt : cacheExpired ? null : ctx.user.planExpiresAt || null,
     scheduled: ctx.future.map(item => ({ planSlug: item.planSlug, startsAt: item.startsAt, endsAt: item.endsAt })),
-    blocked: recurring(ctx.user), message: recurring(ctx.user) ? recurringMessage : null };
+    blocked: recurring(ctx.user) || renewing, message: recurring(ctx.user) ? recurringMessage : renewing ? renewingMessage : null };
 }
 async function previewAdmin({ actor, email, planSlug, billingPeriod, reason, now = new Date() }) {
   if (typeof reason !== 'string' || !reason.trim() || reason.length > 500) throw fail('ADMIN_REASON_REQUIRED', 'Enter a reason of at most 500 characters.');
   const target = await lookup(email);
-  if (target.blocked) throw fail('LEGACY_SUBSCRIPTION_ACTIVE', recurringMessage, 409);
+  if (target.blocked) throw fail(target.message === renewingMessage ? 'AUTO_RENEWAL_ACTIVE' : 'LEGACY_SUBSCRIPTION_ACTIVE', target.message, 409);
   const plan = await selectedPlan(planSlug, billingPeriod, null, true);
   const ctx = await context(target.userId, now);
   const snapshot = { ...target, targetUserId: target.userId, planId: String(plan._id), planSlug: plan.slug,
@@ -304,6 +326,7 @@ async function assignAdmin({ actor, quoteId, operationId }) {
       throw fail('BILLING_CHECKOUT_PENDING', 'Resolve pending plan payments before assigning a plan.', 409);
     const ctx = await context(snap.targetUserId, new Date(), session);
     if (recurring(ctx.user)) throw fail('LEGACY_SUBSCRIPTION_ACTIVE', recurringMessage, 409);
+    if (await Renewal.liveRenewal(ctx.user._id, session)) throw fail('AUTO_RENEWAL_ACTIVE', renewingMessage, 409);
     if (ctx.fingerprint !== snap.fingerprint) throw fail('ADMIN_PREVIEW_CHANGED', 'The account changed. Preview and confirm again.', 409);
     await selectedPlan(snap.planSlug, snap.billingPeriod, session, true);
     const id = new mongoose.Types.ObjectId();
@@ -321,6 +344,6 @@ async function assignAdmin({ actor, quoteId, operationId }) {
     return entitlement;
   });
 }
-module.exports = { transaction, createQuote, quoteDto, pendingCheckout, prepareAttempt, assertCaptureAllowed, unchangedSinceQuote, auditResolution,
+module.exports = { transaction, lock, selectedPlan, createQuote, quoteDto, pendingCheckout, prepareAttempt, assertCaptureAllowed, unchangedSinceQuote, auditResolution,
   settleDeclined, settleRefunded, fulfill, cancel,
   expireReservations, lookup, previewAdmin, assignAdmin, context, rank, recurring, adminTier, adminPeriods, QUOTE_MS, ORDER_MS };

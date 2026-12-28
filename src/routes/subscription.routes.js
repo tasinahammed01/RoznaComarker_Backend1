@@ -3,10 +3,11 @@ const express = require('express');
 const subscriptionController = require('../controllers/subscription.controller');
 const paypalSubscriptionController = require('../controllers/paypalSubscription.controller');
 const paypalPlanPurchaseController = require('../controllers/paypalPlanPurchase.controller');
+const autoRenewalController = require('../controllers/autoRenewal.controller');
 const { verifyJwtToken } = require('../middlewares/jwtAuth.middleware');
 const { requireRole } = require('../middlewares/role.middleware');
 
-const { body } = require('express-validator');
+const { body, query } = require('express-validator');
 const { handleValidationResult } = require('../middlewares/validation.middleware');
 const { createUserRateLimiter } = require('../middlewares/rateLimit.middleware');
 
@@ -204,4 +205,17 @@ router.post('/paypal/change-plan/claim-sdk', verifyJwtToken, requireRole('teache
   body('changeAttemptId').isUUID(4),
   body().custom(value => Object.keys(value || {}).every(key => key === 'changeAttemptId')),
   handleValidationResult, paypalSubscriptionController.claimSdkTransport);
+// Auto-renewal (services/paypal/autoRenewal.service.js). Cancel and reconcile work with the switch off too.
+const renewalLimit = (limit, reason) => createUserRateLimiter({ windowMs: 5 * 60 * 1000, limit, event: 'BILLING_RATE_LIMITED', reason });
+const onlyKeys = (...keys) => body().custom(value => Object.keys(value || {}).every(key => keys.includes(key)));
+const planCode = check => check('planCode').isString().trim().isLength({ min: 1, max: 80 });
+router.get('/paypal/auto-renewal/preview', verifyJwtToken, requireRole('teacher'), renewalLimit(60, 'auto_renewal_preview'),
+  planCode(query), query('billingPeriod').isIn(['monthly', 'annual']), handleValidationResult, autoRenewalController.preview);
+router.post('/paypal/auto-renewal/create', verifyJwtToken, requireRole('teacher'), renewalLimit(10, 'auto_renewal_create'),
+  planCode(body), body('billingPeriod').isIn(['monthly', 'annual']), body('checkoutAttemptId').isUUID(4),
+  onlyKeys('planCode', 'billingPeriod', 'checkoutAttemptId'), handleValidationResult, autoRenewalController.create);
+router.post('/paypal/auto-renewal/reconcile', verifyJwtToken, requireRole('teacher'), renewalLimit(30, 'auto_renewal_reconcile'),
+  body('checkoutAttemptId').isUUID(4), onlyKeys('checkoutAttemptId'), handleValidationResult, autoRenewalController.reconcile);
+router.post('/paypal/auto-renewal/cancel', verifyJwtToken, requireRole('teacher'), renewalLimit(10, 'auto_renewal_cancel'),
+  onlyKeys(), handleValidationResult, autoRenewalController.cancel);
 module.exports = router;

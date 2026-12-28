@@ -12,6 +12,7 @@ const { calculateOwnedStorageUsage, buildStorageContract } = require('../service
 
 const { ensureActivePlan, assignPlanToUser } = require('../middlewares/usage.middleware');
 const PlanEntitlement = require('../models/PlanEntitlement');
+const { summary: renewalSummary } = require('../services/paypal/autoRenewal.service');
 const EntitlementService = require('../services/planEntitlement.service');
 
 function publicAccountPlan(plan) {
@@ -79,9 +80,10 @@ async function getMySubscription(req, res) {
       PaymentManagementAttempt.findOne({ provider: 'paypal', userId: user._id, providerSubscriptionId: user.paypalSubscriptionId,
         operation: 'CANCEL', status: { $in: ['processing', 'provider_pending'] } }).sort({ createdAt: -1 }).lean()
     ]) : [null, null];
-    const [currentEntitlement, nextEntitlement] = await Promise.all([
+    const [currentEntitlement, nextEntitlement, renewal] = await Promise.all([
       PlanEntitlement.findOne({ userId: user._id, status: 'active' }).sort({ startsAt: -1 }).lean(),
-      PlanEntitlement.findOne({ userId: user._id, status: 'scheduled' }).sort({ startsAt: 1 }).lean()
+      PlanEntitlement.findOne({ userId: user._id, status: 'scheduled' }).sort({ startsAt: 1 }).lean(),
+      user.role === 'teacher' ? renewalSummary(user._id) : null
     ]);
     const billingProvider = configuredProviderName();
     const providerStatus = user.paypalSubscriptionStatus || null;
@@ -99,6 +101,7 @@ async function getMySubscription(req, res) {
         endsAt: currentEntitlement.endsAt, autoRenew: currentEntitlement.autoRenew } : null,
       nextEntitlement: nextEntitlement ? { id: String(nextEntitlement._id), planSlug: nextEntitlement.planSlug,
         billingPeriod: nextEntitlement.billingPeriod, startsAt: nextEntitlement.startsAt, endsAt: nextEntitlement.endsAt } : null,
+      renewal,
       billing: user.role === 'teacher' ? {
         provider: billingProvider,
         customerConfigured: !!user.paypalSubscriptionId,

@@ -43,6 +43,11 @@ function isPaypalAdvancedCardEnabled(environment = process.env) {
   return isPaypalEnabled(environment) && enabled(environment.PAYPAL_ADVANCED_CARD_PAYMENTS_ENABLED);
 }
 
+/** Auto-renewing subscriptions: off unless switched on, and never with live PayPal. */
+function isAutoRenewalEnabled(environment = process.env) {
+  return isPaypalEnabled(environment) && isPaypalSandbox(environment) && enabled(environment.PAYPAL_AUTO_RENEWAL_ENABLED);
+}
+
 function planMappingKey(planKey, billingInterval) {
   let key = String(planKey || '').trim().toLowerCase().replace(/[^a-z0-9]+/gu, '_').replace(/^_+|_+$/gu, '');
   const annual = ['year', 'yearly', 'annual'].includes(String(billingInterval || '').trim().toLowerCase());
@@ -203,4 +208,4 @@ function assertPaypalLiveEnabled(environment = process.env) {
 module.exports = { PAYPAL_BASE_URLS, PAYPAL_VALIDATION_PURPOSES, REQUIRED_PLAN_MAPPINGS, PayPalConfigError, appPublicUrl,
   assertPaypalLiveEnabled, getPaypalApiBaseUrl, getPaypalConfig, getPaypalEnvironment, getPaypalPlanId,
   getPaypalPlanVariableName, getPaypalRedirectUrls, isPaypalEnabled, isPaypalLive, isPaypalSandbox,
-  isPaypalAdvancedCardEnabled, legacyPlanVariable, planMappingKey, selectedValue, validatePaypalConfig, validatePaypalRuntimeConfig };
+  isAutoRenewalEnabled, isPaypalAdvancedCardEnabled, legacyPlanVariable, planMappingKey, selectedValue, validatePaypalConfig, validatePaypalRuntimeConfig };
