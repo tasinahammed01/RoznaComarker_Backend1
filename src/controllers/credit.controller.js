@@ -65,18 +65,23 @@ async function adminTeachers(req, res) {
         { $project: { _id: 1, displayName: 1, email: 1,
           plan: { $ifNull: [{ $first: '$planRecord.slug' }, { $ifNull: ['$planName', 'Unknown'] }] },
           planRecord: { $first: '$planRecord' },
+          account: { _id: '$_id', planStartedAt: '$planStartedAt', createdAt: '$createdAt', paypalSubscriptionId: '$paypalSubscriptionId',
+            paypalSubscriptionStatus: '$paypalSubscriptionStatus', paypalCurrentPeriodStart: '$paypalCurrentPeriodStart' },
           walletState: { $first: { $map: { input: '$wallet', as: 'w', in: { monthlyCredits: '$$w.monthlyCredits', monthlyCreditsUsed: '$$w.monthlyCreditsUsed',
             billingCycleStart: '$$w.billingCycleStart', billingCycleEnd: '$$w.billingCycleEnd', allowanceKind: '$$w.allowanceKind',
+            creditTermId: '$$w.creditTermId', lastCreditReset: '$$w.lastCreditReset', createdAt: '$$w.createdAt',
             freeAllowanceGrantedAt: '$$w.freeAllowanceGrantedAt', freeCreditsRemaining: '$$w.freeCreditsRemaining' } } } },
           purchasedCredits: { $ifNull: [{ $first: '$wallet.purchasedCredits' }, 0] },
           bonusCredits: { $ifNull: [{ $first: '$wallet.bonusCredits' }, 0] } } }],
         total: [{ $count: 'count' }] } }]);
     const total = Number(result?.total?.[0]?.count || 0);
-    // Wallets renew when their teacher is next active, so a stored wallet may still hold last month's remainder: show what it holds after
+    // Wallets renew when their teacher is next active, so a stored wallet may still hold the last period's remainder: show what it holds after
     // the renewal rules (credit.service projectedMonthlyRemaining), for the plan stored on the account as before. No wallet: shown as 0.
     const now = new Date();
-    const teachers = (result?.items || []).map(({ planRecord, walletState, ...teacher }) => {
-      const monthlyRemaining = walletState ? CreditService.projectedMonthlyRemaining(walletState, planRecord || {}, now) : 0;
+    const terms = await CreditService.termsByUser((result?.items || []).map(item => item.account), now);
+    const teachers = (result?.items || []).map(({ planRecord, walletState, account, ...teacher }) => {
+      const monthlyRemaining = walletState ? CreditService.projectedMonthlyRemaining(walletState, planRecord || {}, now,
+        { user: account, ...terms.get(String(account._id)) }) : 0;
       return { ...teacher, monthlyRemaining,
         totalAvailable: monthlyRemaining + Number(teacher.purchasedCredits || 0) + Number(teacher.bonusCredits || 0) };
     });

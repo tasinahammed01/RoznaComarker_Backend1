@@ -1,5 +1,5 @@
 'use strict';
-// Read-only report for the plan-credit rule (paid plans renew on the 1st of each month in Oman time; Free credits are given once). It says,
+// Read-only report for the plan-credit rule (paid plan credits follow the dates of the paid term, Oman time; Free credits are given once). It says,
 // for every credit wallet, what the next wallet read will do under the new rule, and gives summary counts. It only reads (find/aggregate):
 // it never writes, never calls the code that renews wallets, and has no write mode. Ids only, never emails or names. Safe to run on
 // production at any time and any number of times.
@@ -15,7 +15,7 @@ const remaining = wallet => Math.max(Number(wallet.monthlyCredits || 0) - Number
 const time = value => (value ? new Date(value).getTime() : NaN);
 
 /** What the next read of this wallet does, mirroring credit.service.js resetMonthlyCreditsIfNeeded (pure; no database access). */
-function classify(wallet, plan, now) {
+function classify(wallet, plan, now, account = {}) {
   const Credits = require('../src/services/credit.service');
   const kind = wallet.allowanceKind || 'legacy';
   const allowance = Math.max(0, Number(plan?.features?.essayAnalysesPerMonth) || 0);
@@ -30,10 +30,11 @@ function classify(wallet, plan, now) {
     return { kind, action: wallet.freeAllowanceGrantedAt ? 'returns_to_free_with_remainder' : 'returns_to_free_first_grant' };
   }
   if (kind === 'one_time') return { kind, action: 'paid_plan_starts_full' };
-  const cycle = Credits.calendarMonthCycle(now);
-  if (time(wallet.billingCycleEnd) <= now.getTime() || time(wallet.billingCycleStart) < cycle.start.getTime()) return { kind, action: 'renews_now' };
+  const term = Credits.termOfPlan(account.term, plan); const cycle = Credits.cycleFor(account.user, term, now);
+  const change = Credits.periodChange(wallet, term, term ? account.replaced : null, cycle, now);
+  if (change === 'renew') return { kind, action: 'renews_now' };
   if (Number(wallet.monthlyCredits) !== allowance) return { kind, action: 'allowance_changes_keeps_used' };
-  if (time(wallet.billingCycleEnd) !== cycle.end.getTime()) return { kind, action: 'cycle_end_moves_to_next_1st' };
+  if (change === 'keep' || time(wallet.billingCycleEnd) !== cycle.end.getTime()) return { kind, action: 'dates_move_to_the_plan_term' };
   return { kind, action: kind === 'legacy' ? 'marked_monthly_only' : 'none' };
 }
 
@@ -46,9 +47,10 @@ async function buildReport({ now = new Date(), details = false } = {}) {
   const Plan = require('../src/models/Plan');
 
   const wallets = await CreditWallet.find({}).lean().maxTimeMS(MAX_TIME_MS);
-  const users = await User.find({ _id: { $in: wallets.map(w => w.userId) } }).select('_id plan').lean().maxTimeMS(MAX_TIME_MS);
+  const users = await User.find({ _id: { $in: wallets.map(w => w.userId) } }).select('_id plan planStartedAt createdAt paypalSubscriptionId paypalSubscriptionStatus paypalCurrentPeriodStart').lean().maxTimeMS(MAX_TIME_MS);
   const plans = await Plan.find({}).lean().maxTimeMS(MAX_TIME_MS);
   const planById = new Map(plans.map(p => [String(p._id), p])); const userById = new Map(users.map(u => [String(u._id), u]));
+  const terms = await Credits.termsByUser(users, now);
   const bonusRows = await CreditTransaction.aggregate([
     { $match: { type: { $in: BONUS_TYPES }, status: 'committed', amount: { $gt: 0 } } },
     { $group: { _id: { userId: '$userId', type: '$type' }, credits: { $sum: '$amount' } } },
@@ -67,17 +69,19 @@ async function buildReport({ now = new Date(), details = false } = {}) {
   }
   const refillsByUser = new Map(refillRows.map(r => [String(r._id), r.refills]));
 
-  const summary = { wallets: wallets.length, byKind: {}, byAction: {}, monthlyRemainingGoesDownByAction: {}, legacyFreeAboveFreeAllowance: 0,
+  const summary = { wallets: wallets.length, paidPlansWithoutStoredTerm: 0, byKind: {}, byAction: {}, monthlyRemainingGoesDownByAction: {}, legacyFreeAboveFreeAllowance: 0,
     walletsWithBonusLedger: bonusByUser.size, bonusCreditsGrantedByType: bonusTotals, accountsWithPastFreeRefills: refillsByUser.size,
     pastFreeRefills: refillRows.reduce((sum, r) => sum + r.refills, 0) };
   const rows = [];
   for (const wallet of wallets) {
     const user = userById.get(String(wallet.userId)); const plan = user ? planById.get(String(user.plan)) : null;
-    const result = user ? classify(wallet, plan, now) : { kind: wallet.allowanceKind || 'legacy', action: 'no_account' };
-    const before = remaining(wallet); const after = plan ? Credits.projectedMonthlyRemaining(wallet, plan, now) : before;
+    const account = user ? { user, ...terms.get(String(user._id)) } : {};
+    if (plan && !Credits.isOneTimePlan(plan) && !Credits.termOfPlan(account.term, plan)) summary.paidPlansWithoutStoredTerm += 1;
+    const result = user ? classify(wallet, plan, now, account) : { kind: wallet.allowanceKind || 'legacy', action: 'no_account' };
+    const before = remaining(wallet); const after = plan ? Credits.projectedMonthlyRemaining(wallet, plan, now, account) : before;
     summary.byKind[result.kind] = (summary.byKind[result.kind] || 0) + 1;
     summary.byAction[result.action] = (summary.byAction[result.action] || 0) + 1;
-    // Expected only for a return to Free (what is left of the Free grant) or a mid-month move to a smaller plan.
+    // Expected only for a return to Free (what is left of the Free grant) or a smaller plan allowance within a period.
     if (after < before) summary.monthlyRemainingGoesDownByAction[result.action] = (summary.monthlyRemainingGoesDownByAction[result.action] || 0) + 1;
     if (result.aboveFreeAllowance) summary.legacyFreeAboveFreeAllowance += 1;
     if (details) {
@@ -87,7 +91,7 @@ async function buildReport({ now = new Date(), details = false } = {}) {
         bonusGrantedByType: bonusByUser.get(String(wallet.userId)) || {}, pastFreeRefills: refillsByUser.get(String(wallet.userId)) || 0 });
     }
   }
-  return { generatedAt: now.toISOString(), cycle: Credits.calendarMonthCycle(now), writes: 'none', summary, ...(details ? { wallets: rows } : {}) };
+  return { generatedAt: now.toISOString(), writes: 'none', summary, ...(details ? { wallets: rows } : {}) };
 }
 
 async function main() {

@@ -6,20 +6,16 @@ const User = require('../models/user.model');
 const PlanEntitlement = require('../models/PlanEntitlement');
 const PlanEntitlementLock = require('../models/PlanEntitlementLock');
 const { createNotification } = require('./notification.service');
+const { periodEnd, nextAnchorDay, daysToLastDay } = require('../utils/omanCalendar');
 
 const LOCK_MS = 30_000;
 
-function addCalendarPeriod(start, period) {
+/** The end of a paid term: the end of its last day in Oman time (utils/omanCalendar.js). */
+function addCalendarPeriod(start, period, anchorDay) {
   const date = new Date(start);
   if (!Number.isFinite(date.getTime())) throw new Error('Invalid entitlement start date');
-  const day = date.getUTCDate();
-  date.setUTCDate(1);
-  if (period === 'annual') date.setUTCFullYear(date.getUTCFullYear() + 1);
-  else if (period === 'monthly') date.setUTCMonth(date.getUTCMonth() + 1);
-  else throw Object.assign(new Error('Invalid billing period'), { code: 'PLAN_PERIOD_INVALID', statusCode: 400 });
-  const last = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).getUTCDate();
-  date.setUTCDate(Math.min(day, last));
-  return date;
+  if (!['monthly', 'annual'].includes(period)) throw Object.assign(new Error('Invalid billing period'), { code: 'PLAN_PERIOD_INVALID', statusCode: 400 });
+  return periodEnd(date, period, anchorDay);
 }
 
 function recurringPaidThrough(user, now = new Date()) {
@@ -96,10 +92,11 @@ async function fulfillPlanPurchase({ attempt, plan, capture, now = new Date() })
     const tail = await PlanEntitlement.findOne({ userId: attempt.userId,
       status: { $in: ['active', 'scheduled'] }, endsAt: { $gt: now } }).sort({ endsAt: -1 });
     const startsAt = tail?.endsAt && tail.endsAt > now ? new Date(tail.endsAt) : new Date(now);
-    const endsAt = addCalendarPeriod(startsAt, attempt.billingPeriod);
     const status = startsAt > now ? 'scheduled' : 'active';
+    const anchorDay = status === 'scheduled' ? nextAnchorDay(tail) : undefined;
+    const endsAt = addCalendarPeriod(startsAt, attempt.billingPeriod, anchorDay);
     const entitlement = await PlanEntitlement.create({ userId: attempt.userId, planId: plan._id, planSlug: plan.slug,
-      billingPeriod: attempt.billingPeriod, status, source: 'paypal', startsAt, endsAt, autoRenew: false,
+      billingPeriod: attempt.billingPeriod, status, source: 'paypal', startsAt, endsAt, anchorDay, autoRenew: false,
       paymentProvider: 'paypal', paymentAttemptId: attempt._id, providerOrderId: attempt.providerOrderId,
       providerCaptureId: capture.id, ...(status === 'active' ? { activatedAt: now } : {}) });
     if (status === 'active') await syncCompatibility(attempt.userId, entitlement, plan);
@@ -125,9 +122,11 @@ async function processExpiriesAndReminders(now = new Date()) {
   const candidates = await PlanEntitlement.find({ status: 'active', endsAt: { $gt: now, $lte: horizon } }).lean();
   for (const item of candidates) {
     const ms = new Date(item.endsAt).getTime() - now.getTime();
-    const days = ms > 86400000 ? 2 : 1;
+    const days = ms > 86400000 ? 2 : 1;   // the two reminders; the text names the real last day
+    const left = daysToLastDay(item.endsAt, now);
+    const when = left <= 0 ? 'today' : left === 1 ? 'tomorrow' : `in ${left} days`;
     await createNotification({ recipientId: item.userId, type: 'plan_expiry', category: 'ACCOUNT',
-      priority: 'HIGH', title: days === 2 ? `Your ${item.planSlug} plan expires in 2 days` : `Your ${item.planSlug} plan expires tomorrow`,
+      priority: 'HIGH', title: `Your ${item.planSlug} plan expires ${when}`,
       description: days === 2 ? `Renew to continue using ${item.planSlug} limits and features.`
         : 'Your account will move to the Free plan if you do not renew.',
       data: { entitlementId: String(item._id), endsAt: item.endsAt, route: { path: '/pricing' } },

@@ -24,9 +24,10 @@ beforeEach(async () => {
 
 async function account(plan, walletFields) {
   n += 1;
-  const user = await User.create({ firebaseUid: `report-${n}`, email: `report-${n}@example.com`, role: 'teacher', plan: plan._id });
+  const user = await User.create({ firebaseUid: `report-${n}`, email: `report-${n}@example.com`, role: 'teacher', plan: plan._id,
+    planStartedAt: new Date('2026-10-31T06:00:00Z') });   // started on the 31st: every period ends with the month
   const wallet = await CreditWallet.create({ userId: user._id, monthlyCredits: 100, monthlyCreditsUsed: 0, purchasedCredits: 0, bonusCredits: 0,
-    lastCreditReset: DEC.billingCycleStart, ...DEC, ...walletFields });
+    lastCreditReset: DEC.billingCycleStart, createdAt: new Date('2026-01-01T00:00:00Z'), ...DEC, ...walletFields });
   return { user, wallet };
 }
 
@@ -43,7 +44,7 @@ test('every wallet is classified as its next read will treat it, the projection 
     legacyFreeAbove: await account(free, { monthlyCredits: 100, monthlyCreditsUsed: 30 }),
     backToFree: await account(free, { allowanceKind: 'monthly', freeAllowanceGrantedAt: NOW, freeCreditsRemaining: 12, monthlyCreditsUsed: 70 }),
     paidFromFree: await account(essential, { allowanceKind: 'one_time', freeAllowanceGrantedAt: NOW, monthlyCredits: 30, monthlyCreditsUsed: 30 }),
-    legacyStale: await account(essential, { monthlyCreditsUsed: 90, billingCycleStart: new Date('2026-11-28T00:00:00Z'), billingCycleEnd: new Date('2026-12-28T00:00:00Z') }),
+    legacyStale: await account(essential, { monthlyCreditsUsed: 90, lastCreditReset: new Date('2026-11-28T00:00:00Z'), billingCycleStart: new Date('2026-11-28T00:00:00Z'), billingCycleEnd: new Date('2026-12-28T00:00:00Z') }),
     legacyThisMonth: await account(essential, { monthlyCreditsUsed: 35, billingCycleStart: new Date('2026-12-20T00:00:00Z'), billingCycleEnd: new Date('2027-01-20T00:00:00Z') }),
     monthlyCurrent: await account(essential, { allowanceKind: 'monthly', monthlyCreditsUsed: 10, purchasedCredits: 3, bonusCredits: 2 }),
   };
@@ -65,8 +66,8 @@ test('every wallet is classified as its next read will treat it, the projection 
   expect(row('backToFree')).toMatchObject({ action: 'returns_to_free_with_remainder', monthlyRemainingAfterNextRead: 12 });
   expect(row('paidFromFree')).toMatchObject({ action: 'paid_plan_starts_full', monthlyRemainingAfterNextRead: 100 });
   expect(row('legacyStale')).toMatchObject({ action: 'renews_now', monthlyRemainingNow: 10, monthlyRemainingAfterNextRead: 100, pastFreeRefills: 0 });
-  expect(row('legacyThisMonth')).toMatchObject({ action: 'cycle_end_moves_to_next_1st', monthlyRemainingAfterNextRead: 65 });
-  expect(row('monthlyCurrent')).toMatchObject({ action: 'none', purchasedCredits: 3, bonusCredits: 2, bonusGrantedByType: { ADMIN_CREDIT: 2 } });
+  expect(row('legacyThisMonth')).toMatchObject({ action: 'dates_move_to_the_plan_term', monthlyRemainingAfterNextRead: 65 });
+  expect(row('monthlyCurrent')).toMatchObject({ action: 'dates_move_to_the_plan_term', monthlyRemainingAfterNextRead: 90, purchasedCredits: 3, bonusCredits: 2, bonusGrantedByType: { ADMIN_CREDIT: 2 } });
   expect(report.summary).toMatchObject({ wallets: 8, byKind: { one_time: 2, legacy: 4, monthly: 2 }, monthlyRemainingGoesDownByAction: { returns_to_free_with_remainder: 1 },
     legacyFreeAboveFreeAllowance: 1, accountsWithPastFreeRefills: 1, pastFreeRefills: 2, bonusCreditsGrantedByType: { ADMIN_CREDIT: 2 } });
   expect(report.writes).toBe('none');
@@ -79,7 +80,7 @@ test('every wallet is classified as its next read will treat it, the projection 
     expect({ name, remaining: Math.max(after.monthlyCredits - after.monthlyCreditsUsed, 0) })
       .toEqual({ name, remaining: row(name).monthlyRemainingAfterNextRead });
   }
-  // After those reads, nothing is left to do this month.
+  // After those reads, nothing is left to do in this period.
   const again = await buildReport({ now: NOW });
   expect(again.summary.byAction).toEqual({ none: 8 });
 });

@@ -94,11 +94,9 @@ test('100 percent with no total credits uses the exhausted copy and Add credits 
 
 test('a new billing cycle allows thresholds again without deleting old notifications', async () => {
   await setUsed(4); await consume('old-cycle-50');
-  const oldWallet = await wallet();
-  const nextStart = new Date(oldWallet.billingCycleEnd); const nextEnd = new Date(nextStart); nextEnd.setMonth(nextEnd.getMonth() + 1);
-  await CreditWallet.updateOne({ _id: oldWallet._id }, { $set: { monthlyCreditsUsed: 4,
-    billingCycleStart: nextStart, billingCycleEnd: nextEnd, lastCreditReset: nextStart,
-    usageNudges: { cycleKey: 'old', handledThresholds: [50, 80, 100], updatedAt: new Date() } } });
+  teacher.planStartedAt = new Date(); await teacher.save();   // a new plan period starts now
+  await consume('new-cycle-first'); expect((await wallet()).monthlyCreditsUsed).toBe(1);
+  await setUsed(4);
   await consume('new-cycle-50');
   expect(await Notification.countDocuments({ recipient: teacher._id, 'data.threshold': 50 })).toBe(2);
 });

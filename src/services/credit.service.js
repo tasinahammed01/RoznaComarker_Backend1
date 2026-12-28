@@ -2,32 +2,66 @@ const mongoose = require('mongoose');
 const CreditWallet = require('../models/CreditWallet');
 const CreditTransaction = require('../models/CreditTransaction');
 const User = require('../models/user.model');
+const PlanEntitlement = require('../models/PlanEntitlement');
+const { OMAN_OFFSET_MS, creditPeriod } = require('../utils/omanCalendar');
 const { ensureActivePlan } = require('../middlewares/usage.middleware');
 const logger = require('../utils/logger');
 const { evaluateCreditUsageNudge } = require('./creditUsageNudge.service');
 
-const DAY = 24 * 60 * 60 * 1000;
 const insufficient = () => Object.assign(new Error('You have used all your Assessment Credits for this billing cycle.'), {
   statusCode: 403, code: 'INSUFFICIENT_ASSESSMENT_CREDITS'
 });
 const available = (wallet) => Math.max(Number(wallet.monthlyCredits) - Number(wallet.monthlyCreditsUsed), 0) +
   Number(wallet.purchasedCredits || 0) + Number(wallet.bonusCredits);
 
-// Paid plan credits renew at 00:00 on the 1st of every month in Oman time (UTC+4, no daylight saving), for everyone, monthly and yearly
-// plans alike. Unused plan credits are dropped at the renewal; purchased and bonus credits are separate buckets and never expire.
-const OMAN_OFFSET_MS = 4 * 60 * 60 * 1000;
+// Paid plan credits follow the dates of the paid term (utils/omanCalendar.js): one allowance per monthly period, on yearly plans too, reset at
+// 00:00 Oman time the day after the period's last day. A monthly term is one period, so new credits need a renewal, and a renewal bought early
+// starts only when its own term starts. Unused plan credits are dropped at the reset; purchased and bonus credits never expire.
 
-/** The calendar month (Oman time) that contains `now`, as UTC instants: [start, end). */
+/** The calendar month (Oman time) that contains `now`: only the stored dates of a Free wallet, whose credits never renew. */
 function calendarMonthCycle(now = new Date()) {
   const local = new Date(now.getTime() + OMAN_OFFSET_MS);
   const year = local.getUTCFullYear(), month = local.getUTCMonth();
   return { start: new Date(Date.UTC(year, month, 1) - OMAN_OFFSET_MS), end: new Date(Date.UTC(year, month + 1, 1) - OMAN_OFFSET_MS) };
 }
 
-/** Kept for callers of the old signature: the current plan-credit cycle. */
-function cycleFor(user, plan, now = new Date()) {
-  const cycle = calendarMonthCycle(now);
-  return { ...cycle, anchor: cycle.start };
+/** The running paid term behind `plan`, or null (older recurring PayPal billing, or a paid account without a stored term). */
+async function loadTerm(user, now) {
+  if (String(user.paypalSubscriptionStatus || '').toUpperCase() === 'ACTIVE' && user.paypalSubscriptionId) return null;
+  return PlanEntitlement.findOne({ userId: user._id, status: 'active', startsAt: { $lte: now },
+    $or: [{ endsAt: null }, { endsAt: { $gt: now } }] }).lean();
+}
+const termOfPlan = (term, plan) => (term && String(term.planId) === String(plan?._id) ? term : null);
+/** The paid term an upgrade replaced. Only for PayPal purchases: an admin assignment always starts a full new period. */
+const REPLACED = { status: 'superseded', planSlug: { $ne: 'free' } };
+const loadReplaced = term => (term?.source === 'paypal' ? PlanEntitlement.findOne({ ...REPLACED, userId: term.userId, supersededBy: term._id }).lean() : null);
+
+/** The current credit period: of the term, or, without a stored term, of the plan's start date. */
+function cycleFor(user, term, now = new Date()) {
+  if (term) return creditPeriod(term, now);
+  const recurring = String(user?.paypalSubscriptionStatus || '').toUpperCase() === 'ACTIVE' && user.paypalCurrentPeriodStart;
+  const start = new Date(recurring || user?.planStartedAt || user?.createdAt || now);
+  return creditPeriod({ startsAt: Number.isFinite(start.getTime()) && start <= now ? start : now }, now);
+}
+
+/**
+ * What the current period means for a stored paid wallet: 'renew' (full allowance), 'keep' (new dates, used credits still count) or 'none'.
+ *   - same term: renew when a new period has started;
+ *   - an upgrade: the credits used in the period it replaced still count; the next period is full;
+ *   - any other new term (purchase, renewal, downgrade, admin assignment): renew;
+ *   - a wallet from before this rule, or no stored term: renew only if a period has started since its last reset.
+ */
+function periodChange(wallet, term, replaced, cycle, now) {
+  const adopted = wallet.creditTermId !== undefined; const held = wallet.creditTermId ? String(wallet.creditTermId) : null;
+  const started = new Date(wallet.billingCycleStart);
+  if (adopted && held === (term ? String(term._id) : null)) return new Date(wallet.billingCycleEnd) <= now || started < cycle.start ? 'renew' : 'none';
+  const lastReset = Math.max(new Date(wallet.lastCreditReset).getTime() || 0, new Date(wallet.createdAt || 0).getTime());
+  if (term && replaced && cycle.start.getTime() === new Date(term.startsAt).getTime()) {
+    const before = creditPeriod(replaced, new Date(new Date(term.startsAt).getTime() - 1));
+    if (held ? held === String(replaced._id) && started >= before.start : lastReset >= before.start.getTime()) return 'keep';
+  }
+  if (term && (held || (adopted && term.adminOperationId))) return 'renew';
+  return lastReset < cycle.start.getTime() ? 'renew' : 'keep';
 }
 
 function allowance(plan) {
@@ -46,7 +80,7 @@ async function getUser(userOrId) {
   return user;
 }
 
-async function getOrCreateWallet(userOrId) {
+async function getOrCreateWallet(userOrId, retry = true) {
   const user = await getUser(userOrId);
   if (user.role !== 'teacher') throw Object.assign(new Error('Credit wallets are available to teachers only'), { statusCode: 403 });
   const plan = await ensureActivePlan(user);
@@ -55,10 +89,13 @@ async function getOrCreateWallet(userOrId) {
   const kind = isOneTimePlan(plan) ? { allowanceKind: 'one_time', freeAllowanceGrantedAt: now } : { allowanceKind: 'monthly' };
   let wallet = await CreditWallet.findOneAndUpdate({ userId: user._id }, { $setOnInsert: {
     userId: user._id, monthlyCredits, monthlyCreditsUsed: 0, purchasedCredits: 0, bonusCredits: 0,
-    billingCycleStart: cycle.start, billingCycleEnd: cycle.end, lastCreditReset: cycle.start, ...kind
+    billingCycleStart: cycle.start, billingCycleEnd: cycle.end, lastCreditReset: now, ...kind
   } }, { upsert: true, new: true, setDefaultsOnInsert: true });
   if (wallet.createdAt && wallet.createdAt.getTime() === wallet.updatedAt.getTime()) logger.info({ event: 'credit.wallet.created', userId: String(user._id) });
-  wallet = await resetMonthlyCreditsIfNeeded(user, plan, wallet, now);
+  // Read after the wallet: if the plan changed since it was resolved above, start again instead of applying the old plan to the new wallet.
+  const term = await loadTerm(user, new Date());
+  if (retry && term && !termOfPlan(term, plan)) return getOrCreateWallet(user._id, false);
+  wallet = await resetMonthlyCreditsIfNeeded(user, plan, wallet, now, termOfPlan(term, plan));
   return { user, plan, wallet };
 }
 
@@ -103,15 +140,21 @@ async function applyOneTimeAllowance(user, plan, wallet, now) {
     reason: 'Returned to the Free plan', event: 'credit.free_returned' });
 }
 
+/** Warnings already shown stay shown when only the dates of the period change. */
+function movedNudges(wallet, cycle) {
+  const own = wallet.nudgeCycleStart && new Date(wallet.nudgeCycleStart).getTime() === new Date(wallet.billingCycleStart).getTime();
+  return { ...(own ? { nudgeCycleStart: cycle.start } : {}),
+    ...(wallet.usageNudges ? { 'usageNudges.cycleKey': `${cycle.start.toISOString()}_${cycle.end.toISOString()}` } : {}) };
+}
+
 /**
- * A paid plan: the full allowance each calendar month (Oman time); unused plan credits do not carry over. A plan change within the month
- * keeps what was used (new allowance minus used). Coming from Free, the paid plan starts with its full allowance (no proration) and what is
- * left of the Free grant is kept for a later return to Free. A wallet from before this rule is treated as having had its Free grant.
+ * A paid plan: see periodChange. Coming from Free, the paid plan starts with its full allowance and what is left of the Free grant is kept
+ * for a later return to Free. A wallet without `allowanceKind` is treated as having had its Free grant.
  */
-async function applyMonthlyAllowance(user, plan, wallet, now) {
-  const cycle = calendarMonthCycle(now); const nextAllowance = allowance(plan);
+async function applyMonthlyAllowance(user, plan, wallet, now, term) {
+  const cycle = cycleFor(user, term, now); const nextAllowance = allowance(plan); const creditTermId = term?._id || null;
   if (wallet.allowanceKind === 'one_time') {
-    return applyAllowanceChange(user, plan, wallet, { allowanceKind: 'monthly', freeCreditsRemaining: monthlyRemaining(wallet),
+    return applyAllowanceChange(user, plan, wallet, { allowanceKind: 'monthly', creditTermId, freeCreditsRemaining: monthlyRemaining(wallet),
       monthlyCredits: nextAllowance, monthlyCreditsUsed: 0, billingCycleStart: cycle.start, billingCycleEnd: cycle.end, lastCreditReset: now,
       ...freshNudges(cycle, now) },
     { key: `allowance-kind:${user._id}:monthly:${new Date(wallet.updatedAt).toISOString()}`, type: 'PLAN_ALLOWANCE_CHANGE',
@@ -119,29 +162,29 @@ async function applyMonthlyAllowance(user, plan, wallet, now) {
   }
   const legacy = wallet.allowanceKind ? {} : { allowanceKind: 'monthly', freeCreditsRemaining: 0,
     freeAllowanceGrantedAt: wallet.freeAllowanceGrantedAt || wallet.createdAt || now };
-  const expired = new Date(wallet.billingCycleEnd) <= now || new Date(wallet.billingCycleStart) < cycle.start;
+  const change = periodChange(wallet, term, term && String(wallet.creditTermId) !== String(term._id) ? await loadReplaced(term) : null, cycle, now);
   const changed = Number(wallet.monthlyCredits) !== nextAllowance;
-  if (expired) {
-    return applyAllowanceChange(user, plan, wallet, { ...legacy, monthlyCredits: nextAllowance, monthlyCreditsUsed: 0,
+  if (change === 'renew') {
+    return applyAllowanceChange(user, plan, wallet, { ...legacy, creditTermId, monthlyCredits: nextAllowance, monthlyCreditsUsed: 0,
       billingCycleStart: cycle.start, billingCycleEnd: cycle.end, lastCreditReset: now, ...freshNudges(cycle, now) },
     { key: `monthly-reset:${user._id}:${cycle.start.toISOString()}`, type: 'MONTHLY_RESET', reason: 'Monthly credit reset', event: 'credit.monthly_reset' });
   }
-  const end = new Date(wallet.billingCycleEnd).getTime() !== cycle.end.getTime() ? { billingCycleEnd: cycle.end } : {};
+  const dates = change === 'keep' || new Date(wallet.billingCycleEnd).getTime() !== cycle.end.getTime()
+    ? { creditTermId, billingCycleStart: cycle.start, billingCycleEnd: cycle.end, ...movedNudges(wallet, cycle) } : {};
   if (changed) {
-    return applyAllowanceChange(user, plan, wallet, { ...legacy, ...end, monthlyCredits: nextAllowance },
+    return applyAllowanceChange(user, plan, wallet, { ...legacy, ...dates, monthlyCredits: nextAllowance },
       { key: `allowance-change:${user._id}:${nextAllowance}:${cycle.start.toISOString()}`, type: 'PLAN_ALLOWANCE_CHANGE',
         reason: 'Plan allowance change', event: 'credit.plan_allowance_change' });
   }
-  // A wallet from before this rule whose cycle started this month: same credits, its cycle now ends on the 1st of next month.
-  return Object.keys({ ...legacy, ...end }).length ? applyAllowanceChange(user, plan, wallet, { ...legacy, ...end }) : wallet;
+  return Object.keys({ ...legacy, ...dates }).length ? applyAllowanceChange(user, plan, wallet, { ...legacy, ...dates }) : wallet;
 }
 
 /**
  * The plan credits left once resetMonthlyCreditsIfNeeded has run for this plan at `now`, without writing anything (the same rules as the
- * functions above). For lists that read stored wallets, so a teacher who has not been active since the 1st is not shown last month's
- * remainder. No wallet yet: the plan's allowance (what the first read creates).
+ * functions above). For lists that read stored wallets, so a teacher who has not been active since the last reset is not shown the old
+ * remainder. `account` holds the user and what termsByUser found for them. No wallet yet: the plan's allowance (what the first read creates).
  */
-function projectedMonthlyRemaining(wallet, plan, now = new Date()) {
+function projectedMonthlyRemaining(wallet, plan, now = new Date(), { user, term: running, replaced } = {}) {
   const next = allowance(plan);
   if (!wallet) return next;
   const used = Number(wallet.monthlyCreditsUsed || 0);
@@ -150,13 +193,26 @@ function projectedMonthlyRemaining(wallet, plan, now = new Date()) {
     return wallet.freeAllowanceGrantedAt ? Math.max(Number(wallet.freeCreditsRemaining || 0), 0) : next;
   }
   if (wallet.allowanceKind === 'one_time') return next;
-  const cycle = calendarMonthCycle(now);
-  const expired = new Date(wallet.billingCycleEnd) <= now || new Date(wallet.billingCycleStart) < cycle.start;
-  return expired ? next : Math.max(next - used, 0);
+  const term = termOfPlan(running, plan);
+  return periodChange(wallet, term, term ? replaced : null, cycleFor(user, term, now), now) === 'renew' ? next : Math.max(next - used, 0);
 }
 
-async function resetMonthlyCreditsIfNeeded(user, plan, wallet, now = new Date()) {
-  return isOneTimePlan(plan) ? applyOneTimeAllowance(user, plan, wallet, now) : applyMonthlyAllowance(user, plan, wallet, now);
+/** For projectedMonthlyRemaining: each user's running term and the term an upgrade replaced, by user id. Reads only. */
+async function termsByUser(users, now = new Date()) {
+  const billed = users.filter(user => !(String(user.paypalSubscriptionStatus || '').toUpperCase() === 'ACTIVE' && user.paypalSubscriptionId));
+  const terms = await PlanEntitlement.find({ userId: { $in: billed.map(user => user._id) }, status: 'active', startsAt: { $lte: now },
+    $or: [{ endsAt: null }, { endsAt: { $gt: now } }] }).lean();
+  const bought = terms.filter(term => term.source === 'paypal');
+  const replaced = bought.length ? await PlanEntitlement.find({ ...REPLACED, userId: { $in: bought.map(term => term.userId) },
+    supersededBy: { $in: bought.map(term => term._id) } }).lean() : [];
+  const byNew = new Map(replaced.map(item => [String(item.supersededBy), item]));
+  return new Map(terms.map(term => [String(term.userId), { term, replaced: byNew.get(String(term._id)) || null }]));
+}
+
+/** `term`: the running paid term of this plan when the caller has read it; left out, it is read here. */
+async function resetMonthlyCreditsIfNeeded(user, plan, wallet, now = new Date(), term = undefined) {
+  if (isOneTimePlan(plan)) return applyOneTimeAllowance(user, plan, wallet, now);
+  return applyMonthlyAllowance(user, plan, wallet, now, term === undefined ? termOfPlan(await loadTerm(user, now), plan) : term);
 }
 
 async function canRunAssessment(userOrId) {
@@ -235,7 +291,7 @@ const toDto = ({ plan, wallet }) => ({ plan: plan.slug || plan.name, monthlyCred
   monthlyCreditsUsed: wallet.monthlyCreditsUsed, monthlyCreditsRemaining: Math.max(wallet.monthlyCredits - wallet.monthlyCreditsUsed, 0),
   purchasedCredits: Number(wallet.purchasedCredits || 0), bonusCredits: wallet.bonusCredits, availableCredits: available(wallet),
   billingCycleStart: wallet.billingCycleStart, billingCycleEnd: wallet.billingCycleEnd,
-  // Free credits are given once: no reset date. Paid plan credits renew on the 1st of each month (Oman time).
+  // Free credits are given once: no reset date. A paid plan: the end of the current period (new credits then need a running term).
   creditsRenew: wallet.allowanceKind !== 'one_time', resetDate: wallet.allowanceKind === 'one_time' ? null : wallet.billingCycleEnd,
   usagePercent: wallet.monthlyCredits > 0 ? Math.min(100, Math.round((wallet.monthlyCreditsUsed / wallet.monthlyCredits) * 100)) : 100,
   nudgeThresholds: { soft: plan.assessmentCreditNudges?.softThresholdPercent ?? 50,
@@ -254,5 +310,5 @@ async function acknowledgeNudge(userOrId, threshold) {
   return state;
 }
 
-module.exports = { consumeWritingModelCredit, cycleFor, calendarMonthCycle, isOneTimePlan, OMAN_OFFSET_MS, projectedMonthlyRemaining, available, allowance, getOrCreateWallet, resetMonthlyCreditsIfNeeded, canRunAssessment,
+module.exports = { consumeWritingModelCredit, cycleFor, periodChange, termOfPlan, termsByUser, calendarMonthCycle, isOneTimePlan, projectedMonthlyRemaining, available, allowance, getOrCreateWallet, resetMonthlyCreditsIfNeeded, canRunAssessment,
   consumeAssessmentCredit, addBonusCredits: adjustBonusCredits, adjustBonusCredits, acknowledgeNudge, toDto, insufficient };
