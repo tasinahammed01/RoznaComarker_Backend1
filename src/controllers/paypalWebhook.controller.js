@@ -4,6 +4,7 @@ const PaymentProviderEvent = require('../models/PaymentProviderEvent');
 const { PayPalClient } = require('../services/paypal/paypalClient.service');
 const { isKnownSubscription, syncSubscription } = require('../services/paypal/paypalSubscription.service');
 const PayPalPurchaseService = require('../services/paypal/paypalPurchase.service');
+const AutoRenewal = require('../services/paypal/autoRenewal.service');
 const logger = require('../utils/logger');
 const { getPaypalConfig } = require('../config/paypal');
 
@@ -11,8 +12,8 @@ const SUPPORTED = new Set(['BILLING.SUBSCRIPTION.CREATED', 'BILLING.SUBSCRIPTION
   'BILLING.SUBSCRIPTION.UPDATED', 'BILLING.SUBSCRIPTION.CANCELLED', 'BILLING.SUBSCRIPTION.SUSPENDED',
   'BILLING.SUBSCRIPTION.EXPIRED', 'BILLING.SUBSCRIPTION.PAYMENT.FAILED',
   'PAYMENT.CAPTURE.COMPLETED', 'PAYMENT.CAPTURE.DENIED', 'PAYMENT.CAPTURE.DECLINED', 'PAYMENT.CAPTURE.REFUNDED', 'PAYMENT.CAPTURE.REVERSED',
-  // A payment of a recurring subscription.
-  'PAYMENT.SALE.COMPLETED']);
+  // Payments of an auto-renewing subscription.
+  'PAYMENT.SALE.COMPLETED', 'PAYMENT.SALE.REFUNDED', 'PAYMENT.SALE.REVERSED']);
 // PayPal's documentation uses both names for a refused capture.
 const DECLINED_EVENTS = new Set(['PAYMENT.CAPTURE.DENIED', 'PAYMENT.CAPTURE.DECLINED']);
 const PAYMENT_EVENTS = new Set(['PAYMENT.CAPTURE.COMPLETED', ...DECLINED_EVENTS, 'PAYMENT.CAPTURE.REFUNDED', 'PAYMENT.CAPTURE.REVERSED']);
@@ -105,9 +106,12 @@ async function paypalWebhook(req, res) {
     }
     const sale = event.event_type === 'PAYMENT.SALE.COMPLETED';
     const subscriptionId = String((sale ? event.resource?.billing_agreement_id : event.resource?.id) || '').trim();
-    if (sale && !await isKnownSubscription(subscriptionId)) {
+    // A sale of an old subscription is handled below; every other sale belongs to auto-renewal.
+    const renewal = sale && await isKnownSubscription(subscriptionId) ? null : await AutoRenewal.handleEvent(event, new PayPalClient());
+    if (renewal) {
       ledger.status = 'processed'; ledger.processedAt = new Date(); ledger.processingLeaseExpiresAt = null; await ledger.save();
-      return res.json({ received: true, ignored: true });
+      logger.info(`[PAYPAL] auto-renewal webhook processed eventId=${event.id} type=${event.event_type}${renewal.ignored ? ' ignored' : ''}`);
+      return res.json({ received: true, ...(renewal.ignored ? { ignored: true } : {}) });
     }
     if (!subscriptionId) throw Object.assign(new Error('Subscription ID missing'), { code: 'PAYPAL_WEBHOOK_CORRELATION_FAILED' });
     const subscription = await new PayPalClient().getSubscription(subscriptionId);
@@ -125,7 +129,7 @@ async function paypalWebhook(req, res) {
   } catch (error) {
     const review = ['PAYPAL_WEBHOOK_UNKNOWN_PLAN', 'PAYPAL_WEBHOOK_CORRELATION_FAILED', 'PAYPAL_SUBSCRIPTION_PLAN_MISMATCH',
       'PAYPAL_PAYMENT_CORRELATION_FAILED', 'PAYPAL_PAYMENT_EVENT_UNKNOWN', 'PAYPAL_CAPTURE_CORRELATION_MISMATCH',
-      'PAYPAL_CAPTURE_OWNERSHIP_CONFLICT', 'PAYPAL_PARTIAL_REFUND'].includes(error?.code);
+      'PAYPAL_CAPTURE_OWNERSHIP_CONFLICT', 'PAYPAL_PARTIAL_REFUND', 'AUTO_RENEWAL_REVIEW_REQUIRED'].includes(error?.code);
     ledger.status = review ? 'review_required' : 'failed'; ledger.errorCode = error?.code || 'PAYPAL_WEBHOOK_PROCESSING_FAILED';
     ledger.processingLeaseExpiresAt = null; await ledger.save();
     logger.error(`[PAYPAL] webhook processing failed eventId=${event.id} type=${event.event_type} code=${ledger.errorCode}`);

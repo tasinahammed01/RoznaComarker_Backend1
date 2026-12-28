@@ -22,6 +22,7 @@
     "migrate:teacher-annotations": "node scripts/migrateTeacherAnnotations.js",
     "report:credit-reset": "node scripts/creditResetReport.js",
     "report:kept-free-tries": "node scripts/keptFreeTryReport.js",
+    "migrate:auto-renewal-indexes": "node scripts/migrateAutoRenewalIndexes.js",
     "migrate:trial-owner-index": "node scripts/ensureTrialOwnerIndex.js",
     "report:score-review": "node scripts/countScoreReviewState.js",
     "report:rubric-marks": "node scripts/reportRubricMarks.js",

@@ -94,6 +94,13 @@ function closeStreams(userId) {
   }
 }
 
+/** The person can no longer reach the plan page, so an auto-renewing plan must not keep charging them. Does not undo the admin's change on a fault. */
+async function stopRenewals(userId, reason) {
+  try { await require('./renewalState.service').stopRenewalsOf(userId, reason); } catch (error) {
+    logger.error({ event: 'admin.account.stop_renewal_failed', userId: String(userId), error: error?.message });
+  }
+}
+
 async function writeAudit({ admin, user, action, before, after, requestId, reason, changedFields, note }) {
   const key = `${user._id}:${requestId}`;
   await AdminAuditLog.findOneAndUpdate({ action, idempotencyKey: key }, { $setOnInsert: {
@@ -134,7 +141,7 @@ async function changeStatus({ admin, targetId, action, requestId, reason }) {
       ...(spec.blocks ? { sessionsRevokedAt: now } : {}) } }, { returnDocument: 'after' });
     if (!changed) continue; // changed meanwhile (a concurrent click or another admin): read it again and answer from what it is now
     logger.info({ event: 'admin.account.status_changed', userId: String(changed._id), adminUserId: String(admin._id), from: current, to: spec.to });
-    if (spec.blocks) closeStreams(changed._id);
+    if (spec.blocks) { closeStreams(changed._id); await stopRenewals(changed._id, 'Account closed'); }
     const firebase = await syncFirebase(changed, spec.blocks);
     await writeAudit({ admin, user: changed, action: spec.audit, before: { accountStatus: current, isActive: user.isActive !== false },
       after: { accountStatus: spec.to, isActive: !spec.blocks }, requestId, reason: why, changedFields: ['accountStatus', 'isActive'],
@@ -211,6 +218,7 @@ async function changeTeacherToStudent({ admin, targetId, requestId, reason }) {
     if (!changed) continue;
     logger.info({ event: 'user.role_changed', userId: String(changed._id), adminUserId: String(admin._id), from: 'teacher', to: 'student' });
     closeStreams(changed._id);
+    await stopRenewals(changed._id, 'Account changed to a student account');
     await writeAudit({ admin, user: changed, action: 'USER_ROLE_CHANGED', before: { role: 'teacher' }, after: { role: 'student' }, requestId,
       reason: why || 'Admin changed a teacher account to a student account', changedFields: ['role'],
       note: `kept: plan ${holdings.keeps.plan ?? 'none'}, credits ${holdings.keeps.credits ?? 'none'}` });

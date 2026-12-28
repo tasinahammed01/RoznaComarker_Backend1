@@ -12,7 +12,7 @@ const User = require('../models/user.model');
 const InstitutionMember = require('../models/InstitutionMember');
 const { teacherSetup } = require('./accountRoleChange.service');
 const { closeStreams, writeAudit, statusFilter } = require('./accountStatus.service');
-const { renewingSubscription, activeClassesOf } = require('./selfDeletion.service');
+const { paidSubscriptionOf, activeClassesOf } = require('./selfDeletion.service');
 const logger = require('../utils/logger');
 
 const ACTION = 'USER_ROLE_CHANGED_SELF';
@@ -28,7 +28,7 @@ class SelfRoleChangeError extends Error {
 async function blockersOf(user) {
   if (user.role !== 'teacher') return { institutionRoles: 0, paidSubscription: false };
   return { institutionRoles: await InstitutionMember.countDocuments({ userId: user._id, status: { $in: ['ACTIVE', 'INVITED'] } }),
-    paidSubscription: renewingSubscription(user) };
+    paidSubscription: await paidSubscriptionOf(user) };
 }
 
 const isBlocked = b => Boolean(b.institutionRoles || b.paidSubscription);
