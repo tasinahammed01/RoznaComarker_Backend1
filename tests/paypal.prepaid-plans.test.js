@@ -36,8 +36,8 @@ describe('fixed-term prepaid plan entitlements', () => {
     currency: 'USD', createRequestId: `create-${suffix}`, captureRequestId: `capture-${suffix}`, status: 'captured' });
 
   test('calendar periods preserve month-end and leap-year semantics', () => {
-    expect(service.addCalendarPeriod(new Date('2024-01-31T12:00:00Z'), 'monthly').toISOString()).toBe('2024-02-29T12:00:00.000Z');
-    expect(service.addCalendarPeriod(new Date('2024-02-29T12:00:00Z'), 'annual').toISOString()).toBe('2025-02-28T12:00:00.000Z');
+    expect(service.addCalendarPeriod(new Date('2024-01-31T12:00:00Z'), 'monthly').toISOString()).toBe('2024-02-29T20:00:00.000Z');   // the end of 29 February in Oman
+    expect(service.addCalendarPeriod(new Date('2024-02-29T12:00:00Z'), 'annual').toISOString()).toBe('2025-02-28T20:00:00.000Z');
   });
 
   test('duplicate capture fulfills once and same-plan renewal preserves paid time', async () => {
@@ -54,7 +54,7 @@ describe('fixed-term prepaid plan entitlements', () => {
   test('annual term is one calendar year and a different plan is scheduled at current expiry', async () => {
     const now = new Date('2024-02-29T12:00:00Z'); const first = await attempt(3, essential, 'annual');
     const active = await service.fulfillPlanPurchase({ attempt: first, plan: essential, capture: { id: 'CAPTURE-3' }, now });
-    expect(active.endsAt.toISOString()).toBe('2025-02-28T12:00:00.000Z');
+    expect(active.endsAt.toISOString()).toBe('2025-02-28T20:00:00.000Z');
     const changed = await service.fulfillPlanPurchase({ attempt: await attempt(4, pro), plan: pro, capture: { id: 'CAPTURE-4' }, now });
     expect(changed.status).toBe('scheduled'); expect(changed.startsAt.toISOString()).toBe(active.endsAt.toISOString());
   });

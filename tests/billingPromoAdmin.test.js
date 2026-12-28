@@ -250,7 +250,8 @@ describe('confirmed upgrade and manual override rules', () => {
     expect((await Entitlement.findById(current._id)).status).toBe('superseded');expect((await Entitlement.findById(future._id)).status).toBe('superseded');
     expect(await Entitlement.countDocuments()).toBe(3);expect(await Attempt.countDocuments()).toBe(1);expect(await Audit.countDocuments({action:'ADMIN_PLAN_ASSIGNMENT'})).toBe(1);
     await require('../src/services/credit.service').getOrCreateWallet(user._id);
-    expect(await Wallet.findOne({userId:user._id})).toMatchObject({purchasedCredits:19,bonusCredits:11,monthlyCreditsUsed:7});
+    expect(await Wallet.findOne({userId:user._id})).toMatchObject({purchasedCredits:19,bonusCredits:11,
+      monthlyCreditsUsed:planSlug==='free'?7:0});   // a paid assignment starts a new period with full credits
   });
   test('active recurring billing blocks preview with no external or internal mutations',async()=>{await User.updateOne({_id:user._id},{$set:{paypalSubscriptionId:'I-LEGACY',paypalSubscriptionStatus:'ACTIVE'}});await expect(Billing.previewAdmin({actor:admin._id,email:user.email,planSlug:'pro',billingPeriod:'monthly',reason:'Review'})).rejects.toMatchObject({code:'LEGACY_SUBSCRIPTION_ACTIVE'});expect(await Entitlement.countDocuments()).toBe(0);expect((await User.findById(user._id)).paypalSubscriptionId).toBe('I-LEGACY');});
   test('pending checkout blocks admin assignment',async()=>{const preview=await Billing.previewAdmin({actor:admin._id,email:user.email,planSlug:'pro',billingPeriod:'monthly',reason:'Review'});await prepare(await quote());await expect(Billing.assignAdmin({actor:admin._id,quoteId:preview.quoteId,operationId:crypto.randomUUID()})).rejects.toMatchObject({code:'BILLING_CHECKOUT_PENDING'});});

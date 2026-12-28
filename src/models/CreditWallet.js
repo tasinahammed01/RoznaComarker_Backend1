@@ -22,14 +22,17 @@ const creditWalletSchema = new mongoose.Schema({
   monthlyCreditsUsed: { type: Number, min: 0, required: true, default: 0 },
   purchasedCredits: { type: Number, min: 0, required: true, default: 0 },
   bonusCredits: { type: Number, min: 0, required: true, default: 0 },
-  // No longer read: plan credits renew on the 1st of each month in Oman time (credit.service.js calendarMonthCycle).
+  // No longer read: plan credits follow the dates of the paid term (credit.service.js, utils/omanCalendar.js).
   allowanceCycleAnchor: { type: Date },
-  // 'monthly': a paid plan, renewed on the 1st of each month. 'one_time': Free, never renewed. Missing: a wallet from before this rule,
+  // 'monthly': a paid plan, renewed for each monthly period of its term. 'one_time': Free, never renewed. Missing: a wallet from before this rule,
   // converted on its next read (credit.service.js resetMonthlyCreditsIfNeeded).
   allowanceKind: { type: String, enum: ['monthly', 'one_time'] },
   // The account's one Free grant: when it was given (or, for older wallets, treated as given), and what is left of it while on a paid plan.
   freeAllowanceGrantedAt: { type: Date },
   freeCreditsRemaining: { type: Number, min: 0 },
+  // The paid term (PlanEntitlement) the current credits belong to; null: a paid plan without a stored term. Missing: a wallet from before
+  // credits followed the term, adopted on its next read without losing credits.
+  creditTermId: { type: mongoose.Schema.Types.ObjectId, ref: 'PlanEntitlement' },
   billingCycleStart: { type: Date, required: true },
   billingCycleEnd: { type: Date, required: true },
   lastCreditReset: { type: Date, required: true },

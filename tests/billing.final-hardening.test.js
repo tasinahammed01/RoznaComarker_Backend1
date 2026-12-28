@@ -116,9 +116,9 @@ test('inactive-for-sale combined annual plan still maps existing entitlement', a
   expect((await Mapping.getPlanByPayPalPlanId('P-EA')).slug).toBe('essential');
   await expect(Mapping.getPayPalPlanId({ planKey: 'essential', billingInterval: 'yearly' })).rejects.toThrow();
 });
-test('annual plans use the calendar month in Oman time and ignore the start date and historical Stripe dates', () => {
+test('annual plans use monthly periods from the plan start date in Oman time and ignore historical Stripe dates', () => {
   const u = { planStartedAt: new Date('2024-01-31T12:00:00Z'), stripeCurrentPeriodStart: new Date('2024-01-01'), stripeCurrentPeriodEnd: new Date('2025-01-01') };
-  const cycle = Credits.cycleFor(u, { billingInterval: 'yearly' }, new Date('2024-03-01'));   // 04:00 on 1 March in Oman
+  const cycle = Credits.cycleFor(u, null, new Date('2024-03-01'));   // 04:00 on 1 March in Oman
   expect(cycle.start.toISOString()).toBe('2024-02-29T20:00:00.000Z');
   expect(cycle.end.toISOString()).toBe('2024-03-31T20:00:00.000Z');
 });
@@ -138,12 +138,13 @@ test('eligibility-only migration preserves commercial values and institution-onl
 });
 
 
-test('legacy annual wallet resets on each 1st (Oman time) once and preserves purchased and bonus credits', async () => {
+test('legacy annual wallet without a stored term resets once per period from its start date and preserves purchased and bonus credits', async () => {
   const start=new Date('2024-01-31T12:00:00Z');   // a January cycle with the old 12-month end
-  let wallet=await Wallet.create({userId:user._id,monthlyCredits:100,monthlyCreditsUsed:40,purchasedCredits:17,bonusCredits:9,
+  user.planStartedAt=start;await user.save();
+  let wallet=await Wallet.create({userId:user._id,monthlyCredits:100,monthlyCreditsUsed:40,purchasedCredits:17,bonusCredits:9,createdAt:start,
     billingCycleStart:start,billingCycleEnd:new Date('2025-01-31T12:00:00Z'),lastCreditReset:start});
   wallet=await Credits.resetMonthlyCreditsIfNeeded(user,essential,wallet,new Date('2024-02-10'));
-  expect(wallet.monthlyCreditsUsed).toBe(0);   // its cycle began in January, so February renews it
+  expect(wallet.monthlyCreditsUsed).toBe(40);   // started on the 31st: the first period runs to the end of 29 February
   expect(wallet.billingCycleEnd.toISOString()).toBe('2024-02-29T20:00:00.000Z');
   wallet.monthlyCreditsUsed=40;await wallet.save();
   wallet=await Credits.resetMonthlyCreditsIfNeeded(user,essential,wallet,new Date('2024-02-29T19:59:59Z'));
@@ -154,5 +155,5 @@ test('legacy annual wallet resets on each 1st (Oman time) once and preserves pur
   wallet.monthlyCreditsUsed=3;await wallet.save();
   wallet=await Credits.resetMonthlyCreditsIfNeeded(user,essential,wallet,new Date('2024-03-02'));
   expect(wallet.monthlyCreditsUsed).toBe(3);
-  expect(await Transaction.countDocuments({userId:user._id,type:'MONTHLY_RESET'})).toBe(2);
+  expect(await Transaction.countDocuments({userId:user._id,type:'MONTHLY_RESET'})).toBe(1);
 });

@@ -31,18 +31,19 @@ beforeEach(async () => {
   pro = await Plan.create({ name: 'Pro', slug: 'pro', isActive: true, billingInterval: 'month', features: { essayAnalysesPerMonth: 200 } });
   essentialYearly = await Plan.create({ name: 'Essential Yearly', slug: 'essential_yearly', isActive: true, billingInterval: 'year', price: 249,
     features: { essayAnalysesPerMonth: 100 } });
-  teacher = await User.create({ firebaseUid: `credit-reset-${Date.now()}`, email: `credit-reset-${Date.now()}@example.com`, role: 'teacher', plan: free._id });
+  teacher = await User.create({ firebaseUid: `credit-reset-${Date.now()}`, email: `credit-reset-${Date.now()}@example.com`, role: 'teacher', plan: free._id,
+    planStartedAt: at('2026-10-31T06:00:00Z') });   // started on the 31st, no stored term: every period ends with the month (creditTermPeriods has the other days)
 });
 
 /** A stored wallet, as earlier code or this code left it. */
 function wallet(fields) {
   return CreditWallet.create({ userId: teacher._id, monthlyCredits: 100, monthlyCreditsUsed: 0, purchasedCredits: 0, bonusCredits: 0,
-    billingCycleStart: OMAN_DEC_2026, billingCycleEnd: OMAN_JAN_2027, lastCreditReset: OMAN_DEC_2026, ...fields });
+    billingCycleStart: OMAN_DEC_2026, billingCycleEnd: OMAN_JAN_2027, lastCreditReset: OMAN_DEC_2026, createdAt: at('2026-09-01T00:00:00Z'), ...fields });
 }
 const reset = (doc, plan, now) => service.resetMonthlyCreditsIfNeeded(teacher, plan, doc, now);
 const remaining = doc => Math.max(doc.monthlyCredits - doc.monthlyCreditsUsed, 0);
 
-describe('the calendar month in Oman time', () => {
+describe('the calendar month in Oman time (the stored dates of a Free wallet)', () => {
   test.each([
     ['last millisecond of December in Oman', '2026-12-31T19:59:59.999Z', '2026-11-30T20:00:00.000Z', '2026-12-31T20:00:00.000Z'],
     ['first millisecond of January in Oman (still 31 December in UTC)', '2026-12-31T20:00:00.000Z', '2026-12-31T20:00:00.000Z', '2027-01-31T20:00:00.000Z'],
@@ -55,7 +56,7 @@ describe('the calendar month in Oman time', () => {
   });
 });
 
-describe('paid plans renew on the 1st, and unused plan credits do not carry over', () => {
+describe('a paid plan started on the 31st resets on the 1st, and unused plan credits do not carry over', () => {
   test('nothing changes until the first millisecond of the month in Oman, then the full allowance, purchased and bonus kept', async () => {
     let doc = await wallet({ allowanceKind: 'monthly', monthlyCreditsUsed: 70, purchasedCredits: 5, bonusCredits: 3 });
     doc = await reset(doc, essential, at('2026-12-31T19:59:59.999Z'));
@@ -81,7 +82,8 @@ describe('paid plans renew on the 1st, and unused plan credits do not carry over
 
   test('a reset working from a stale read never wipes a debit made after the renewal', async () => {
     teacher.plan = essential._id; await teacher.save();
-    const stale = await wallet({ allowanceKind: 'monthly', monthlyCreditsUsed: 40, billingCycleStart: at('2026-10-31T20:00:00Z'), billingCycleEnd: OMAN_DEC_2026 });
+    const stale = await wallet({ allowanceKind: 'monthly', monthlyCreditsUsed: 40, billingCycleStart: at('2026-10-31T20:00:00Z'), billingCycleEnd: OMAN_DEC_2026,
+      lastCreditReset: at('2026-10-31T20:00:00Z') });
     await service.consumeAssessmentCredit({ userId: teacher._id, submissionId: new mongoose.Types.ObjectId(), assessmentId: 'after-renewal' });
     expect(await CreditWallet.findById(stale._id).lean()).toMatchObject({ monthlyCreditsUsed: 1 });   // renewed now, then debited
     const late = await reset(stale, essential, new Date());   // a second reader still holding the November wallet
@@ -100,7 +102,7 @@ describe('paid plans renew on the 1st, and unused plan credits do not carry over
     expect(await CreditTransaction.countDocuments({ type: 'MONTHLY_RESET' })).toBe(6);
   });
 
-  test('a yearly plan gets the monthly allowance on every 1st', async () => {
+  test('a yearly plan gets the monthly allowance every month', async () => {
     let doc = await wallet({ allowanceKind: 'monthly', monthlyCreditsUsed: 100 });
     doc = await reset(doc, essentialYearly, OMAN_JAN_2027);
     expect(doc).toMatchObject({ monthlyCredits: 100, monthlyCreditsUsed: 0 });
@@ -201,7 +203,7 @@ describe('Free: credits once per account, never renewed', () => {
     expect(doc).toMatchObject({ monthlyCredits: 0, monthlyCreditsUsed: 0 });
   });
 
-  test('the wallet answer shows no reset date for Free and the 1st of next month for a paid plan', async () => {
+  test('the wallet answer shows no reset date for Free and the end of the period for a paid plan', async () => {
     const freeState = await service.getOrCreateWallet(teacher);
     expect(service.toDto(freeState)).toMatchObject({ creditsRenew: false, resetDate: null, monthlyCredits: 30 });
     const paidDoc = await reset(freeState.wallet, essential, new Date());
@@ -218,7 +220,7 @@ describe('Free: credits once per account, never renewed', () => {
 });
 
 describe('wallets from before this rule, on a paid plan', () => {
-  test('a cycle that started this month keeps its credits and now ends on the 1st of next month (Oman time)', async () => {
+  test('a cycle that started this month keeps its credits and takes the dates of the plan', async () => {
     let doc = await wallet({ monthlyCredits: 100, monthlyCreditsUsed: 35, billingCycleStart: at('2026-12-20T00:00:00Z'), billingCycleEnd: at('2027-01-20T00:00:00Z') });
     doc = await reset(doc, essential, at('2026-12-26T10:00:00Z'));
     expect(doc).toMatchObject({ allowanceKind: 'monthly', monthlyCredits: 100, monthlyCreditsUsed: 35, freeCreditsRemaining: 0 });
@@ -226,8 +228,9 @@ describe('wallets from before this rule, on a paid plan', () => {
     expect(await CreditTransaction.countDocuments({ userId: teacher._id })).toBe(0);
   });
 
-  test('a cycle that started before this month\'s 1st renews at once (never fewer credits than before)', async () => {
-    let doc = await wallet({ monthlyCredits: 100, monthlyCreditsUsed: 90, billingCycleStart: at('2026-11-28T00:00:00Z'), billingCycleEnd: at('2026-12-28T00:00:00Z') });
+  test('a cycle whose reset is overdue renews at once (never fewer credits than before)', async () => {
+    let doc = await wallet({ monthlyCredits: 100, monthlyCreditsUsed: 90, billingCycleStart: at('2026-11-28T00:00:00Z'), billingCycleEnd: at('2026-12-28T00:00:00Z'),
+      lastCreditReset: at('2026-11-28T00:00:00Z') });
     doc = await reset(doc, essential, at('2026-12-26T10:00:00Z'));
     expect(doc).toMatchObject({ monthlyCredits: 100, monthlyCreditsUsed: 0 });
     expect(doc.billingCycleStart).toEqual(OMAN_DEC_2026);
@@ -253,7 +256,7 @@ test('the projection used by lists matches what the reset produces, in every cas
   for (const [index, [fields, plan, now]] of cases.entries()) {
     await clearDatabase();
     const doc = await wallet(fields);
-    const projected = service.projectedMonthlyRemaining(doc.toObject(), plan, now);
+    const projected = service.projectedMonthlyRemaining(doc.toObject(), plan, now, { user: teacher });
     expect({ index, projected }).toEqual({ index, projected: remaining(await reset(doc, plan, now)) });
   }
 });
@@ -270,10 +273,11 @@ describe('admin credits list', () => {
     teacher.plan = essential._id; await teacher.save();
     const cycle = service.calendarMonthCycle(new Date());
     await wallet({ allowanceKind: 'monthly', monthlyCreditsUsed: 97, purchasedCredits: 2, bonusCredits: 1,
-      billingCycleStart: new Date(cycle.start.getTime() - 31 * 86400000), billingCycleEnd: cycle.start });
+      billingCycleStart: new Date(cycle.start.getTime() - 31 * 86400000), billingCycleEnd: cycle.start,
+      lastCreditReset: new Date(cycle.start.getTime() - 31 * 86400000) });
     const [row] = await list();
     expect(row).toMatchObject({ plan: 'essential', monthlyRemaining: 100, purchasedCredits: 2, bonusCredits: 1, totalAvailable: 103 });
-    expect(row).not.toHaveProperty('planRecord'); expect(row).not.toHaveProperty('walletState');
+    expect(row).not.toHaveProperty('planRecord'); expect(row).not.toHaveProperty('walletState'); expect(row).not.toHaveProperty('account');
     expect(await CreditWallet.findOne({ userId: teacher._id }).lean()).toMatchObject({ monthlyCreditsUsed: 97 });   // the list writes nothing
   });
 

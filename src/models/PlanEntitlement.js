@@ -11,6 +11,8 @@ const schema = new mongoose.Schema({
   source: { type: String, required: true, enum: ['paypal', 'admin'], index: true },
   startsAt: { type: Date, required: true },
   endsAt: { type: Date, default: null },
+  // The plan's day of the month in Oman time (utils/omanCalendar.js). Set when a renewal continues a term; otherwise it is the start day.
+  anchorDay: { type: Number, min: 1, max: 31 },
   autoRenew: { type: Boolean, required: true, default: false },
   paymentProvider: { type: String, enum: ['paypal'], default: undefined },
   paymentAttemptId: { type: mongoose.Schema.Types.ObjectId, ref: 'PaymentPurchaseAttempt' },

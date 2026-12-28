@@ -10,6 +10,7 @@ const Quote = require('../models/BillingQuote');
 const Audit = require('../models/AdminAuditLog');
 const Promo = require('./promoCode.service');
 const { fail, minor, money, prorate, planMinor } = require('./billingMoney.service');
+const { nextAnchorDay } = require('../utils/omanCalendar');
 const terms = () => require('./planEntitlement.service');
 const QUOTE_MS = 10 * 60 * 1000;
 const ORDER_MS = 30 * 60 * 1000;
@@ -223,8 +224,11 @@ async function fulfill(attempt, plan, capture, now = new Date(), { resolution = 
     const startsAt = ['renewal', 'downgrade'].includes(snap.transition) && snap.scheduledStartsAt && new Date(snap.scheduledStartsAt) > now
       ? new Date(snap.scheduledStartsAt) : now;
     const status = startsAt > now ? 'scheduled' : 'active';
+    // A renewal continues the plan's own day of the month, so a plan started on the 31st is not moved by a short month.
+    const tail = status === 'scheduled' ? ctx.entitlements.find(item => item.endsAt && new Date(item.endsAt).getTime() === startsAt.getTime()) : null;
+    const anchorDay = tail ? nextAnchorDay(tail) : undefined;
     const entitlement = (await Entitlement.create([{ _id: id, userId: saved.userId, planId: snap.planId, planSlug: snap.planSlug,
-      billingPeriod: saved.billingPeriod, status, source: 'paypal', startsAt, endsAt: terms().addCalendarPeriod(startsAt, saved.billingPeriod),
+      billingPeriod: saved.billingPeriod, status, source: 'paypal', startsAt, endsAt: terms().addCalendarPeriod(startsAt, saved.billingPeriod, anchorDay), anchorDay,
       paymentProvider: 'paypal', paymentAttemptId: saved._id, providerOrderId: saved.providerOrderId,
       providerCaptureId: capture.id, paidAmount: saved.expectedAmount, paidCurrency: saved.currency,
       ...(status === 'active' ? { activatedAt: now } : {}) }], { session }))[0];
