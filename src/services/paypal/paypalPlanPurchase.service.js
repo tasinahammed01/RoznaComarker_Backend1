@@ -14,6 +14,10 @@ const Billing = require('../planBilling.service');
 const Money = require('../billingMoney.service');
 
 const LEASE_MS = 120000;
+const CAPTURE_PENDING = 'PAYPAL_CAPTURE_PENDING';
+const CAPTURE_DECLINED = 'PAYPAL_CAPTURE_DECLINED';
+const PENDING_MESSAGE = 'PayPal is still processing your payment. Your plan starts when PayPal confirms it. Do not pay again.';
+const DECLINED_MESSAGE = 'PayPal declined this payment and your plan has not changed. You can start a new checkout.';
 const error = (code, message, statusCode = 400) => Object.assign(new Error(message), { code, statusCode });
 const lease = () => ({ lastAttemptAt: new Date(), processingLeaseExpiresAt: new Date(Date.now() + LEASE_MS) });
 
@@ -118,7 +122,8 @@ async function createOrder({ user, planSlug, billingPeriod = 'monthly', quoteId,
   return publicAttempt(saved);
 }
 
-function validate(order, attempt, allowRefunded = false) {
+/** The one capture of this attempt's own order: right environment, order, owner (custom_id), amount and currency. Throws otherwise. */
+function matchedCapture(order, attempt) {
   if (attempt.providerEnvironment !== getPaypalEnvironment()) {
     throw error('PAYPAL_ENVIRONMENT_MISMATCH', 'Payment environment does not match this purchase', 409);
   }
@@ -129,16 +134,41 @@ function validate(order, attempt, allowRefunded = false) {
     throw error('PAYPAL_CAPTURE_CORRELATION_MISMATCH', 'Payment details do not match this plan purchase', 409);
   }
   const captures = units.flatMap(unit => unit?.payments?.captures || []);
-  const statuses = allowRefunded ? ['COMPLETED', 'PARTIALLY_REFUNDED', 'REFUNDED'] : ['COMPLETED'];
-  if (captures.length !== 1 || !captures[0]?.id || !statuses.includes(String(captures[0].status).toUpperCase()) ||
+  if (captures.length !== 1 || !captures[0]?.id ||
     !sameMoney(captures[0].amount, attempt.expectedAmount, attempt.currency)) throw error('PAYPAL_CAPTURE_NOT_COMPLETED', 'Payment is not completed yet', 409);
   return captures[0];
+}
+
+const captureStatus = capture => String(capture.status).toUpperCase();
+const isPendingCapture = capture => captureStatus(capture) === 'PENDING';
+const isDeclinedCapture = capture => ['DECLINED', 'DENIED', 'FAILED'].includes(captureStatus(capture));
+
+function validate(order, attempt, allowRefunded = false) {
+  const capture = matchedCapture(order, attempt);
+  const statuses = allowRefunded ? ['COMPLETED', 'PARTIALLY_REFUNDED', 'REFUNDED'] : ['COMPLETED'];
+  if (!statuses.includes(captureStatus(capture))) throw error('PAYPAL_CAPTURE_NOT_COMPLETED', 'Payment is not completed yet', 409);
+  return capture;
+}
+
+/** PayPal has the payment but has not completed it: wait. The checkout slot stays taken, so nobody pays twice. */
+async function markPending(attempt, capture) {
+  const saved = await PaymentPurchaseAttempt.findOneAndUpdate({ _id: attempt._id,
+    status: { $in: ['approval_pending', 'capturing', 'failed'] } }, { $set: { status: 'capturing', providerCaptureId: capture.id,
+    captureAttemptedAt: attempt.captureAttemptedAt || new Date(), failureCode: CAPTURE_PENDING, safeFailureMessage: PENDING_MESSAGE,
+    // Already over: a later capture request may ask PayPal again (it reads the order, it never captures twice).
+    processingLeaseExpiresAt: new Date() }, $unset: { failureClass: 1 } }, { returnDocument: 'after' });
+  return publicAttempt(saved || await PaymentPurchaseAttempt.findById(attempt._id));
 }
 
 async function fulfill(attempt, order, allowRefunded = false) {
   if (attempt.status === 'refunded') return publicAttempt(attempt, await require('../../models/PlanEntitlement').findOne({ paymentAttemptId: attempt._id }));
   let capture;
-  try { capture = validate(order, attempt, allowRefunded); }
+  try {
+    capture = matchedCapture(order, attempt);
+    if (attempt.pricingSnapshot && isDeclinedCapture(capture)) return publicAttempt(await Billing.settleDeclined(attempt,
+      { failureCode: CAPTURE_DECLINED, message: DECLINED_MESSAGE }));
+    if (!(attempt.pricingSnapshot && isPendingCapture(capture))) validate(order, attempt, allowRefunded);
+  }
   catch (cause) {
     if (attempt.pricingSnapshot) await PaymentPurchaseAttempt.updateOne({ _id: attempt._id,
       status: { $in: ['capturing', 'captured', 'approval_pending', 'failed'] } }, { $set: {
@@ -148,6 +178,7 @@ async function fulfill(attempt, order, allowRefunded = false) {
   }
   const conflict = await PaymentPurchaseAttempt.findOne({ provider: 'paypal', providerCaptureId: capture.id, _id: { $ne: attempt._id } });
   if (conflict) throw error('PAYPAL_CAPTURE_OWNERSHIP_CONFLICT', 'Payment capture is already assigned', 409);
+  if (isPendingCapture(capture)) return markPending(attempt, capture);
   await PaymentPurchaseAttempt.updateOne({ _id: attempt._id, status: { $nin: ['refunded', 'review_required'] } }, { $set: {
     providerCaptureId: capture.id, status: 'captured', capturedAt: new Date(capture.update_time || capture.create_time || Date.now()), processingLeaseExpiresAt: null
   } });
@@ -188,12 +219,15 @@ async function captureOrder({ user, attemptId, client = new PayPalClient() }) {
     $unset: { failureClass: 1, failureCode: 1, safeFailureMessage: 1, providerDebugId: 1 },
     $inc: { retryCount: 1 } }, { returnDocument: 'after' });
   if (!claimed) throw error('PAYPAL_CAPTURE_PROCESSING', 'Payment confirmation is already processing', 409);
+  const waiting = attempt.failureCode === CAPTURE_PENDING;
   attempt = claimed;
   let order;
   try { order = attempt.providerCaptureId || reconcileOnly ? await client.getOrder(attempt.providerOrderId)
     : await client.captureOrder(attempt.providerOrderId, attempt.captureRequestId); }
   catch (cause) {
     try { order = await client.getOrder(attempt.providerOrderId); } catch { order = null; }
+    // PayPal could not be asked: a payment it already holds keeps waiting, it has not failed.
+    if (waiting && !order) return markPending(attempt, { id: attempt.providerCaptureId });
     if (String(order?.status).toUpperCase() !== 'COMPLETED') return markCaptureFailure(attempt, cause);
   }
   if (reconcileOnly && String(order?.status).toUpperCase() !== 'COMPLETED') {
@@ -209,7 +243,10 @@ async function reconcileCaptureWebhook({ orderId, captureId, client = new PayPal
   const attempt = await PaymentPurchaseAttempt.findOne({ provider: 'paypal', purpose: 'plan_purchase', $or: [
     ...(orderId ? [{ providerOrderId: orderId }] : []), ...(captureId ? [{ providerCaptureId: captureId }] : []) ] });
   if (!attempt) throw error('PAYPAL_PAYMENT_CORRELATION_FAILED', 'Payment cannot be correlated', 422);
-  return fulfill(attempt, await client.getOrder(attempt.providerOrderId));
+  const result = await fulfill(attempt, await client.getOrder(attempt.providerOrderId));
+  // The event says it is decided but PayPal's own answer does not yet: fail, so PayPal sends the event again.
+  if (result.failureCode === CAPTURE_PENDING) throw error(CAPTURE_PENDING, 'PayPal still reports this payment as pending', 503);
+  return result;
 }
 
 async function reconcileRefundOrReversal({ captureId, orderId, eventId, client = new PayPalClient() }) {
@@ -227,6 +264,7 @@ async function reconcileRefundOrReversal({ captureId, orderId, eventId, client =
     await PaymentPurchaseAttempt.updateOne({ _id: attempt._id }, { $set: { status: 'review_required', failureCode: 'PAYPAL_PARTIAL_REFUND' } });
     throw error('PAYPAL_PARTIAL_REFUND', 'Partial plan refund requires review', 422);
   }
+  if (attempt.pricingSnapshot) await Billing.settleRefunded(attempt);
   const entitlement = await Entitlements.reconcileRefund({ attempt, eventId });
   await PaymentPurchaseAttempt.updateOne({ _id: attempt._id }, { $set: { status: 'refunded', refundedAt: new Date(), entitlementId: entitlement?._id } });
   return { attempt, entitlement };
@@ -247,4 +285,5 @@ async function get({ user, attemptId }) {
   return publicAttempt(attempt, attempt.entitlementId ? await require('../../models/PlanEntitlement').findById(attempt.entitlementId) : null);
 }
 
-module.exports = { createOrder, captureOrder, reconcileCaptureWebhook, reconcileRefundOrReversal, cancel, get, trustedPlan, validate, publicAttempt };
+module.exports = { CAPTURE_PENDING, CAPTURE_DECLINED, PENDING_MESSAGE, DECLINED_MESSAGE, matchedCapture, isPendingCapture, isDeclinedCapture,
+  createOrder, captureOrder, reconcileCaptureWebhook, reconcileRefundOrReversal, cancel, get, trustedPlan, validate, publicAttempt };

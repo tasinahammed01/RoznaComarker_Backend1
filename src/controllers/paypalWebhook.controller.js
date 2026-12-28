@@ -10,8 +10,10 @@ const { getPaypalConfig } = require('../config/paypal');
 const SUPPORTED = new Set(['BILLING.SUBSCRIPTION.CREATED', 'BILLING.SUBSCRIPTION.ACTIVATED',
   'BILLING.SUBSCRIPTION.UPDATED', 'BILLING.SUBSCRIPTION.CANCELLED', 'BILLING.SUBSCRIPTION.SUSPENDED',
   'BILLING.SUBSCRIPTION.EXPIRED', 'BILLING.SUBSCRIPTION.PAYMENT.FAILED',
-  'PAYMENT.CAPTURE.COMPLETED', 'PAYMENT.CAPTURE.REFUNDED', 'PAYMENT.CAPTURE.REVERSED']);
-const PAYMENT_EVENTS = new Set(['PAYMENT.CAPTURE.COMPLETED', 'PAYMENT.CAPTURE.REFUNDED', 'PAYMENT.CAPTURE.REVERSED']);
+  'PAYMENT.CAPTURE.COMPLETED', 'PAYMENT.CAPTURE.DENIED', 'PAYMENT.CAPTURE.DECLINED', 'PAYMENT.CAPTURE.REFUNDED', 'PAYMENT.CAPTURE.REVERSED']);
+// PayPal's documentation uses both names for a refused capture.
+const DECLINED_EVENTS = new Set(['PAYMENT.CAPTURE.DENIED', 'PAYMENT.CAPTURE.DECLINED']);
+const PAYMENT_EVENTS = new Set(['PAYMENT.CAPTURE.COMPLETED', ...DECLINED_EVENTS, 'PAYMENT.CAPTURE.REFUNDED', 'PAYMENT.CAPTURE.REVERSED']);
 const PROCESSING_LEASE_MS = 2 * 60 * 1000;
 
 function leaseFields(now = new Date()) {
@@ -89,6 +91,8 @@ async function paypalWebhook(req, res) {
       if (!captureId) throw Object.assign(new Error('Capture ID missing'), { code: 'PAYPAL_PAYMENT_CORRELATION_FAILED' });
       if (event.event_type === 'PAYMENT.CAPTURE.COMPLETED') {
         await PayPalPurchaseService.reconcileCaptureWebhook({ orderId, captureId, client: new PayPalClient() });
+      } else if (DECLINED_EVENTS.has(event.event_type)) {
+        await PayPalPurchaseService.reconcileDeclinedCapture({ orderId, captureId, client: new PayPalClient() });
       } else {
         await PayPalPurchaseService.reconcileRefundOrReversal({ captureId, orderId, eventId: event.id,
           eventType: event.event_type, client: new PayPalClient() });

@@ -82,7 +82,7 @@ PayPal handling preserves required headers and verifies each notification using 
 - `BILLING.SUBSCRIPTION.PAYMENT.FAILED`;
 - `PAYMENT.SALE.COMPLETED`, `REFUNDED`, and `REVERSED`.
 
-One-time Orders use the separate documented `PAYMENT.CAPTURE.COMPLETED`, `PAYMENT.CAPTURE.REFUNDED`, and `PAYMENT.CAPTURE.REVERSED` events described in `paypal-orders-credit-packs.md`; they never use Billing Plans.
+One-time Orders use the separate documented `PAYMENT.CAPTURE.COMPLETED`, `PAYMENT.CAPTURE.DENIED`, `PAYMENT.CAPTURE.DECLINED`, `PAYMENT.CAPTURE.REFUNDED`, and `PAYMENT.CAPTURE.REVERSED` events described in `paypal-orders-credit-packs.md`; they never use Billing Plans.
 
 Verified provider event IDs must be processed idempotently. A browser success redirect must never grant a Membership, plan entitlement, or credits.
 

@@ -31,10 +31,10 @@ async function transaction(work) {
 async function lock(userId, session) {
   return Account.findOneAndUpdate({ userId }, { $inc: { revision: 1 } }, { upsert: true, returnDocument: 'after', session });
 }
-async function context(userId, now = new Date(), session = null) {
+async function context(userId, now = new Date(), session = null, statuses = ['active', 'scheduled']) {
   const user = await User.findById(userId).select('email displayName role plan planStartedAt planExpiresAt paypalSubscriptionId paypalSubscriptionStatus paypalCurrentPeriodEnd').session(session);
   if (!user || user.role !== 'teacher') throw fail('BILLING_USER_NOT_FOUND', 'An eligible teacher account was not found.', 404);
-  const entitlements = await Entitlement.find({ userId, status: { $in: ['active', 'scheduled'] },
+  const entitlements = await Entitlement.find({ userId, status: { $in: statuses },
     $or: [{ endsAt: null }, { endsAt: { $gt: now } }] }).sort({ startsAt: 1 }).limit(51).session(session).lean();
   if (entitlements.length > 50) throw fail('BILLING_REVIEW_REQUIRED', 'This account requires billing review.', 409);
   const current = entitlements.find(item => new Date(item.startsAt) <= now) || null;
@@ -150,17 +150,64 @@ async function assertCaptureAllowed(attempt) {
   const ctx = await context(attempt.userId);
   if (ctx.fingerprint !== attempt.pricingSnapshot.fingerprint || recurring(ctx.user)) throw fail('BILLING_QUOTE_CHANGED', 'Your billing state changed. Contact support before paying.', 409);
 }
-async function fulfill(attempt, plan, capture, now = new Date()) {
+/**
+ * The billing state the price was quoted for. A payment can stay pending at PayPal for days, so a term that simply ran out since the quote
+ * is not a change; anything else (a new, refunded or replaced term, an admin change) is.
+ */
+async function unchangedSinceQuote(ctx, snapshot, session = null) {
+  if (recurring(ctx.user)) return false;
+  if (ctx.fingerprint === snapshot.fingerprint) return true;
+  const atQuote = await context(ctx.user._id, new Date(snapshot.quotedAt), session, ['active', 'scheduled', 'expired']);
+  return atQuote.fingerprint === snapshot.fingerprint;
+}
+/** Who resolved a stuck payment by hand (resolveStuckPlanPayments): written in the same transaction as the change itself. */
+async function auditResolution(attempt, resolution, outcome, session) {
+  if (!resolution) return;
+  await Audit.create([{ adminUserId: resolution.adminUserId, action: 'PAYPAL_STUCK_PAYMENT_RESOLUTION', targetType: 'User',
+    targetId: String(attempt.userId), reason: resolution.reason, status: outcome,
+    before: { attemptId: attempt.attemptId, status: attempt.status, failureCode: attempt.failureCode || null },
+    after: { outcome, planSlug: attempt.planSlug, billingPeriod: attempt.billingPeriod, amount: attempt.expectedAmount, currency: attempt.currency } }], { session });
+}
+/** The payment will never become a plan: gives back the reserved promo use and the account's checkout slot. */
+async function releaseCheckout(attempt, account, session) {
+  await Promo.transition(attempt, 'released', session);
+  if (account.pendingAttempt === attempt.attemptId) { account.pendingAttempt = null; await account.save({ session }); }
+}
+/** PayPal declined the payment. 'cancelled', not 'failed': a failed attempt with retries would block later admin plan changes. */
+async function settleDeclined(attempt, { failureCode, message, resolution = null }) {
+  return transaction(async session => {
+    const account = await lock(attempt.userId, session);
+    const saved = await Attempt.findById(attempt._id).session(session);
+    const settled = ['fulfilled', 'refunded', 'cancelled', ...(resolution ? [] : ['review_required'])];
+    if (settled.includes(saved.status) || await Entitlement.exists({ paymentAttemptId: saved._id }).session(session)) return saved;
+    await auditResolution(saved, resolution, 'released', session);
+    await releaseCheckout(saved, account, session);
+    Object.assign(saved, { status: 'cancelled', failureClass: 'permanent', failureCode, safeFailureMessage: message, processingLeaseExpiresAt: null });
+    return saved.save({ session });
+  });
+}
+/** PayPal refunded the payment in full. Marked first, so a late completed event can no longer grant it. */
+async function settleRefunded(attempt, { resolution = null } = {}) {
+  return transaction(async session => {
+    const account = await lock(attempt.userId, session);
+    const saved = await Attempt.findById(attempt._id).session(session);
+    if (saved.status !== 'refunded') await auditResolution(saved, resolution, 'refunded', session);
+    await releaseCheckout(saved, account, session);
+    Object.assign(saved, { status: 'refunded', refundedAt: saved.refundedAt || new Date(), processingLeaseExpiresAt: null });
+    return saved.save({ session });
+  });
+}
+async function fulfill(attempt, plan, capture, now = new Date(), { resolution = null } = {}) {
   return transaction(async session => {
     const account = await lock(attempt.userId, session);
     const saved = await Attempt.findById(attempt._id).session(session);
     const existing = await Entitlement.findOne({ providerCaptureId: capture.id }).session(session);
     if (existing && String(existing.paymentAttemptId) === String(saved._id)) return existing;
-    if (['cancelled', 'refunded', 'review_required'].includes(saved.status) || account.pendingAttempt !== saved.attemptId)
+    if (['cancelled', 'refunded', ...(resolution ? [] : ['review_required'])].includes(saved.status) || account.pendingAttempt !== saved.attemptId)
       throw fail('BILLING_REVIEW_REQUIRED', 'Payment requires billing review before fulfillment.', 409);
     const ctx = await context(saved.userId, now, session);
-    if (ctx.fingerprint !== saved.pricingSnapshot.fingerprint || recurring(ctx.user)) throw fail('BILLING_REVIEW_REQUIRED', 'Your plan changed during payment. Contact billing support.', 409);
     const snap = saved.pricingSnapshot;
+    if (!await unchangedSinceQuote(ctx, snap, session)) throw fail('BILLING_REVIEW_REQUIRED', 'Your plan changed during payment. Contact billing support.', 409);
     if (snap.historicalPaymentId) {
       // Write the source payment in this transaction too: a concurrent refund
       // must conflict and recheck rather than mint credit from refunded money.
@@ -171,7 +218,7 @@ async function fulfill(attempt, plan, capture, now = new Date()) {
     }
     await Entitlement.updateMany({ userId: saved.userId, status: { $in: ['active', 'scheduled'] }, endsAt: { $ne: null, $lte: now } }, { $set: { status: 'expired', expiredAt: now } }, { session });
     const id = new mongoose.Types.ObjectId();
-    if (snap.transition === 'upgrade' || ctx.current?.planSlug === 'free') await Entitlement.updateOne({ _id: ctx.current._id, status: { $in: ['active', 'scheduled'] } },
+    if (ctx.current && (snap.transition === 'upgrade' || ctx.current.planSlug === 'free')) await Entitlement.updateOne({ _id: ctx.current._id, status: { $in: ['active', 'scheduled'] } },
       { $set: { status: 'superseded', supersededAt: now, supersededBy: id, supersededReason: 'Verified prepaid upgrade/purchase' } }, { session });
     const startsAt = ['renewal', 'downgrade'].includes(snap.transition) && snap.scheduledStartsAt && new Date(snap.scheduledStartsAt) > now
       ? new Date(snap.scheduledStartsAt) : now;
@@ -183,6 +230,8 @@ async function fulfill(attempt, plan, capture, now = new Date()) {
       ...(status === 'active' ? { activatedAt: now } : {}) }], { session }))[0];
     if (status === 'active') await User.updateOne({ _id: saved.userId }, { $set: { plan: plan._id, planStartedAt: startsAt, planExpiresAt: entitlement.endsAt } }, { session });
     await Promo.transition(saved, 'consumed', session);
+    await auditResolution(saved, resolution, 'granted', session);
+    saved.failureClass = undefined; saved.failureCode = undefined; saved.safeFailureMessage = undefined;
     saved.status = 'fulfilled'; saved.entitlementId = id; saved.providerCaptureId = capture.id; saved.processingLeaseExpiresAt = null;
     await saved.save({ session }); account.pendingAttempt = null; await account.save({ session });
     return entitlement;
@@ -268,5 +317,6 @@ async function assignAdmin({ actor, quoteId, operationId }) {
     return entitlement;
   });
 }
-module.exports = { transaction, createQuote, quoteDto, pendingCheckout, prepareAttempt, assertCaptureAllowed, fulfill, cancel,
+module.exports = { transaction, createQuote, quoteDto, pendingCheckout, prepareAttempt, assertCaptureAllowed, unchangedSinceQuote, auditResolution,
+  settleDeclined, settleRefunded, fulfill, cancel,
   expireReservations, lookup, previewAdmin, assignAdmin, context, rank, recurring, adminTier, adminPeriods, QUOTE_MS, ORDER_MS };

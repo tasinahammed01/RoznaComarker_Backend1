@@ -52,7 +52,9 @@ Select only the events in the table below. Copy the Webhook ID returned for this
 | `BILLING.SUBSCRIPTION.SUSPENDED` | Record payment/access issue |
 | `BILLING.SUBSCRIPTION.EXPIRED` | Reconcile expiry |
 | `BILLING.SUBSCRIPTION.PAYMENT.FAILED` | Record payment issue and fetch current state |
-| `PAYMENT.CAPTURE.COMPLETED` | Reconcile/credit an approved pack capture once |
+| `PAYMENT.CAPTURE.COMPLETED` | Grant a paid plan or credit an approved pack capture once |
+| `PAYMENT.CAPTURE.DENIED` | Free the checkout of a pending plan payment that was refused |
+| `PAYMENT.CAPTURE.DECLINED` | Same as `DENIED` |
 | `PAYMENT.CAPTURE.REFUNDED` | Reverse credits when safe, otherwise flag review |
 | `PAYMENT.CAPTURE.REVERSED` | Reverse credits when safe, otherwise flag review |
 
