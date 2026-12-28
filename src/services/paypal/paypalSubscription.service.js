@@ -201,11 +201,13 @@ function subscriptionPeriod(subscription) {
   return { start: start && !Number.isNaN(start.getTime()) ? start : null, end: end && !Number.isNaN(end.getTime()) ? end : null };
 }
 
-/** True when PayPal lists a completed payment of this plan's price whose month (or year) is still running. */
-async function hasCompletedPayment(subscriptionId, plan, client) {
+/** True when PayPal lists a completed payment of this PayPal plan's price whose month (or year) is still running. */
+async function hasCompletedPayment(subscriptionId, providerPlanId, plan, client) {
   const now = new Date(); const since = new Date(now);
   since.setUTCMonth(since.getUTCMonth() - (plan.resolvedBillingInterval === 'yearly' ? 12 : 1));
-  const cents = Math.round(Number(priceForInterval(plan, plan.resolvedBillingInterval)) * 100);
+  // The price of the plan the subscription is on, which may be an earlier one than today's.
+  const known = await require('./paypalPlanPrices.service').byProviderPlanId(providerPlanId);
+  const cents = Math.round(Number(known?.amount ?? priceForInterval(plan, plan.resolvedBillingInterval)) * 100);
   const currency = String(plan.currency || 'USD').toUpperCase();
   const list = await client.listSubscriptionTransactions(subscriptionId, since.toISOString(), now.toISOString());
   return (list?.transactions || []).some(item => {
@@ -264,7 +266,7 @@ async function syncSubscription(subscription, { eventType, client } = {}) {
   const linked = user.paypalSubscriptionId === subscriptionId;
   const held = linked && ['ACTIVE', 'CANCELLED'].includes(user.paypalSubscriptionStatus);
   const unpaid = ['ACTIVE', 'CANCELLED'].includes(status) && !(held && user.paypalPlanId === subscription.plan_id)
-    && !await hasCompletedPayment(subscriptionId, plan, client || new PayPalClient());
+    && !await hasCompletedPayment(subscriptionId, subscription.plan_id, plan, client || new PayPalClient());
   if (unpaid && status === 'ACTIVE') {
     logger.warn({ event: 'paypal_subscription_payment_pending', userId: String(user._id), planKey: plan.slug });
     if (isExpectedRevision && managementAttempt.status !== 'completed') {

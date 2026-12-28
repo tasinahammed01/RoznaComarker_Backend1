@@ -10,11 +10,12 @@ const REQUIRED_PLAN_MAPPINGS = Object.freeze([
 ]);
 
 const PAYPAL_VALIDATION_PURPOSES = Object.freeze({
-  runtime: Object.freeze({ credentials: true, webhook: true, product: true, plans: true, redirects: true }),
+  // Plan ids are in the database (PayPalPlanPrice), one per price. The PAYPAL_*_PLAN_* names are still read when they are set.
+  runtime: Object.freeze({ credentials: true, webhook: true, product: true, redirects: true }),
   provisioning: Object.freeze({ credentials: true, sandboxOnly: true }),
   check: Object.freeze({}),
   authentication: Object.freeze({ credentials: true }),
-  resources: Object.freeze({ credentials: true, product: true, plans: true }),
+  resources: Object.freeze({ credentials: true, product: true }),
   webhookProvisioning: Object.freeze({ credentials: true, sandboxOnly: true })
 });
 

@@ -99,10 +99,11 @@ describe('PayPal provisioning bootstrap validation contexts', () => {
     expect(client.createPlan).toHaveBeenCalledTimes(3);
   });
 
-  test('D: normal runtime remains fail-closed when a required Plan ID is missing', () => {
-    const environment = runtime(); delete environment.PAYPAL_SANDBOX_PLAN_PRO_ANNUAL;
-    expect(() => validatePaypalConfig(environment, { purpose: 'runtime' }))
-      .toThrow(/Missing PAYPAL_SANDBOX_PLAN_PRO_ANNUAL/u);
+  test('D: the server starts without Plan IDs (they are in the database), but not without the Product or Webhook', () => {
+    const environment = runtime(); for (const name of Object.keys(environment)) if (name.includes('_PLAN_')) delete environment[name];
+    expect(() => validatePaypalConfig(environment, { purpose: 'runtime' })).not.toThrow();
+    for (const name of ['PAYPAL_SANDBOX_PRODUCT_ID', 'PAYPAL_SANDBOX_WEBHOOK_ID'])
+      expect(() => validatePaypalConfig({ ...environment, [name]: '' }, { purpose: 'runtime' })).toThrow(new RegExp(name, 'u'));
   });
 
   test('E: paypal:check:auth needs credentials but no Product, Plan, or Webhook IDs', async () => {

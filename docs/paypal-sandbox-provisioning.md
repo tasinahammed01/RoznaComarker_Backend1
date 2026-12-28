@@ -59,6 +59,8 @@ Catalog Products does not define `custom_id`; the provisioner neither sends nor 
 
 The generated manifest contains only Sandbox resource IDs and pricing snapshots. It is ignored by Git. Put the printed IDs in the deployment secret/environment manager; do not commit merchant-specific IDs unless deployment policy explicitly calls for that.
 
+For auto-renewal use `npm run paypal:plan-prices` instead (docs/paypal-auto-renewal.md): it handles changed prices.
+
 If an existing ID differs from current MongoDB pricing, provisioning stops with `PAYPAL_PLAN_PRICE_MISMATCH`. Do not delete, edit, or silently replace the plan. Review the admin price change, decide whether a versioned PayPal plan is intended, and provision it through a separately reviewed action.
 
 If a previous run created resources but stopped before the manifest was written, place the returned safe Product/Plan IDs in the corresponding backend environment variables before retrying. The provisioner also discovers same-name Plan candidates under the verified Product and validates their full GET representation. Missing fixed pricing is reported as `PAYPAL_PLAN_PRICING_MISSING`, separately from a genuine price or currency mismatch.

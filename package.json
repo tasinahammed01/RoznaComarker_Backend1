@@ -39,6 +39,7 @@
     "seed:assessment-credit-packs": "node scripts/seedAssessmentCreditPacks.js",
     "pricing:migrate": "node scripts/migrateAdminPricing.js",
     "paypal:provision:sandbox": "node scripts/paypal/provisionSandboxPlans.js",
+    "paypal:plan-prices": "node scripts/paypal/planPrices.js",
     "paypal:webhook:sandbox": "node scripts/paypal/provisionSandboxWebhook.js",
     "paypal:check": "node scripts/paypal/checkConfiguration.js",
     "paypal:stuck-plans": "node scripts/paypal/resolveStuckPlanPayments.js",

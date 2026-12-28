@@ -7,6 +7,13 @@ function safeFailure(error) {
   return { code: error?.code || 'PAYPAL_RESOURCE_VALIDATION_FAILED', message: error?.message || 'Validation failed' };
 }
 
+/** The PayPal plan in the database for this price, when there is a database connection. */
+async function storedPlanId(definition, environment) {
+  if (require('mongoose').connection.readyState !== 1) return null;
+  return require('./paypalPlanPrices.service').readyPlanId({ planSlug: definition.planKey, billingPeriod: definition.interval === 'yearly' ? 'annual' : 'monthly',
+    amount: definition.price, currency: definition.currency }, environment);
+}
+
 async function validatePayPalResources({ client, plans, environment = process.env } = {}) {
   const config = getPaypalConfig(environment);
   const definitions = planDefinitions(plans);
@@ -21,7 +28,8 @@ async function validatePayPalResources({ client, plans, environment = process.en
   } catch (error) { result.product = { pass: false, error: safeFailure(error) }; }
 
   for (const definition of definitions) {
-    const mapping = getPaypalPlanId(definition.planKey, definition.interval, environment);
+    const stored = await storedPlanId(definition, environment);
+    const mapping = stored ? { value: stored, variable: 'database' } : getPaypalPlanId(definition.planKey, definition.interval, environment);
     const item = { planKey: definition.planKey, interval: definition.interval, variable: mapping.variable, pass: false };
     if (!mapping.value) {
       item.error = { code: 'PAYPAL_PLAN_NOT_CONFIGURED', message: `${mapping.variable} is not configured` };

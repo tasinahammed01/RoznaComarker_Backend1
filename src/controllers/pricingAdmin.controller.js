@@ -3,7 +3,7 @@ const { packRejection } = require('../services/creditPackPolicy');
 const logger = require('../utils/logger');
 const Plan = require('../models/Plan');
 const CreditPack = require('../models/CreditPack');
-const {configuredProviderName}=require('../services/payments/paymentProvider.service');const {isPaypalEnabled}=require('../config/paypal');const pricingRealtime=require('../services/pricingRealtime.service');
+const {configuredProviderName}=require('../services/payments/paymentProvider.service');const {isPaypalEnabled,isAutoRenewalEnabled}=require('../config/paypal');const planPrices=require('../services/paypal/paypalPlanPrices.service');const {PayPalClient}=require('../services/paypal/paypalClient.service');const pricingRealtime=require('../services/pricingRealtime.service');
 
 const PLAN_FIELDS = new Set(['name','monthlyCredits','monthlyPrice','annualPrice','active','displayOrder','recommended','softThresholdPercent','warningThresholdPercent','stripeProductId','stripeMonthlyPriceId','stripeAnnualPriceId']);
 const PACK_FIELDS = new Set(['name','credits','price','currency','active','allowedPlans','displayOrder','stripePriceId']);
@@ -34,9 +34,19 @@ function packDto(pack) { return { name:text(pack.name),code:text(pack.code).toUp
   allowedPlans:Array.isArray(pack.allowedPlans)?pack.allowedPlans.map(value=>text(value).toLowerCase()).filter(Boolean):[],
   displayOrder:Number.isInteger(pack.displayOrder)?pack.displayOrder:0,stripePriceId:text(pack.stripePriceId) }; }
 
+/** With auto-renewal on, whether each price has its PayPal plan: { monthly: 'ready' | 'missing', annual: ... }. A period without a price is left out. */
+async function withAutoRenewal(plans) {
+  if (!isAutoRenewalEnabled()) return plans.map(planDto);
+  const ready = await planPrices.readyTerms(plans);
+  return plans.map(plan => {
+    let terms = []; try { terms = planPrices.planTerms(plan); } catch { /* shown as it is; saving explains the price */ }
+    return { ...planDto(plan), autoRenewal: Object.fromEntries(terms.map(term => [term.billingPeriod,
+      ready.some(item => item.planSlug === term.planSlug && item.billingPeriod === term.billingPeriod) ? 'ready' : 'missing'])) };
+  });
+}
 async function getConfig(req, res) {
   const [plans, packs] = await Promise.all([Plan.find().sort({ displayOrder: 1, slug: 1 }).lean(), CreditPack.find().sort({ displayOrder: 1, code: 1 }).lean()]);
-  const activePaymentProvider=configuredProviderName();return res.json({ success: true, plans: plans.map(planDto), packs: packs.map(packDto), provider:{activePaymentProvider,paypalEnabled:isPaypalEnabled(),stripeEnabled:false} });
+  const activePaymentProvider=configuredProviderName();return res.json({ success: true, plans: await withAutoRenewal(plans), packs: packs.map(packDto), provider:{activePaymentProvider,paypalEnabled:isPaypalEnabled(),stripeEnabled:false} });
 }
 function validateExact(body, fields, res) { const unsupported=Object.keys(body).filter(key=>!fields.has(key));if(unsupported.length){fail(res,400,`Unsupported field: ${unsupported[0]}.`,'PRICING_FIELD_UNSUPPORTED',unsupported[0]);return false}return true; }
 function validatePlan(body,res){
@@ -54,11 +64,13 @@ function validatePlan(body,res){
   for(const field of ['stripeProductId','stripeMonthlyPriceId','stripeAnnualPriceId'])if(body[field]!==undefined&&typeof body[field]!=='string'){fail(res,400,`${field} must be a string.`,'PLAN_STRIPE_FIELD_INVALID',field);return false}
   return true;
 }
-async function updatePlan(req,res){const slug=text(req.params.slug).toLowerCase(),plan=await Plan.findOne({slug});if(!plan)return fail(res,404,'Plan not found.','PLAN_NOT_FOUND');const body=req.body||{};if(!validatePlan(body,res))return;
+async function updatePlan(req,res){const slug=text(req.params.slug).toLowerCase(),plan=await Plan.findOne({slug});if(!plan)return fail(res,404,'Plan not found.','PLAN_NOT_FOUND');const body=req.body||{};if(!validatePlan(body,res))return;const before=plan.toObject();
   plan.name=text(body.name);plan.features=plan.features||{};plan.features.essayAnalysesPerMonth=body.monthlyCredits;plan.price=body.monthlyPrice;plan.annualPrice=body.annualPrice;
   plan.isActive=body.active;plan.displayOrder=body.displayOrder;plan.popular=body.recommended;plan.assessmentCreditNudges={softThresholdPercent:body.softThresholdPercent,warningThresholdPercent:body.warningThresholdPercent};
   plan.stripe=plan.stripe||{};if(body.stripeProductId!==undefined)plan.stripe.productId=text(body.stripeProductId)||undefined;if(body.stripeMonthlyPriceId!==undefined)plan.stripe.monthlyPriceId=text(body.stripeMonthlyPriceId)||undefined;if(body.stripeAnnualPriceId!==undefined)plan.stripe.annualPriceId=text(body.stripeAnnualPriceId)||undefined;
-  await plan.save();publishPricingUpdate({entity:'plan',key:slug});return res.json({success:true,plan:planDto(plan.toObject())});}
+  // The new price's PayPal plan comes first: if PayPal fails, nothing here is saved and the old price stays.
+  if(isAutoRenewalEnabled())try{await planPrices.preparePriceChange(before,plan.toObject(),()=>new PayPalClient())}catch(error){return fail(res,error?.statusCode||502,error?.statusCode?error.message:'The plan was not saved. Please try again.',error?.statusCode?error.code:'PAYPAL_PRICE_CHANGE_FAILED')}
+  await plan.save();publishPricingUpdate({entity:'plan',key:slug});return res.json({success:true,plan:(await withAutoRenewal([plan.toObject()]))[0]});}
 async function savePack(req,res,create=false){const code=text(create?req.body?.code:req.params.code).toUpperCase();if(!/^[A-Z0-9][A-Z0-9_-]{1,79}$/.test(code))return fail(res,400,'Pack code is invalid.','PACK_CODE_INVALID','code');const body={...(req.body||{})};if(create)delete body.code;const pack=create?new CreditPack({code}):await CreditPack.findOne({code});if(!pack)return fail(res,404,'Credit pack not found.','CREDIT_PACK_NOT_FOUND');if(!validateExact(body,PACK_FIELDS,res))return;
  const allowedPlans=Array.isArray(body.allowedPlans)?[...new Set(body.allowedPlans.map(value=>text(value).toLowerCase()).filter(Boolean))]:[];const validPlanCount=await Plan.countDocuments({slug:{$in:allowedPlans}});
  if(!text(body.name))return fail(res,400,'Credit pack name is required.','PACK_NAME_REQUIRED','name');if(!Number.isInteger(body.credits)||body.credits<1)return fail(res,400,'Assessment Credits must be a positive integer.','PACK_CREDITS_INVALID','credits');if(!finite(body.price)||body.price<0)return fail(res,400,'Price must be zero or greater.','PACK_PRICE_INVALID','price');if(!/^[A-Z]{3}$/.test(text(body.currency).toUpperCase()))return fail(res,400,'Currency must be a three-letter code.','PACK_CURRENCY_INVALID','currency');if(!Number.isInteger(body.displayOrder)||body.displayOrder<0)return fail(res,400,'Display order must be a non-negative integer.','PACK_DISPLAY_ORDER_INVALID','displayOrder');if(typeof body.active!=='boolean')return fail(res,400,'Active must be a boolean.','PACK_ACTIVE_INVALID','active');if(!allowedPlans.length||validPlanCount!==allowedPlans.length)return fail(res,400,'Select only valid allowed plans.','PACK_ALLOWED_PLANS_INVALID','allowedPlans');if(body.stripePriceId!==undefined&&typeof body.stripePriceId!=='string')return fail(res,400,'Stripe one-time Price ID must be a string.','PACK_STRIPE_PRICE_INVALID','stripePriceId');

@@ -70,6 +70,13 @@ async function getPayPalPlanId({ planKey, billingInterval }, { environment = pro
   if (!(typeof supportedPrice === 'number' && Number.isFinite(supportedPrice) && supportedPrice > 0)) {
     throw new PayPalPlanMappingError('PAYPAL_BILLING_INTERVAL_UNSUPPORTED', `Plan does not support ${interval} billing`);
   }
+  // The PayPal plan with exactly our price; .env only when there is none.
+  if (PlanModel === Plan) {
+    const prices = require('./paypalPlanPrices.service');
+    const term = prices.planTerms({ ...plan, isActive: true }).find(item => item.billingPeriod === (interval === 'yearly' ? 'annual' : 'monthly'));
+    const providerPlanId = term && await prices.readyPlanId(term, environment);
+    if (providerPlanId) return providerPlanId;
+  }
   const mapping = configuredPlanId(slug, interval, environment);
   if (!mapping.value) throw new PayPalPlanMappingError('PAYPAL_PLAN_NOT_CONFIGURED', `${mapping.variable} is not configured`, 503);
   return mapping.value;
@@ -89,6 +96,10 @@ async function getPlanByPayPalPlanId(paypalPlanId, { environment = process.env, 
     }
   }
   if (matches.length === 1) return matches[0];
+  // Not in .env: a plan of ours at this or an earlier price.
+  const known = PlanModel === Plan ? await require('./paypalPlanPrices.service').byProviderPlanId(id, environment) : null;
+  const owner = known && plans.find(plan => plan.slug === known.planSlug);
+  if (owner) return { ...owner, resolvedBillingInterval: known.billingPeriod === 'annual' ? 'yearly' : 'monthly' };
   if (matches.length > 1) throw new PayPalPlanMappingError('PAYPAL_PLAN_MAPPING_AMBIGUOUS', 'Multiple plans match the provider plan', 503);
   throw new PayPalPlanMappingError('PAYPAL_WEBHOOK_UNKNOWN_PLAN', 'PayPal Plan ID is not configured', 422);
 }
