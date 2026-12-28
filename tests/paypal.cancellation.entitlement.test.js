@@ -12,7 +12,7 @@ process.env.PAYPAL_WEBHOOK_ID = 'WH-SAFE';
 process.env.PAYPAL_RETURN_URL = 'http://localhost:4200/billing/paypal/success';
 process.env.PAYPAL_CANCEL_URL = 'http://localhost:4200/billing/paypal/cancel';
 
-const paypalMock = { createSubscription: jest.fn(), getSubscription: jest.fn(), verifyWebhookSignature: jest.fn() };
+const paypalMock = { createSubscription: jest.fn(), getSubscription: jest.fn(), listSubscriptionTransactions: jest.fn(), verifyWebhookSignature: jest.fn() };
 jest.mock('../src/services/paypal/paypalClient.service', () => ({
   PayPalClient: jest.fn(() => paypalMock), PayPalApiError: class PayPalApiError extends Error {}
 }));
@@ -51,6 +51,8 @@ describe('PayPal Cancellation Entitlement Fix', () => {
   beforeEach(async () => {
     await clearDatabase();
     jest.clearAllMocks();
+    paypalMock.listSubscriptionTransactions.mockResolvedValue({ transactions: [{ id: 'T-1', status: 'COMPLETED', time: new Date().toISOString(),
+      amount_with_breakdown: { gross_amount: { value: '9.99', currency_code: 'USD' } } }] });
     
     free = await Plan.create({
       name: 'Free',

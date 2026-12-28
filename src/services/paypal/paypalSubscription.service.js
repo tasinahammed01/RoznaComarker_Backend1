@@ -4,7 +4,7 @@ const Plan = require('../../models/Plan');
 const User = require('../../models/user.model');
 const PaymentCheckoutAttempt = require('../../models/PaymentCheckoutAttempt');
 const PaymentManagementAttempt = require('../../models/PaymentManagementAttempt');
-const { getPayPalPlanId, getPlanByPayPalPlanId, requestedInterval } = require('./paypalPlanMapping.service');
+const { getPayPalPlanId, getPlanByPayPalPlanId, priceForInterval, requestedInterval } = require('./paypalPlanMapping.service');
 const { assignPlanToUser } = require('../../middlewares/usage.middleware');
 const CreditService = require('../credit.service');
 
@@ -201,7 +201,22 @@ function subscriptionPeriod(subscription) {
   return { start: start && !Number.isNaN(start.getTime()) ? start : null, end: end && !Number.isNaN(end.getTime()) ? end : null };
 }
 
-async function syncSubscription(subscription, { eventType } = {}) {
+/** True when PayPal lists a completed payment of this plan's price whose month (or year) is still running. */
+async function hasCompletedPayment(subscriptionId, plan, client) {
+  const now = new Date(); const since = new Date(now);
+  since.setUTCMonth(since.getUTCMonth() - (plan.resolvedBillingInterval === 'yearly' ? 12 : 1));
+  const cents = Math.round(Number(priceForInterval(plan, plan.resolvedBillingInterval)) * 100);
+  const currency = String(plan.currency || 'USD').toUpperCase();
+  const list = await client.listSubscriptionTransactions(subscriptionId, since.toISOString(), now.toISOString());
+  return (list?.transactions || []).some(item => {
+    const gross = item?.amount_with_breakdown?.gross_amount || {}; const value = String(gross.value ?? '');
+    return String(item?.status || '').toUpperCase() === 'COMPLETED' && /^\d+(\.\d{1,2})?$/u.test(value)
+      && Math.round(Number(value) * 100) === cents && String(gross.currency_code || '').toUpperCase() === currency
+      && new Date(item.time) > since;
+  });
+}
+
+async function syncSubscription(subscription, { eventType, client } = {}) {
   const subscriptionId = String(subscription?.id || '').trim();
   if (!subscriptionId) throw paypalError('PAYPAL_WEBHOOK_CORRELATION_FAILED', 'PayPal Subscription ID is missing', 422);
   let attempt = await PaymentCheckoutAttempt.findOne({ provider: 'paypal', providerSubscriptionId: subscriptionId });
@@ -243,8 +258,35 @@ async function syncSubscription(subscription, { eventType } = {}) {
   }
   const status = String(subscription.status || '').toUpperCase();
   const period = subscriptionPeriod(subscription);
+  // PayPal calls a subscription ACTIVE before its first payment, or a changed plan's first payment, has succeeded.
+  // ACTIVE, and CANCELLED with time left, both entitle (ensureActivePlan), so neither is stored for a plan that is not
+  // paid. A plan this account already holds on this subscription was checked when it was given.
+  const linked = user.paypalSubscriptionId === subscriptionId;
+  const held = linked && ['ACTIVE', 'CANCELLED'].includes(user.paypalSubscriptionStatus);
+  const unpaid = ['ACTIVE', 'CANCELLED'].includes(status) && !(held && user.paypalPlanId === subscription.plan_id)
+    && !await hasCompletedPayment(subscriptionId, plan, client || new PayPalClient());
+  if (unpaid && status === 'ACTIVE') {
+    logger.warn({ event: 'paypal_subscription_payment_pending', userId: String(user._id), planKey: plan.slug });
+    if (isExpectedRevision && managementAttempt.status !== 'completed') {
+      // PayPal has made the change; the plan follows its first payment. Meanwhile the subscription can still be managed.
+      managementAttempt.status = 'provider_pending'; managementAttempt.activeOperationKey = undefined;
+      managementAttempt.processingLeaseExpiresAt = null; await managementAttempt.save();
+    }
+    return { user, plan, attempt, managementAttempt, status, paymentPending: true, holdsPaidPlan: held };
+  }
+  if (unpaid && !linked) {
+    if (attempt) {
+      attempt.status = 'cancelled'; attempt.cancelledAt ||= new Date(); attempt.activeOperationKey = undefined; await attempt.save();
+    }
+    return { user, plan, attempt, managementAttempt, status };
+  }
+  if (unpaid) {
+    // Cancelled before the changed plan was paid: only the plan and time already paid for stay.
+    period.end = held ? null : new Date();
+  } else {
+    user.paypalPlanId = subscription.plan_id;
+  }
   user.paypalSubscriptionId = subscriptionId;
-  user.paypalPlanId = subscription.plan_id;
   user.paypalSubscriptionStatus = status;
   if (period.start) {
     user.paypalCurrentPeriodStart = period.start;
@@ -325,7 +367,17 @@ async function syncSubscription(subscription, { eventType } = {}) {
   if (['CANCELLED', 'EXPIRED'].includes(status)) await PaymentManagementAttempt.updateMany({ provider: 'paypal',
     providerSubscriptionId: subscriptionId, userId: user._id, operation: 'CANCEL', status: { $in: ['processing', 'provider_pending'] } },
     { $set: { status: 'completed', completedAt: new Date(), processingLeaseExpiresAt: null }, $unset: { activeOperationKey: 1 } });
+  // A change that was still waiting for its first payment has been overtaken.
+  if (['ACTIVE', 'CANCELLED', 'EXPIRED'].includes(status)) await PaymentManagementAttempt.updateMany({ provider: 'paypal',
+    providerSubscriptionId: subscriptionId, userId: user._id, operation: 'CHANGE_PLAN', status: 'provider_pending', activeOperationKey: { $exists: false } },
+    { $set: { status: 'cancelled', cancelledAt: new Date() } });
   return { user, plan, attempt, managementAttempt, status };
+}
+
+async function isKnownSubscription(subscriptionId) {
+  if (!subscriptionId) return false;
+  return Boolean(await User.exists({ paypalSubscriptionId: subscriptionId })
+    || await PaymentCheckoutAttempt.exists({ provider: 'paypal', providerSubscriptionId: subscriptionId }));
 }
 
 async function reconcileCheckout({ user, attemptId, client = new PayPalClient() }) {
@@ -335,10 +387,10 @@ async function reconcileCheckout({ user, attemptId, client = new PayPalClient() 
   if (!subscription?.id || String(subscription.id) !== attempt.providerSubscriptionId) {
     throw paypalError('PAYPAL_SUBSCRIPTION_CORRELATION_FAILED', 'Fetched PayPal subscription does not match checkout attempt', 422);
   }
-  const result = await syncSubscription(subscription);
+  const result = await syncSubscription(subscription, { client });
   return { attemptId: attempt.attemptId, subscriptionId: attempt.providerSubscriptionId,
-    status: result.status, active: result.status === 'ACTIVE' };
+    status: result.status, active: result.status === 'ACTIVE' && !result.paymentPending };
 }
 
 module.exports = { ATTEMPT_PROCESSING_LEASE_MS, PAYPAL_BLOCKING_STATUSES, PAYPAL_PENDING_STATUSES,
-  PAYPAL_TERMINAL_STATUSES, approvalUrl, createSubscription, reconcileCheckout, syncSubscription, subscriptionPeriod };
+  PAYPAL_TERMINAL_STATUSES, approvalUrl, createSubscription, isKnownSubscription, reconcileCheckout, syncSubscription, subscriptionPeriod };

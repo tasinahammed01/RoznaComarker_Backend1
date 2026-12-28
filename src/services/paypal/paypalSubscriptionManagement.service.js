@@ -403,7 +403,7 @@ async function reconcileManagement({ user, client }) {
   assertPayPalUser(user);
   const subscription = await authoritativeSubscription(user, client, 'PAYPAL_SUBSCRIPTION_NOT_MANAGEABLE');
   const { syncSubscription } = require('./paypalSubscription.service');
-  const result = await syncSubscription(subscription);
+  await syncSubscription(subscription, { client });
   const User = require('../../models/user.model');
   const freshUser = await User.findById(user._id);
   if (!freshUser) throw domainError('PAYPAL_SUBSCRIPTION_NOT_MANAGEABLE', 'User not found', 404);

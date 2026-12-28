@@ -38,6 +38,10 @@ beforeEach(async () => {
   client = { createSubscription: jest.fn().mockResolvedValue({ id: 'I-FINAL', links: [
     { rel: 'approve', method: 'GET', href: 'https://www.sandbox.paypal.com/approve' }] }),
     getSubscription: jest.fn().mockResolvedValue(provider('P-EM')),
+    listSubscriptionTransactions: jest.fn().mockResolvedValue({ transactions: [{ id: 'T-1', status: 'COMPLETED', time: new Date().toISOString(),
+      amount_with_breakdown: { gross_amount: { value: '24.99', currency_code: 'USD' } } },
+      { id: 'T-2', status: 'COMPLETED', time: new Date().toISOString(),
+      amount_with_breakdown: { gross_amount: { value: '49.99', currency_code: 'USD' } } }] }),
     getPlan: jest.fn().mockResolvedValue({ product_id: 'PROD-FINAL' }),
     reviseSubscription: jest.fn().mockResolvedValue({ links: [{ rel: 'approve', method: 'GET', href: 'https://www.sandbox.paypal.com/approve' }] }) };
 });
@@ -99,11 +103,11 @@ test('SDK claim excludes backend mutation and another SDK worker', async () => {
 test('completed authorized revision remains correlated on later webhook fetch-back', async () => {
   const attemptId = randomUUID();
   await Subscription.createSubscription({ user, planKey: 'essential', billingPeriod: 'monthly', attemptId, client });
-  await Subscription.syncSubscription(provider('P-EM'));
+  await Subscription.syncSubscription(provider('P-EM'), { client });
   user = await User.findById(user._id);
   await Manage.changePlan({ user, targetPlanCode: 'pro', billingPeriod: 'monthly', changeAttemptId: randomUUID(), client });
-  await Subscription.syncSubscription(provider('P-PM'));
-  const again = await Subscription.syncSubscription(provider('P-PM'));
+  await Subscription.syncSubscription(provider('P-PM'), { client });
+  const again = await Subscription.syncSubscription(provider('P-PM'), { client });
   expect(again.plan.slug).toBe('pro');
   expect(again.managementAttempt.status).toBe('completed');
 });

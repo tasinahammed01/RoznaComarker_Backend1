@@ -2,7 +2,7 @@
 
 const PaymentProviderEvent = require('../models/PaymentProviderEvent');
 const { PayPalClient } = require('../services/paypal/paypalClient.service');
-const { syncSubscription } = require('../services/paypal/paypalSubscription.service');
+const { isKnownSubscription, syncSubscription } = require('../services/paypal/paypalSubscription.service');
 const PayPalPurchaseService = require('../services/paypal/paypalPurchase.service');
 const logger = require('../utils/logger');
 const { getPaypalConfig } = require('../config/paypal');
@@ -10,7 +10,9 @@ const { getPaypalConfig } = require('../config/paypal');
 const SUPPORTED = new Set(['BILLING.SUBSCRIPTION.CREATED', 'BILLING.SUBSCRIPTION.ACTIVATED',
   'BILLING.SUBSCRIPTION.UPDATED', 'BILLING.SUBSCRIPTION.CANCELLED', 'BILLING.SUBSCRIPTION.SUSPENDED',
   'BILLING.SUBSCRIPTION.EXPIRED', 'BILLING.SUBSCRIPTION.PAYMENT.FAILED',
-  'PAYMENT.CAPTURE.COMPLETED', 'PAYMENT.CAPTURE.DENIED', 'PAYMENT.CAPTURE.DECLINED', 'PAYMENT.CAPTURE.REFUNDED', 'PAYMENT.CAPTURE.REVERSED']);
+  'PAYMENT.CAPTURE.COMPLETED', 'PAYMENT.CAPTURE.DENIED', 'PAYMENT.CAPTURE.DECLINED', 'PAYMENT.CAPTURE.REFUNDED', 'PAYMENT.CAPTURE.REVERSED',
+  // A payment of a recurring subscription.
+  'PAYMENT.SALE.COMPLETED']);
 // PayPal's documentation uses both names for a refused capture.
 const DECLINED_EVENTS = new Set(['PAYMENT.CAPTURE.DENIED', 'PAYMENT.CAPTURE.DECLINED']);
 const PAYMENT_EVENTS = new Set(['PAYMENT.CAPTURE.COMPLETED', ...DECLINED_EVENTS, 'PAYMENT.CAPTURE.REFUNDED', 'PAYMENT.CAPTURE.REVERSED']);
@@ -101,11 +103,21 @@ async function paypalWebhook(req, res) {
       logger.info(`[PAYPAL] payment webhook processed eventId=${event.id} type=${event.event_type} captureId=${captureId}`);
       return res.json({ received: true });
     }
-    const subscriptionId = String(event.resource?.id || '').trim();
+    const sale = event.event_type === 'PAYMENT.SALE.COMPLETED';
+    const subscriptionId = String((sale ? event.resource?.billing_agreement_id : event.resource?.id) || '').trim();
+    if (sale && !await isKnownSubscription(subscriptionId)) {
+      ledger.status = 'processed'; ledger.processedAt = new Date(); ledger.processingLeaseExpiresAt = null; await ledger.save();
+      return res.json({ received: true, ignored: true });
+    }
     if (!subscriptionId) throw Object.assign(new Error('Subscription ID missing'), { code: 'PAYPAL_WEBHOOK_CORRELATION_FAILED' });
     const subscription = await new PayPalClient().getSubscription(subscriptionId);
     if (String(subscription?.id || '') !== subscriptionId) throw Object.assign(new Error('Provider subscription mismatch'), { code: 'PAYPAL_WEBHOOK_CORRELATION_FAILED' });
     const synced = await syncSubscription(subscription, { eventType: event.event_type });
+    // Failing makes PayPal send the event again, so a payment that completes later is picked up. A plan change
+    // waits for its next billing date instead, which is far longer than PayPal keeps trying.
+    if (synced.paymentPending && (sale || !synced.holdsPaidPlan)) {
+      throw Object.assign(new Error('No completed payment yet'), { code: 'PAYPAL_SUBSCRIPTION_PAYMENT_PENDING' });
+    }
     ledger.status = 'processed'; ledger.processedAt = new Date(); ledger.processingLeaseExpiresAt = null; await ledger.save();
     logger.info(`[PAYPAL] webhook verified eventId=${event.id} type=${event.event_type}`);
     logger.info(`[PAYPAL] subscription synchronized subscriptionId=${subscriptionId} planKey=${synced.plan.slug} status=${synced.status}`);

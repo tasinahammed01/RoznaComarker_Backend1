@@ -3,7 +3,6 @@
 const { PayPalClient } = require('../services/paypal/paypalClient.service');
 const PayPalSubscription = require('../services/paypal/paypalSubscription.service');
 const PayPalManagement = require('../services/paypal/paypalSubscriptionManagement.service');
-const logger = require('../utils/logger');
 
 function client() { return new PayPalClient(); }
 function sendError(res, error) {
@@ -17,14 +16,10 @@ function sendManagementError(res, error) {
     message: error?.message || 'PayPal subscription management failed' });
 }
 
-async function create(req, res) {
-  try {
-    const attempt = await PayPalSubscription.createSubscription({ user: req.user, planKey: req.body.planCode, billingPeriod: req.body.billingPeriod,
-      attemptId: req.body.checkoutAttemptId, client: client() });
-    logger.info(`[PAYPAL] subscription created userId=${req.user._id} planKey=${attempt.planKey} subscriptionId=${attempt.providerSubscriptionId}`);
-    return res.json({ success: true, data: { checkoutAttemptId: attempt.attemptId, subscriptionId: attempt.providerSubscriptionId,
-      approvalUrl: attempt.approvalUrl, status: attempt.status } });
-  } catch (error) { return sendError(res, error); }
+/** The old recurring checkout. Closed: plans are bought through /paypal/orders. */
+function create(_req, res) {
+  return res.status(410).json({ success: false, code: 'PAYPAL_SUBSCRIPTION_CHECKOUT_CLOSED',
+    message: 'This checkout is no longer available. Please buy your plan from the pricing page.' });
 }
 async function reconcile(req, res) {
   try { return res.json({ success: true, data: await PayPalSubscription.reconcileCheckout({ user: req.user,
@@ -137,7 +132,7 @@ async function reconcilePlanChange(req, res) {
     if (subscription.plan_id !== attempt.targetProviderPlanId || subscription.status !== 'ACTIVE') {
       return res.json({ success: true, data: { status: 'provider_pending', targetPlanCode: attempt.targetPlanKey, providerStatus: subscription.status } });
     }
-    await syncSubscription(subscription);
+    await syncSubscription(subscription, { client });
     const confirmed = await PaymentManagementAttempt.findById(attempt._id);
     return res.json({ success: true, data: { status: confirmed.status, targetPlanCode: attempt.targetPlanKey, providerStatus: subscription.status } });
   } catch (error) {

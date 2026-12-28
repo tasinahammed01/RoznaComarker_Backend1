@@ -14,7 +14,7 @@ process.env.PAYPAL_CHANGE_PLAN_RETURN_URL = 'http://localhost:4200/billing/paypa
 process.env.PAYPAL_CHANGE_PLAN_CANCEL_URL = 'http://localhost:4200/billing/paypal/change-plan/cancel';
 process.env.GOOGLE_CLOUD_KEY_FILE = process.env.TEMP + '\\mock-vision-key.json';
 
-const paypalMock = { getSubscription: jest.fn(), getPlan: jest.fn(), cancelSubscription: jest.fn(),
+const paypalMock = { getSubscription: jest.fn(), listSubscriptionTransactions: jest.fn(), getPlan: jest.fn(), cancelSubscription: jest.fn(),
   reviseSubscription: jest.fn(), verifyWebhookSignature: jest.fn() };
 jest.mock('../src/services/paypal/paypalClient.service', () => ({
   PayPalClient: jest.fn(() => paypalMock), PayPalApiError: class PayPalApiError extends Error {}
@@ -57,6 +57,10 @@ describe('PayPal subscription management Phase 3', () => {
       plan: essential._id, paypalSubscriptionId: SUBSCRIPTION, paypalPlanId: 'P-ESSENTIAL-MONTHLY', paypalSubscriptionStatus: 'ACTIVE',
       paypalCurrentPeriodStart: new Date('2026-08-01T00:00:00Z'), paypalCurrentPeriodEnd: new Date('2026-09-01T00:00:00Z') });
     paypalMock.getSubscription.mockResolvedValue(providerSubscription());
+    paypalMock.listSubscriptionTransactions.mockResolvedValue({ transactions: [{ id: 'T-1', status: 'COMPLETED', time: new Date().toISOString(),
+      amount_with_breakdown: { gross_amount: { value: '9.99', currency_code: 'USD' } } },
+      { id: 'T-2', status: 'COMPLETED', time: new Date().toISOString(),
+      amount_with_breakdown: { gross_amount: { value: '19.99', currency_code: 'USD' } } }] });
     paypalMock.getPlan.mockImplementation(async (id) => ({ id, product_id: 'PROD-SAFE', status: 'ACTIVE' }));
     paypalMock.cancelSubscription.mockResolvedValue(null);
     paypalMock.reviseSubscription.mockResolvedValue({ links: [{ rel: 'approve', method: 'GET', href: 'https://www.sandbox.paypal.com/agreements/approve?token=SAFE' }] });
