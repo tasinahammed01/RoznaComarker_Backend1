@@ -2,7 +2,7 @@
 
 const PaymentProviderEvent = require('../models/PaymentProviderEvent');
 const { PayPalClient } = require('../services/paypal/paypalClient.service');
-const { syncSubscription } = require('../services/paypal/paypalSubscription.service');
+const { isKnownSubscription, syncSubscription } = require('../services/paypal/paypalSubscription.service');
 const PayPalPurchaseService = require('../services/paypal/paypalPurchase.service');
 const AutoRenewal = require('../services/paypal/autoRenewal.service');
 const logger = require('../utils/logger');
@@ -104,17 +104,24 @@ async function paypalWebhook(req, res) {
       logger.info(`[PAYPAL] payment webhook processed eventId=${event.id} type=${event.event_type} captureId=${captureId}`);
       return res.json({ received: true });
     }
-    const renewal = await AutoRenewal.handleEvent(event, new PayPalClient());
+    const sale = event.event_type === 'PAYMENT.SALE.COMPLETED';
+    const subscriptionId = String((sale ? event.resource?.billing_agreement_id : event.resource?.id) || '').trim();
+    // A sale of an old subscription is handled below; every other sale belongs to auto-renewal.
+    const renewal = sale && await isKnownSubscription(subscriptionId) ? null : await AutoRenewal.handleEvent(event, new PayPalClient());
     if (renewal) {
       ledger.status = 'processed'; ledger.processedAt = new Date(); ledger.processingLeaseExpiresAt = null; await ledger.save();
       logger.info(`[PAYPAL] auto-renewal webhook processed eventId=${event.id} type=${event.event_type}${renewal.ignored ? ' ignored' : ''}`);
       return res.json({ received: true, ...(renewal.ignored ? { ignored: true } : {}) });
     }
-    const subscriptionId = String(event.resource?.id || '').trim();
     if (!subscriptionId) throw Object.assign(new Error('Subscription ID missing'), { code: 'PAYPAL_WEBHOOK_CORRELATION_FAILED' });
     const subscription = await new PayPalClient().getSubscription(subscriptionId);
     if (String(subscription?.id || '') !== subscriptionId) throw Object.assign(new Error('Provider subscription mismatch'), { code: 'PAYPAL_WEBHOOK_CORRELATION_FAILED' });
     const synced = await syncSubscription(subscription, { eventType: event.event_type });
+    // Failing makes PayPal send the event again, so a payment that completes later is picked up. A plan change
+    // waits for its next billing date instead, which is far longer than PayPal keeps trying.
+    if (synced.paymentPending && (sale || !synced.holdsPaidPlan)) {
+      throw Object.assign(new Error('No completed payment yet'), { code: 'PAYPAL_SUBSCRIPTION_PAYMENT_PENDING' });
+    }
     ledger.status = 'processed'; ledger.processedAt = new Date(); ledger.processingLeaseExpiresAt = null; await ledger.save();
     logger.info(`[PAYPAL] webhook verified eventId=${event.id} type=${event.event_type}`);
     logger.info(`[PAYPAL] subscription synchronized subscriptionId=${subscriptionId} planKey=${synced.plan.slug} status=${synced.status}`);

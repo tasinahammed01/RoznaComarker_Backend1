@@ -55,20 +55,7 @@ router.post('/paypal/orders/cancel', verifyJwtToken, requireRole('teacher'), bod
 router.get('/paypal/orders/pending', verifyJwtToken, requireRole('teacher'), paypalPlanPurchaseController.pending);
 router.get('/paypal/orders/:attemptId', verifyJwtToken, requireRole('teacher'), require('express-validator').param('attemptId').isUUID(4),
   handleValidationResult, paypalPlanPurchaseController.status);
-router.post(
-  '/paypal/create',
-  verifyJwtToken,
-  requireRole('teacher'),
-  createUserRateLimiter({ windowMs: 5 * 60 * 1000, limit: 10, event: 'BILLING_RATE_LIMITED', reason: 'paypal_checkout_user' }),
-  body('planCode').isString().trim().notEmpty(),
-  body('checkoutAttemptId').isUUID(4),
-  body('billingPeriod').optional().isIn(['monthly', 'annual']),
-  body().custom(value => Object.keys(value || {}).every(key => ['planCode', 'checkoutAttemptId', 'billingPeriod'].includes(key))),
-  body('price').not().exists(), body('currency').not().exists(), body('planId').not().exists(),
-  body('credits').not().exists(), body('entitlements').not().exists(),
-  handleValidationResult,
-  paypalSubscriptionController.create
-);
+router.post('/paypal/create', verifyJwtToken, requireRole('teacher'), paypalSubscriptionController.create);
 router.post(
   '/paypal/cancel',
   verifyJwtToken,
