@@ -2,20 +2,22 @@
 // The assignment report PDF must not change the feedback PDF: none of the 18 files that feed the feedback-PDF cache
 // rendererFingerprint may change, and the fingerprint itself must equal the value recorded on base 846dfc04 (before Stage 3).
 // If a later task changes one of these files on purpose, that task updates this table with a justification.
+// 2026-12-28, criterion scores on the teacher's rubric scale: the view model lists the teacher's own criteria ("4/5") and the template prints
+// their level, so both hashes and the fingerprint changed. Feedback PDFs cached before it are made again, as intended.
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
-const BASE_RENDERER_FINGERPRINT = '094d204ac7dcea240e3b5f179cc7ef2e40684dcf4142bf1dfbcc4793dc18f488';
+const BASE_RENDERER_FINGERPRINT = '3ff1495200b67c81b632bdae281113370b8bd63ebb18d164c0a84283bf774372';
 const BASE_FILES = [
   ['../modules/submissionFeedbackPdfGenerator.js', '84cce4f6ea2bfec4bbd38191414300691e1ce3a0e29535e8581723f444b40061'],
-  ['../pdf/submissionFeedbackReportTemplate.js', '84d0449774e82e9c3b9720d389fc13c13a6539301f7a7680376b0361e6b1f8d8'],
+  ['../pdf/submissionFeedbackReportTemplate.js', '823a8c97934fa160a279d7964b50f9bb4c9a4668145437ccef5b6b18ac82b6af'],
   ['../pdf/submittedImageAnnotationLayout.js', '3b4274fc9316595e1e0ed9ea1cc7e6bfe2df87178e586f17fcceb1378c024874'],
   ['../pdf/assets/rubrilo-logo-horizontal-fullcolor@512w.png', '9aab5e0500c20b4011b06a26cf244552b4fa37dd4924d1f84c8a2ae8163b0748'],
   ['../constants/assessmentCategories.js', '69858dc3e039e09267e60708f4962b4fc908b3f1f64e7cc5f1de383e594f2de9'],
   ['../pdf/websiteAnnotationPresentation.js', 'cf007ceef6c47294898917238658942730c6562e1e76376656033b573e95bbf4'],
   ['../pdf/websiteAnnotationRules.generated.js', '647b7140307aed8512325ea2429fd705d104677e2af81c5fb5745ad31bbec643'],
-  ['../pdf/sample/submissionFeedbackReportViewModel.js', 'fb0a78fd112b63f47fe05053a41fb8773ace57f619631b62a259fb869400e356'],
+  ['../pdf/sample/submissionFeedbackReportViewModel.js', '20b4636942422840f0b3bb655e1cafd3f033048e4315663795dda7770bfc9c04'],
   ['./submissionFeedbackReport.service.js', '8297d1b11ee13780ed4d0c4281ad3e376584659d231c81d7e24f20bc3305583f'],
   ['./correctionLegendResolver.service.js', '178b715a195a2a1de076ce0766a3630ab12bbc5b1a1967fb87f309917d718b56'],
   ['./canonicalCorrectionRender.service.js', 'f246dbd7778c99ff1dbeb452b4f533e595e8669e1e3501931b57dda203ec81b2'],

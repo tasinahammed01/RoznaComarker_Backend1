@@ -26,6 +26,7 @@
     "migrate:trial-owner-index": "node scripts/ensureTrialOwnerIndex.js",
     "report:score-review": "node scripts/countScoreReviewState.js",
     "report:rubric-marks": "node scripts/reportRubricMarks.js",
+    "report:rubric-points": "node scripts/reportRubricPoints.js",
     "report:suggestion-messages": "node scripts/reportSuggestionMessages.js",
     "report:unsent-emails": "node scripts/reportUnsentEmails.js",
     "free-trial:setup": "node scripts/setupFreeTrialDemo.js",

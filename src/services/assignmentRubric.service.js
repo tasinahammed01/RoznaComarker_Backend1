@@ -204,5 +204,5 @@ function validateAssignmentRubricInput(raw, designer = false) {
   return [...new Set(errors)];
 }
 
-module.exports = { CUSTOM_RUBRIC_VERSION, normalizeAssignmentRubric, hashNormalizedRubric, calculateCustomRubricScore,
+module.exports = { CUSTOM_RUBRIC_VERSION, rubricSource, normalizeAssignmentRubric, hashNormalizedRubric, calculateCustomRubricScore,
   validateAssignmentRubricInput, ensureStableCriterionIds, validCriterionId };

@@ -69,6 +69,7 @@ describe('a ready result', () => {
     expect(data.result.overallScore).toBe(50);
     expect(data.result.criteria).toHaveLength(5);
     expect(data.result.criteria[0]).toEqual({ criterionId: 'speaking-task', title: 'Task and content', level: 'Developing', weightPercent: 25, points: 12.5,
+      rubricScore: 2, rubricMaxScore: 4,
       comment: expect.any(String) });
     expect(data.result.categories.map(c => c.key)).toEqual(['CONTENT', 'ORGANIZATION', 'GRAMMAR', 'VOCABULARY']);
     expect(data.corrections.map(c => Object.keys(c).sort().join(','))).toEqual(Array(2).fill('category,endChar,id,message,quotedText,startChar,suggestedText,symbol,symbolLabel'));
@@ -77,12 +78,24 @@ describe('a ready result', () => {
     expect(JSON.stringify(res.body)).not.toMatch(FORBIDDEN);
   });
 
+  test('an older result without stored points: shown on the rubric scale when the rubric is still the one it was marked with, otherwise as before', async () => {
+    const SubmissionFeedback = require('../src/models/SubmissionFeedback');
+    const { submission } = await assessedSubmission();
+    const doc = await SubmissionFeedback.findOne({ submissionId: submission._id }).lean();
+    const criteria = doc.customRubricScores.criteria.map(({ rubricScore, rubricMaxScore, ...rest }) => { expect([rubricScore, rubricMaxScore]).toEqual([2, 4]); return rest; });
+    await SubmissionFeedback.updateOne({ _id: doc._id }, { $set: { 'customRubricScores.criteria': criteria } });
+    expect((await result(submission._id, f.teacher.token)).body.data.result.criteria[0]).toMatchObject({ points: 12.5, rubricScore: 2, rubricMaxScore: 4 });
+    const copy = doc.sourceRubric; copy.criteria[0].levels[0].title = 'Another name';
+    await SubmissionFeedback.updateOne({ _id: doc._id }, { $set: { sourceRubric: copy, evaluationRubricSourceHash: 'another-rubric' } });
+    for (const c of (await result(submission._id, f.teacher.token)).body.data.result.criteria) expect(Object.keys(c)).not.toContain('rubricScore');
+  });
+
   test('marks hidden by the teacher (showMarksToStudent false): no score, grade or points; comments and corrections stay', async () => {
     const { submission } = await assessedSubmission();
     await Assignment.updateOne({ _id: f.assignment._id }, { $set: { showMarksToStudent: false } });
     const data = (await result(submission._id, f.student.token)).body.data;
     expect(data.marksVisible).toBe(false);
-    expect(JSON.stringify(data.result)).not.toMatch(/overallScore|"grade"|"points"|"score"|maxScore/);
+    expect(JSON.stringify(data.result)).not.toMatch(/overallScore|"grade"|"points"|"score"|maxScore|rubricScore|rubricMaxScore/);
     expect(data.result.criteria[0]).toEqual({ criterionId: 'speaking-task', title: 'Task and content', level: 'Developing', weightPercent: 25, comment: expect.any(String) });
     expect(data.corrections).toHaveLength(2);
   });

@@ -32,6 +32,8 @@ const normalize = (value) => String(value || '').normalize('NFKC').toLowerCase()
 const number = (value) => Number.isFinite(Number(value)) ? Number(value) : null;
 const round = (value) => Math.round(Number(value) * 100) / 100;
 
+const { hasRubricPoints, presentRubricPoints } = require('./rubricPoints.service');
+
 function isAssessed(submission, feedback) {
   return Boolean(feedback && submission
     && String(submission.evaluationStatus || feedback.evaluationStatus) === 'completed'
@@ -64,7 +66,8 @@ function categoryScores(feedback) {
       const comparisonFingerprint = semanticFingerprint ? crypto.createHash('sha256').update(JSON.stringify({
         stableCriterionId: stableId ? id : null, semanticFingerprint
       })).digest('hex') : null;
-      return { id, name, key: normalize(name), score: number(criterion.weightedPoints),
+      return { id, name, key: normalize(name), rubricScore: number(criterion.rubricScore), rubricMaxScore: number(criterion.rubricMaxScore),
+        score: number(criterion.weightedPoints),
         maxScore: number(criterion.normalizedWeight ?? criterion.weight), source: 'custom', stableId,
         semanticFingerprint, comparisonFingerprint };
     }).filter((item) => item.name && item.score != null && item.maxScore != null);
@@ -75,7 +78,22 @@ function categoryScores(feedback) {
   })).filter((item) => item.score != null && item.maxScore != null);
 }
 
-function matchCategories(previousFeedback, currentFeedback) {
+/**
+ * A matched row on the teacher's rubric scale. The matching itself (which criteria belong together, and whether they can be compared) is
+ * unchanged; a row whose own scale changed between the drafts (5 points, then 100) is shown without a change.
+ */
+function onRubricScale(row, before, after) {
+  const previousScore = before ? before.rubricScore : null, currentScore = after ? after.rubricScore : null;
+  const sameScale = Boolean(before && after) && before.rubricMaxScore === after.rubricMaxScore;
+  if (!before || !after) return { ...row, previousScore, currentScore, maxScore: (after || before).rubricMaxScore };
+  if (row.available && sameScale) return { ...row, previousScore, currentScore, delta: round(currentScore - previousScore), maxScore: after.rubricMaxScore };
+  return { ...row, previousScore, currentScore, delta: null, maxScore: null, available: false, reason: row.reason || 'Criterion score scale changed between drafts.' };
+}
+
+/** rubricScale: show the scores on the teacher's scale. Only when both drafts have it for every criterion; otherwise both keep the weighted points. */
+function matchCategories(previousFeedback, currentFeedback, { rubricScale = false } = {}) {
+  const scaled = rubricScale && hasRubricPoints(previousFeedback?.customRubricScores) && hasRubricPoints(currentFeedback?.customRubricScores);
+  const shown = (row, before, after) => (scaled ? onRubricScale(row, before, after) : row);
   const previous = categoryScores(previousFeedback); const current = categoryScores(currentFeedback);
   const used = new Set(); const rows = [];
   const indexes = { stableId: new Map(), legacyIdTitle: new Map(), title: new Map() };
@@ -102,8 +120,8 @@ function matchCategories(previousFeedback, currentFeedback) {
       index = take(indexes.legacyIdTitle, `${oldItem.id}|${oldItem.key}`);
     if (index < 0 && !oldItem.stableId) { index = take(indexes.title, oldItem.key); strategy = 'normalized_name'; }
     if (index < 0) {
-      rows.push({ categoryId: oldItem.id, name: oldItem.name, previousScore: oldItem.score, currentScore: null,
-        delta: null, maxScore: oldItem.maxScore, available: false, reason: 'Criterion is not present in the current rubric.' });
+      rows.push(shown({ categoryId: oldItem.id, name: oldItem.name, previousScore: oldItem.score, currentScore: null,
+        delta: null, maxScore: oldItem.maxScore, available: false, reason: 'Criterion is not present in the current rubric.' }, oldItem, null));
       continue;
     }
     used.add(index); const next = current[index];
@@ -113,15 +131,15 @@ function matchCategories(previousFeedback, currentFeedback) {
         ? oldItem.comparisonFingerprint === next.comparisonFingerprint
         : oldItem.semanticFingerprint === next.semanticFingerprint);
     const available = compatibleScale && compatibleDefinition;
-    rows.push({ categoryId: next.id || oldItem.id, name: next.name, previousScore: oldItem.score,
+    rows.push(shown({ categoryId: next.id || oldItem.id, name: next.name, previousScore: oldItem.score,
       currentScore: next.score, delta: available ? round(next.score - oldItem.score) : null,
       maxScore: available ? next.maxScore : null, available, matchStrategy: strategy,
       ...(!compatibleScale ? { reason: 'Criterion score scale changed between drafts.' }
-        : !compatibleDefinition ? { reason: 'Criterion definition or configured levels changed between drafts.' } : {}) });
+        : !compatibleDefinition ? { reason: 'Criterion definition or configured levels changed between drafts.' } : {}) }, oldItem, next));
   }
-  current.forEach((item, index) => { if (!used.has(index)) rows.push({ categoryId: item.id, name: item.name,
+  current.forEach((item, index) => { if (!used.has(index)) rows.push(shown({ categoryId: item.id, name: item.name,
     previousScore: null, currentScore: item.score, delta: null, maxScore: item.maxScore, available: false,
-    reason: 'Criterion was added in the current rubric.' }); });
+    reason: 'Criterion was added in the current rubric.' }, null, item)); });
   return rows;
 }
 
@@ -194,11 +212,11 @@ function withV2(result, previous, current, { overlayMissing = false } = {}) {
 
 /** options.v2: only the per-submission comparison asks for it (class progress and the weekly summary keep the v1 counts and cost). */
 function compareDrafts(previous, current, options = {}) {
-  const result = compareDraftsV1(previous, current);
+  const result = compareDraftsV1(previous, current, options);
   return options.v2 && v2Enabled() && result.available ? withV2(result, previous, current, options) : result;
 }
 
-function compareDraftsV1(previous, current) {
+function compareDraftsV1(previous, current, { rubricScale = false } = {}) {
   const ids = { previousSubmissionId: String(previous?.id || ''), currentSubmissionId: String(current?.id || '') };
   if (!isAssessed(current?.submission, current?.feedback)) return unavailable('CURRENT_UNASSESSED', 'Complete the assessment to see improvement.', ids);
   if (!previous) return unavailable('FIRST_DRAFT', 'No previous assessed draft to compare yet.', ids);
@@ -209,7 +227,7 @@ function compareDraftsV1(previous, current) {
   const identicalAssessment = Boolean(previous.feedback.analysisInputHash
     && previous.feedback.analysisInputHash === current.feedback.analysisInputHash);
   if (identicalContent && identicalAssessment && previousScore === currentScore) {
-    const rubricCategories = matchCategories(previous.feedback, previous.feedback).map((item) => ({ ...item, delta: 0 }));
+    const rubricCategories = matchCategories(previous.feedback, previous.feedback, { rubricScale }).map((item) => ({ ...item, delta: 0 }));
     return { available: true, ...ids, identicalContent: true,
       message: 'The submitted files are unchanged from the previous draft.',
       previousDraftNumber: previous.draftNumber, currentDraftNumber: current.draftNumber,
@@ -222,7 +240,7 @@ function compareDraftsV1(previous, current) {
       summary: { improved: false, unchanged: true, declined: false } };
   }
   const delta = round(currentScore - previousScore);
-  const rubricCategories = matchCategories(previous.feedback, current.feedback);
+  const rubricCategories = matchCategories(previous.feedback, current.feedback, { rubricScale });
   const rubricChanged = String(previous.submission.evaluationRubricSourceHash || previous.feedback.evaluationRubricSourceHash || '')
     !== String(current.submission.evaluationRubricSourceHash || current.feedback.evaluationRubricSourceHash || '');
   const issuesAvailable = correctionSetReliable(previous.submission) && correctionSetReliable(current.submission);
@@ -317,7 +335,10 @@ async function comparisonForSubmission(submissionId, user, { againstDraft = null
   // were kept with them). Its list falls back to the raw corrections, so it is marked.
   const overlayMissing = v2Enabled() && previousRevision && !('teacherAnnotations' in previousRevision)
     && Boolean(await require('../models/AnnotationAudit').exists({ submissionId: submission._id, draftNumber: Number(previousRevision.draftNumber) }));
-  let result = compareDrafts(previous[0] ? revisionAssessment(previous[0]) : null, liveAssessment(current[0], feedback), { v2: true, overlayMissing });
+  // Criterion scores on the teacher's own rubric scale, for both drafts or for neither (older results: only when they can be converted).
+  const rubricNow = await Assignment.findById(submission.assignment).select('title rubric rubrics').lean();
+  const onScale = draft => (draft?.feedback ? { ...draft, feedback: presentRubricPoints(draft.feedback, rubricNow) } : draft);
+  let result = compareDrafts(previous[0] ? onScale(revisionAssessment(previous[0])) : null, onScale(liveAssessment(current[0], feedback)), { v2: true, overlayMissing, rubricScale: true });
   if (result.comparisonVersion === 2) {
     const revisions = await SubmissionRevision.find({ sourceSubmissionId: submission._id }).select('draftNumber submittedAt evaluationStatus assessmentStatus feedbackSnapshot').lean();
     result = { ...result, earlierDrafts: earlierDraftsOf(revisions, Number(submission.draftNumber) || 1) };

@@ -51,16 +51,17 @@ async function ensureDefaultSpeakingRubric(teacherId) {
 }
 
 /**
- * { status: 'valid', rubric (normalised), rubricHash, source: 'saved' | 'default' } or { status: 'invalid', diagnostics }.
+ * { status: 'valid', rubric (normalised), rubricHash, source: 'saved' | 'default', rubricInput (as stored, with the teacher's level points) } or { status: 'invalid', diagnostics }.
  * A referenced rubric that is missing, archived or not the teacher's falls back to the built-in default (never to another teacher's).
  */
 async function resolveSpeakingRubric(assignment) {
   const ref = assignment?.speaking?.rubricRef;
   const saved = ref ? await SavedRubric.findOne({ _id: ref, teacher: assignment.teacher, isActive: true }).select('rubricData name').lean() : null;
   const source = saved ? 'saved' : 'default';
-  const result = normalizeAssignmentRubric({ rubrics: saved ? saved.rubricData : DEFAULT_RUBRIC, title: saved?.name || DEFAULT_RUBRIC_NAME });
+  const rubricInput = { rubrics: saved ? saved.rubricData : DEFAULT_RUBRIC, title: saved?.name || DEFAULT_RUBRIC_NAME };
+  const result = normalizeAssignmentRubric(rubricInput);
   if (result.status !== 'valid') return { status: 'invalid', diagnostics: result.diagnostics, source };
-  return { status: 'valid', rubric: result.rubric, rubricHash: hashNormalizedRubric(result), source };
+  return { status: 'valid', rubric: result.rubric, rubricHash: hashNormalizedRubric(result), source, rubricInput };
 }
 
 /**

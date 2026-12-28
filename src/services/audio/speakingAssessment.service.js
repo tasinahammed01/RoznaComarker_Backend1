@@ -310,7 +310,7 @@ async function runOnce(recordingId, { now = () => new Date(), env = process.env,
 
   try {
     const checked = applyGradingChecks({ criteria: value.criteria, corrections: value.corrections, rubric: rubric.rubric, aiGrading });
-    const scored = calculateCustomRubricScore(rubric.rubric, checked.criteria);
+    const scored = require('../rubricPoints.service').withRubricPoints(calculateCustomRubricScore(rubric.rubric, checked.criteria), rubric.rubricInput);
     const cap = offTopicScoreCap(env);
     const capApplies = value.relevance === 'off_topic' && rubric.rubric.criteria.some(c => c.id === TASK_CRITERION_ID) && scored.overallScore > cap;
     const offTopicCap = capApplies ? { applied: true, cap, uncappedScore: scored.overallScore } : { applied: false };

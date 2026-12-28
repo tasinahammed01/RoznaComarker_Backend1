@@ -9,12 +9,14 @@
 // The essay canonical result state (canonicalResultState) assumes OCR fields and the essay assessment version, so a speaking result would
 // always read as "not current" there; the state below is the speaking equivalent. teacherEvaluation.finalFeedback is applied as for essays.
 const Submission = require('../../models/Submission');
+const Assignment = require('../../models/assignment.model');
 const SubmissionFeedback = require('../../models/SubmissionFeedback');
 const AudioRecording = require('../../models/AudioRecording');
 const { buildStudentCorrectionView } = require('../studentCorrectionView.service');
 const { withholdSuggestions } = require('../suggestionWithholding.service');
 const { suggestionsHidden } = require('../assignmentAccessPolicy.service');
 const { finalFeedback } = require('../teacherEvaluation.service');
+const { hasRubricPoints, presentRubricPoints } = require('../rubricPoints.service');
 const { ASSESSMENT_CATEGORY_LABELS } = require('../../constants/assessmentCategories');
 const { TERMINAL_MESSAGES } = require('./speakingAssessment.service');
 const { OPERATIONAL_CODES, STT_UNAVAILABLE_MESSAGE } = require('./stt/errors');
@@ -49,9 +51,10 @@ function stateOf({ recording, submission, feedback, audience }) {
 
 function resultBlock(feedback, { marksVisible }) {
   const custom = feedback.customRubricScores || {};
+  const onRubricScale = hasRubricPoints(custom);
   const speaking = feedback.detailedFeedback?.speaking || {};
   const criteria = (custom.criteria || []).map(c => ({ criterionId: c.criterionId, title: c.title, level: c.selectedLevel, weightPercent: c.normalizedWeight,
-    ...(marksVisible ? { points: c.weightedPoints } : {}), comment: c.comment }));
+    ...(marksVisible ? { points: c.weightedPoints, ...(onRubricScale ? { rubricScore: c.rubricScore, rubricMaxScore: c.rubricMaxScore } : {}) } : {}), comment: c.comment }));
   const categories = APPLICABLE.filter(key => Number(feedback.rubricScores?.[key]?.maxScore) > 0).map(key => ({ key, label: ASSESSMENT_CATEGORY_LABELS[key],
     ...(marksVisible ? { score: feedback.rubricScores[key].score, maxScore: feedback.rubricScores[key].maxScore } : {}), comment: feedback.rubricScores[key].comment || '' }));
   return {
@@ -71,6 +74,14 @@ function fluencyBlock(fluency) {
     longestPauseSeconds: fluency.longestPauseSeconds, repetitions: fluency.repetitionCount };
 }
 
+/** An older result without stored points gets them from the assignment's speaking rubric, when it is still the one it was marked with. */
+async function onTeacherScale(feedback, assignmentId) {
+  if (!feedback?.customRubricScores || hasRubricPoints(feedback.customRubricScores)) return feedback;
+  const assignment = await Assignment.findById(assignmentId).select('teacher speaking').lean();
+  const rubric = assignment ? await require('./speakingRubric').resolveSpeakingRubric(assignment) : null;
+  return rubric?.status === 'valid' ? presentRubricPoints(feedback, rubric.rubricInput) : feedback;
+}
+
 /** context: from speakingSubmission.service accessFor ({ role, submission, assignment, recording }). */
 async function readResult(context) {
   const audience = context.role === 'teacher' ? 'teacher' : 'student';
@@ -82,7 +93,7 @@ async function readResult(context) {
     ? submission.speakingReevaluation : null;
   const recording = context.recording ? await AudioRecording.findById(context.recording._id).select('_id status lastErrorCode +derived').lean() : null;
   const stored = await SubmissionFeedback.findOne({ submissionId: submission._id }).lean();
-  const feedback = stored ? finalFeedback(stored, submission) : null;
+  const feedback = stored ? await onTeacherScale(finalFeedback(stored, submission), submission.assignment) : null;
   const state = stateOf({ recording, submission, feedback, audience });
   const marksVisible = audience === 'teacher' || context.assignment?.showMarksToStudent !== false;
   const ready_ = state === 'ready' && feedback;
