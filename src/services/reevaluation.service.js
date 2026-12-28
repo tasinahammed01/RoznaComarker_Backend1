@@ -18,7 +18,8 @@ function plan({ submission, assignment, policy }) {
 
 /** The assignment context every correction pipeline passes (title, description first then instructions, rubric). */
 const correctionAssignment = assignment => (assignment ? { title: assignment.title || '', description: assignment.description || assignment.instructions || '',
-  rubric: assignment.rubric || null, rubrics: assignment.rubrics || null } : {});
+  rubric: assignment.rubric || null, rubrics: assignment.rubrics || null,
+  ...require('./genreGuidance.service').genreContext(assignment) } : {});
 
 /**
  * Starts a full re-analysis (corrections, then the evaluation) of an essay whose corrections are complete. Returns false when one is

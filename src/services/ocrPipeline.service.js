@@ -361,7 +361,8 @@ async function runOcrAndPersistForFiles({ fileIds, targetDoc, jobId }) {
     shadowAssignment = assignmentDoc ? { title: assignmentDoc.title || '', description: assignmentDoc.description || assignmentDoc.instructions || '', rubric: assignmentDoc.rubric || null, rubrics: assignmentDoc.rubrics || null } : {};
     await canonicalCorrectionsPipeline.generateAndPersist(targetDoc, { assignment: assignmentDoc ? {
       title: assignmentDoc.title || '', description: assignmentDoc.description || assignmentDoc.instructions || '',
-      rubric: assignmentDoc.rubric || null, rubrics: assignmentDoc.rubrics || null
+      rubric: assignmentDoc.rubric || null, rubrics: assignmentDoc.rubrics || null,
+      ...require('./genreGuidance.service').genreContext(assignmentDoc)
     } : {} });
   } catch (err) {
     logger.error({ message: 'Canonical correction generation failed after OCR', error: err?.message || err });

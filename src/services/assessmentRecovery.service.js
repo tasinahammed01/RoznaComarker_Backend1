@@ -152,7 +152,8 @@ async function runClaimedSubmissionWork(doc, owner, config = workerConfig()) {
       const assignmentDoc = await Assignment.findById(doc.assignment).lean();
       const assignment = assignmentDoc ? { title: assignmentDoc.title || '',
         description: assignmentDoc.description || assignmentDoc.instructions || '',
-        rubric: assignmentDoc.rubric || null, rubrics: assignmentDoc.rubrics || null } : {};
+        rubric: assignmentDoc.rubric || null, rubrics: assignmentDoc.rubrics || null,
+        ...require('./genreGuidance.service').genreContext(assignmentDoc) } : {};
       if (doc.correctionStatus !== 'completed' || doc.semanticStatus !== 'completed') {
         await Submission.updateOne({ _id: doc._id, ocrJobId: doc.ocrJobId, analysisLeaseOwner: owner }, { $set: {
           correctionStatus: 'pending', semanticStatus: 'pending', semanticNextRetryAt: null,
