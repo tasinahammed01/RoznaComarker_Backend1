@@ -17,7 +17,7 @@ const run = work => async (req, res) => {
 module.exports = {
   preview: run(req => service.preview({ user: req.user, planSlug: req.query.planCode, billingPeriod: req.query.billingPeriod })),
   create: run(req => service.create({ user: req.user, planSlug: req.body.planCode, billingPeriod: req.body.billingPeriod,
-    attemptId: req.body.checkoutAttemptId, client: new PayPalClient() })),
+    attemptId: req.body.checkoutAttemptId, agreedAmount: req.body.agreedAmount, agreedCurrency: req.body.agreedCurrency, client: new PayPalClient() })),
   reconcile: run(req => service.reconcileCheckout({ user: req.user, attemptId: req.body.checkoutAttemptId, client: new PayPalClient() })),
   cancel: run(req => service.cancel({ user: req.user, client: new PayPalClient() }))
 };

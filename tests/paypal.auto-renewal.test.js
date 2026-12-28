@@ -19,6 +19,7 @@ const { connectInMemoryMongo, disconnectInMemoryMongo, clearDatabase } = require
 const [Plan, User, Entitlement, Attempt, Account, Quote, Audit, Wallet, Ledger, Notification, ProviderEvent, Subscription, Payment] = ['Plan', 'user.model',
   'PlanEntitlement', 'PaymentPurchaseAttempt', 'BillingAccount', 'BillingQuote', 'AdminAuditLog', 'CreditWallet', 'CreditTransaction', 'notification.model',
   'PaymentProviderEvent', 'AutoRenewalSubscription', 'SubscriptionPayment'].map(name => require(`../src/models/${name}`));
+const PlanPrice = require('../src/models/PayPalPlanPrice');
 const Auto = require('../src/services/paypal/autoRenewal.service');
 const Billing = require('../src/services/planBilling.service');
 const Terms = require('../src/services/planEntitlement.service');
@@ -32,7 +33,9 @@ jest.setTimeout(60000);
 
 const oman = text => new Date(`${text.replace(' ', 'T')}${text.includes(' ') ? ':00' : 'T00:00:00'}+04:00`);
 const at = text => jest.setSystemTime(typeof text === 'string' ? oman(text) : text);
-const PRICES = { 'P-E-M': ['9.99', 'MONTH'], 'P-E-Y': ['99.00', 'YEAR'], 'P-P-M': ['19.99', 'MONTH'], 'P-P-Y': ['199.00', 'YEAR'] };
+const PRICES = { 'P-E-M': ['9.99', 'MONTH'], 'P-E-Y': ['99.00', 'YEAR'], 'P-P-M': ['19.99', 'MONTH'], 'P-P-Y': ['199.00', 'YEAR'], 'P-E-M2': ['12.99', 'MONTH'] };
+const sellAt = (planSlug, id) => PlanPrice.create({ providerEnvironment: 'sandbox', planSlug, billingPeriod: PRICES[id][1] === 'YEAR' ? 'annual' : 'monthly',
+  amount: PRICES[id][0], currency: 'USD', status: 'ready', providerPlanId: id });
 let free, essential, pro, user, remote, down;
 const fresh = () => User.findById(user._id);
 const planNow = async () => (await ensureActivePlan(await fresh())).slug;
@@ -46,8 +49,10 @@ const send = (type, resource, id = crypto.randomUUID()) => request(app).post('/a
 const api = (path, body) => request(app).post(`/api/subscription/paypal/auto-renewal/${path}`).set(auth()).send(body);
 
 /** The buyer's side: start, and approve in the PayPal window. */
-async function start(planCode = 'essential', billingPeriod = 'monthly', checkoutAttemptId = crypto.randomUUID()) {
-  const response = await api('create', { planCode, billingPeriod, checkoutAttemptId });
+async function start(planCode = 'essential', billingPeriod = 'monthly', checkoutAttemptId = crypto.randomUUID(), agreedAmount = undefined) {
+  const plan = await Plan.findOne({ slug: planCode }).lean();
+  agreedAmount ??= Number(billingPeriod === 'annual' ? plan?.annualPrice : plan?.price).toFixed(2);
+  const response = await api('create', { planCode, billingPeriod, checkoutAttemptId, agreedAmount, agreedCurrency: 'USD' });
   return { response, attemptId: checkoutAttemptId, sub: remote.get(response.body.data?.subscriptionId) };
 }
 const approve = async sub => { sub.status = 'ACTIVE'; return send('BILLING.SUBSCRIPTION.ACTIVATED', { id: sub.id, custom_id: sub.custom_id }); };
@@ -100,6 +105,7 @@ beforeEach(async () => {
   mockPayPal.cancelSubscription.mockReset().mockImplementation(online(id => { remote.get(id).status = 'CANCELLED'; return null; }));
   const plan = (name, price, annualPrice, credits) => Plan.create({ name, slug: name.toLowerCase(), price, annualPrice, currency: 'USD', isActive: true, features: { essayAnalysesPerMonth: credits } });
   free = await plan('Free', 0, undefined, 30); essential = await plan('Essential', 9.99, 99, 100); pro = await plan('Pro', 19.99, 199, 300);
+  for (const [slug, id] of [['essential', 'P-E-M'], ['essential', 'P-E-Y'], ['pro', 'P-P-M'], ['pro', 'P-P-Y']]) await sellAt(slug, id);
   user = await User.create({ firebaseUid: 'teacher', email: 'teacher@example.test', role: 'teacher', plan: free._id });
 });
 
@@ -178,6 +184,29 @@ describe('the first payment', () => {
     user = await User.create({ firebaseUid: 'other', email: 'other@example.test', role: 'teacher', plan: free._id });
     expect((await start('essential', 'monthly', id)).response.status).toBe(409);
     expect((await api('reconcile', { checkoutAttemptId: id })).status).toBe(404);
+  });
+  test('a new price: running subscriptions renew at theirs, new ones start at the new one', async () => {
+    const sub = await subscribe('essential', 'monthly'); await Plan.updateOne({ slug: 'essential' }, { price: 12.99 }); await sellAt('essential', 'P-E-M2');
+    expect((await mine()).renewal).toMatchObject({ amount: '9.99', currency: 'USD' });
+    at('2028-01-28 14:00'); await charge(sub); const paid = await Payment.find().lean();
+    expect(paid.map(item => item.status)).toEqual(['applied', 'applied']); expect(await terms()).toHaveLength(2); expect(await planNow()).toBe('essential');
+    user = await User.create({ firebaseUid: 'newer', email: 'newer@example.test', role: 'teacher', plan: free._id });
+    const next = await subscribe('essential', 'monthly'); expect(next.plan_id).toBe('P-E-M2'); expect((await row(next)).amount).toBe('12.99'); expect(await planNow()).toBe('essential');
+  });
+  test('the price changes while the buyer is at checkout: they must agree again; an approval already begun keeps its price', async () => {
+    const begun = await start(); await Plan.updateOne({ slug: 'essential' }, { price: 12.99 }); await sellAt('essential', 'P-E-M2');
+    const { response } = await start('essential', 'monthly', crypto.randomUUID(), '9.99');
+    expect([response.status, response.body.code, response.body.message]).toEqual([409, 'AUTO_RENEWAL_PRICE_CHANGED', 'The price has changed to USD 12.99. Please check it and agree again.']);
+    expect(remote.size).toBe(1); await approve(begun.sub); await charge(begun.sub); expect(await planNow()).toBe('essential'); expect((await row(begun.sub)).amount).toBe('9.99');
+  });
+  test('a page from before this change sends no price and is asked to agree again', async () => {
+    const response = await api('create', { planCode: 'essential', billingPeriod: 'monthly', checkoutAttemptId: crypto.randomUUID() });
+    expect([response.status, response.body.code]).toEqual([409, 'AUTO_RENEWAL_PRICE_CHANGED']); expect(remote.size).toBe(0);
+  });
+  test('a price without its PayPal plan is not offered, although .env has an id', async () => {
+    await Plan.updateOne({ slug: 'essential' }, { price: 12.99 }); const { response } = await start();
+    expect([response.status, response.body.code]).toEqual([409, 'AUTO_RENEWAL_PRICE_NOT_READY']); expect(mockPayPal.getPlan).not.toHaveBeenCalled(); expect(await Subscription.countDocuments()).toBe(0);
+    await prepaid(await Plan.findOne({ slug: 'essential' }).lean()); expect(await planNow()).toBe('essential');   // paying once still works
   });
   test('PayPal\'s own plan must have our price, period and nothing extra', async () => {
     const real = mockPayPal.getPlan.getMockImplementation();

@@ -200,7 +200,9 @@ router.get('/paypal/auto-renewal/preview', verifyJwtToken, requireRole('teacher'
   planCode(query), query('billingPeriod').isIn(['monthly', 'annual']), handleValidationResult, autoRenewalController.preview);
 router.post('/paypal/auto-renewal/create', verifyJwtToken, requireRole('teacher'), renewalLimit(10, 'auto_renewal_create'),
   planCode(body), body('billingPeriod').isIn(['monthly', 'annual']), body('checkoutAttemptId').isUUID(4),
-  onlyKeys('planCode', 'billingPeriod', 'checkoutAttemptId'), handleValidationResult, autoRenewalController.create);
+  // The price the buyer agreed to. Only compared with ours, never charged; missing (a page from before this) counts as another price.
+  body('agreedAmount').optional().isString().isLength({ max: 20 }), body('agreedCurrency').optional().isString().isLength({ max: 3 }),
+  onlyKeys('planCode', 'billingPeriod', 'checkoutAttemptId', 'agreedAmount', 'agreedCurrency'), handleValidationResult, autoRenewalController.create);
 router.post('/paypal/auto-renewal/reconcile', verifyJwtToken, requireRole('teacher'), renewalLimit(30, 'auto_renewal_reconcile'),
   body('checkoutAttemptId').isUUID(4), onlyKeys('checkoutAttemptId'), handleValidationResult, autoRenewalController.reconcile);
 router.post('/paypal/auto-renewal/cancel', verifyJwtToken, requireRole('teacher'), renewalLimit(10, 'auto_renewal_cancel'),

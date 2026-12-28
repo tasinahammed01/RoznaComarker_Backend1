@@ -19,8 +19,7 @@ const { createNotification } = require('../notification.service');
 const { fail, minor, money, planMinor } = require('../billingMoney.service');
 const { nextAnchorDay } = require('../../utils/omanCalendar');
 const { getPaypalEnvironment, getPaypalRedirectUrls, isAutoRenewalEnabled } = require('../../config/paypal');
-const { getPayPalPlanId } = require('./paypalPlanMapping.service');
-const { normalizePayPalPlan } = require('./paypalProvisioning.service');
+const PlanPrices = require('./paypalPlanPrices.service');
 const logger = require('../../utils/logger');
 
 const HOUR = 3600000;
@@ -38,12 +37,16 @@ const oman = date => new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: '
 
 // ---- Checkout ----
 
+const notAvailable = (code, statusCode) => fail(code, 'Auto-renewal is not available for this plan right now. You can still pay for one term.', statusCode);
+
 /** What the buyer is about to agree to: the price, and when the first and the next charge are. Reads only. */
 async function preview({ user, planSlug, billingPeriod, now = new Date() }) {
   if (!isAutoRenewalEnabled()) throw fail('AUTO_RENEWAL_UNAVAILABLE', 'Auto-renewal is not available. You can still pay for one term.', 409);
   const plan = await Billing.selectedPlan(planSlug, billingPeriod);
   const cents = planMinor(plan, billingPeriod);
   if (cents < 1) throw fail('PLAN_PRICE_INVALID', 'Plan checkout requires a positive price.');
+  const price = { planSlug: plan.slug, billingPeriod, amount: money(cents), currency: String(plan.currency).toUpperCase() };
+  if (!await PlanPrices.readyPlanId(price)) throw notAvailable('AUTO_RENEWAL_PRICE_NOT_READY', 409);
   const ctx = await Billing.context(user._id, now);
   if (Billing.recurring(ctx.user) || Terms.recurringPaidThrough(ctx.user, now))
     throw fail('LEGACY_SUBSCRIPTION_ACTIVE', 'Manage existing recurring billing before starting auto-renewal.', 409);
@@ -61,7 +64,7 @@ async function preview({ user, planSlug, billingPeriod, now = new Date() }) {
   const paidThrough = paid.length ? new Date(Math.max(...paid.map(term => new Date(term.endsAt).getTime()))) : null;
   const waits = paidThrough && paidThrough.getTime() - CHARGE_BEFORE_END_MS > now.getTime() + HOUR;
   const firstChargeAt = waits ? new Date(paidThrough.getTime() - CHARGE_BEFORE_END_MS) : null;
-  return { planId: String(plan._id), planSlug: plan.slug, billingPeriod, amount: money(cents), currency: String(plan.currency).toUpperCase(),
+  return { planId: String(plan._id), ...price,
     firstChargeAt, planStartsAt: paidThrough,
     // The day of the charge after the first one: the last day of the first term.
     nextChargeAt: new Date(Terms.addCalendarPeriod(firstChargeAt || now, billingPeriod).getTime() - 1),
@@ -70,32 +73,36 @@ async function preview({ user, planSlug, billingPeriod, now = new Date() }) {
 
 /** PayPal charges what its own plan says, so that must be exactly the price, currency and period we show. */
 async function assertProviderPlan(providerPlanId, terms, client) {
-  const remote = await client.getPlan(providerPlanId);
-  const plan = normalizePayPalPlan(remote);
-  const extras = Number(remote?.payment_preferences?.setup_fee?.value || 0) > 0 || Number(remote?.taxes?.percentage || 0) > 0;
-  if (plan.planId !== providerPlanId || plan.status !== 'ACTIVE' || remote.billing_cycles?.length !== 1 || extras || plan.price !== terms.amount
-    || plan.currency !== terms.currency || plan.intervalUnit !== (terms.billingPeriod === 'annual' ? 'YEAR' : 'MONTH')
-    || plan.intervalCount !== 1 || plan.totalCycles !== 0) {
-    logger.error({ event: 'auto_renewal_plan_mismatch', planSlug: terms.planSlug, billingPeriod: terms.billingPeriod });
-    throw fail('AUTO_RENEWAL_PLAN_MISMATCH', 'Auto-renewal is not available for this plan right now. You can still pay for one term.', 503);
+  const problem = PlanPrices.planProblem(await client.getPlan(providerPlanId), providerPlanId, terms);
+  if (problem) {
+    logger.error({ event: 'auto_renewal_plan_mismatch', planSlug: terms.planSlug, billingPeriod: terms.billingPeriod, problem });
+    throw notAvailable('AUTO_RENEWAL_PLAN_MISMATCH', 503);
   }
 }
 
 const checkoutDto = row => ({ checkoutAttemptId: row.attemptId, subscriptionId: row.providerSubscriptionId, approvalUrl: row.approvalUrl || null,
   status: row.status, amount: row.amount, currency: row.currency, firstChargeAt: row.firstChargeAt || null });
 
-/** Creates the subscription at PayPal for the buyer to approve. The same attempt again (double click, lost answer) gives the same one. */
-async function create({ user, planSlug, billingPeriod, attemptId, client, now = new Date() }) {
+/**
+ * Creates the subscription at PayPal for the buyer to approve. The same attempt again (double click, lost answer) gives the same one.
+ * agreedAmount and agreedCurrency: the price on the buyer's page when they agreed. If ours is another one by now, they must agree again.
+ */
+async function create({ user, planSlug, billingPeriod, attemptId, agreedAmount, agreedCurrency, client, now = new Date() }) {
   let row = await Subscription.findOne({ attemptId });
   if (row && (String(row.userId) !== String(user._id) || row.planSlug !== planSlug || row.billingPeriod !== billingPeriod))
     throw fail('AUTO_RENEWAL_ATTEMPT_CONFLICT', 'Start a new checkout for this plan.', 409);
   if (row?.providerSubscriptionId) return checkoutDto(row);
   const terms = await preview({ user, planSlug, billingPeriod, now });
+  // A row whose PayPal answer was lost keeps the price it was started with.
+  const { amount, currency } = row || terms;
+  if (agreedAmount !== amount || agreedCurrency !== currency)
+    throw fail('AUTO_RENEWAL_PRICE_CHANGED', `The price has changed to ${terms.currency} ${terms.amount}. Please check it and agree again.`, 409);
   // A prepaid order that may still be paid would give the plan twice.
   if ((await Account.findOne({ userId: user._id }).lean())?.pendingAttempt)
     throw fail('BILLING_CHECKOUT_PENDING', 'Finish or cancel the existing plan checkout first.', 409);
   if (!row) {
-    const providerPlanId = await getPayPalPlanId({ planKey: planSlug, billingInterval: billingPeriod });
+    const providerPlanId = await PlanPrices.readyPlanId(terms);
+    if (!providerPlanId) throw notAvailable('AUTO_RENEWAL_PRICE_NOT_READY', 409);
     await assertProviderPlan(providerPlanId, terms, client);
     try {
       row = await Subscription.create({ userId: user._id, attemptId, providerEnvironment: getPaypalEnvironment(), providerPlanId,

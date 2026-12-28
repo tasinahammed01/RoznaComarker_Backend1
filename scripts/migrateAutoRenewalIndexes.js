@@ -9,13 +9,15 @@ const mongoose = require('mongoose');
 const INDEX_NAMES = Object.freeze({
   AutoRenewalSubscription: ['auto_renewal_attempt_v1', 'auto_renewal_provider_v1', 'auto_renewal_user_status_v1', 'auto_renewal_next_check_v1'],
   SubscriptionPayment: ['subscription_payment_transaction_v1', 'subscription_payment_subscription_v1'],
-  PlanEntitlement: ['plan_entitlement_grace_v1']
+  PlanEntitlement: ['plan_entitlement_grace_v1'],
+  PayPalPlanPrice: ['paypal_plan_price_v1', 'paypal_plan_price_provider_v1']
 });
 
-/** Creates the indexes on the connected database and returns each collection's index names. */
-async function ensureAutoRenewalIndexes() {
+/** Creates the indexes on the connected database (of all these models, or only the named ones) and returns each collection's index names. */
+async function ensureAutoRenewalIndexes(models = Object.keys(INDEX_NAMES)) {
   const result = {};
-  for (const [name, indexNames] of Object.entries(INDEX_NAMES)) {
+  for (const name of models) {
+    const indexNames = INDEX_NAMES[name];
     const Model = require(`../src/models/${name}`);
     const specs = Model.schema.indexes().filter(([, options]) => indexNames.includes(options?.name));
     if (specs.length !== indexNames.length) throw new Error(`${name} index definitions are missing from the schema`);

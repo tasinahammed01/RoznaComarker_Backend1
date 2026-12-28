@@ -19,7 +19,12 @@ async function createCardOrder(req, res) {
     packCode: req.body.packCode, attemptId: req.body.checkoutAttemptId, fundingSource: 'card' }) }); }
   catch (error) { return fail(res, error); }
 }
-function capabilities(_req, res) {
+/** With auto-renewal on: the plans and periods whose current price has its PayPal plan. Any other is sold as one term only. */
+async function autoRenewalPlans() {
+  const plans = await require('../models/Plan').find({ isActive: true }).lean();
+  return (await require('../services/paypal/paypalPlanPrices.service').readyTerms(plans)).map(({ planSlug, billingPeriod }) => ({ planSlug, billingPeriod }));
+}
+async function capabilities(_req, res) {
   const config = getPaypalConfig();
   // Live PayPal that is not switched on (PAYPAL_LIVE_ENABLED) refuses every order, so the pages must not offer payment.
   const paypalCheckout = isPaypalEnabled() && config.liveEnabled;
@@ -31,6 +36,7 @@ function capabilities(_req, res) {
     cardTopups, cardSubscriptions: false,
     subscriptionCheckout: paypalCheckout, subscriptionHostedCardFunding: 'unknown', embeddedCardSubscriptions: false,
     autoRenewal: isAutoRenewalEnabled(),
+    ...(isAutoRenewalEnabled() ? { autoRenewalPlans: await autoRenewalPlans().catch(() => []) } : {}),
   } });
 }
 async function cardClientToken(_req, res) {

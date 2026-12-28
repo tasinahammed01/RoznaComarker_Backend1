@@ -21,8 +21,19 @@ The switch stops new subscriptions only. People who already subscribed are still
 1. `npm run migrate:auto-renewal-indexes` (safe to run again; adds indexes only).
 2. Add these events to the sandbox webhook in the PayPal dashboard: `PAYMENT.SALE.COMPLETED`, `PAYMENT.SALE.REFUNDED`, `PAYMENT.SALE.REVERSED`.
    `npm run paypal:webhook:sandbox` now expects them, so it reports a conflict for an older registration until they are added.
-3. Set `PAYPAL_AUTO_RENEWAL_ENABLED=true` and restart. The four `PAYPAL_SANDBOX_PLAN_*` ids must belong to plans with our exact price, currency and
-   period; otherwise checkout answers `AUTO_RENEWAL_PLAN_MISMATCH`.
+3. `npm run paypal:plan-prices` shows what is missing and changes nothing. Then `npm run paypal:plan-prices -- --apply` creates a PayPal plan for each
+   of our prices that has none, and copies the `PAYPAL_SANDBOX_PLAN_*` ids into the database. Safe to run again. Run it before removing those ids from `.env`.
+4. Set `PAYPAL_AUTO_RENEWAL_ENABLED=true` and restart. The server starts without the plan ids.
+
+## Prices
+
+- `PayPalPlanPrice` holds one PayPal plan per plan, period, price and currency. Checkout looks it up by the current price; a price without one is sold
+  as a single term only.
+- An admin price change creates the PayPal plan first and is saved only after PayPal confirmed it. If PayPal fails, the old price stays.
+  While auto-renewal is off, prices are saved without PayPal: run step 3 again before switching it on. The same after `npm run seed:phase1b-pricing` changed a price.
+- Running subscriptions keep their price. Never edit the price of a PayPal plan, or switch one off, in the PayPal dashboard: subscribers use it.
+- Rows of `PayPalPlanPrice` are never deleted: they recognise subscriptions on earlier prices.
+- The PayPal product keeps its name, because `npm run paypal:validate-resources` checks it. New PayPal plans are named "Rubrilo …".
 
 ## Sandbox test
 
