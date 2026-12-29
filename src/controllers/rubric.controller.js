@@ -3,6 +3,7 @@ const fs = require('fs');
 const rubricFileParserService = require('../services/rubricFileParser.service');
 const rubricAIParserService = require('../services/rubricAIParser.service');
 const rubricAIFormatterService = require('../services/rubricAIFormatter.service');
+const { importPdfRubric } = require('../services/referenceFiles/pdfRubricImport');
 const logger = require('../utils/logger');
 const mongoose = require('mongoose');
 const Assignment = require('../models/assignment.model');
@@ -64,6 +65,8 @@ function isSupportedRubricTemplateExtension(ext) {
   return e === '.docx' || e === '.xlsx';
 }
 
+const isPdfUpload = (file) => getUploadedFileExtension(file) === '.pdf';
+
 async function parseRubricTemplate(req, res) {
   const file = req && req.file;
 
@@ -72,9 +75,11 @@ async function parseRubricTemplate(req, res) {
   }
 
   try {
+    if (isPdfUpload(file)) return res.json({ success: true, rubric: await importPdfRubric(file.buffer) });
+
     const ext = getUploadedFileExtension(file);
     if (!isSupportedRubricTemplateExtension(ext)) {
-      return sendError(res, 400, 'Unsupported file type. Only DOCX and XLSX rubric templates are allowed.');
+      return sendError(res, 400, 'Unsupported file type. Only PDF, DOCX and XLSX rubric files are allowed.');
     }
 
     if (!file.buffer || !Buffer.isBuffer(file.buffer) || file.buffer.length === 0) {
@@ -256,6 +261,7 @@ async function archiveSavedRubric(req, res) {
 }
 
 module.exports = {
+  isPdfUpload,
   parseRubricFile,
   parseRubricTemplate,
   listSavedRubrics,

@@ -9,12 +9,20 @@ const { createSensitiveRateLimiter } = require('../middlewares/rateLimit.middlew
 
 const multer = require('multer');
 
+const rubricConversionLimiter = require('../middlewares/rubricConversionLimiter');
+
 const router = express.Router();
 
 const rubricUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 10 * 1024 * 1024 }
 });
+const receiveRubricFile = (req, res, next) => rubricUpload.single('file')(req, res, (error) => {
+  if (error?.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ success: false, message: 'Each file must be 10 MB or smaller.' });
+  return next(error);
+});
+// A PDF is always read by the AI, so it counts as an AI rubric conversion.
+const limitPdfConversions = (req, res, next) => (rubricController.isPdfUpload(req.file) ? rubricConversionLimiter(req, res, next) : next());
 
 router.get('/', verifyJwtToken, requireRole('teacher'), rubricController.listSavedRubrics);
 router.post('/', verifyJwtToken, requireRole('teacher'), rubricController.createSavedRubric);
@@ -44,7 +52,8 @@ router.post(
   createSensitiveRateLimiter(),
   verifyJwtToken,
   requireRole('teacher'),
-  rubricUpload.single('file'),
+  receiveRubricFile,
+  limitPdfConversions,
   rubricController.parseRubricTemplate
 );
 
