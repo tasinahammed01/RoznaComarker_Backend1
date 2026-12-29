@@ -23,9 +23,7 @@ const envLimit = (name, fallback) => { const value = Number(process.env[name]); 
 const mutationLimiter = createUserRateLimiter({ windowMs: 15 * 60 * 1000, limit: envLimit('REFERENCE_FILE_RATE_LIMIT_MAX', 60),
   event: 'REFERENCE_FILE_RATE_LIMITED', reason: 'reference_file_mutation', responseCode: 'REFERENCE_FILE_RATE_LIMITED',
   responseMessage: 'Too many changes to reference files. Please wait a few minutes and try again.' });
-const rubricLimiter = createUserRateLimiter({ windowMs: 15 * 60 * 1000, limit: envLimit('REFERENCE_RUBRIC_RATE_LIMIT_MAX', 10),
-  event: 'REFERENCE_RUBRIC_RATE_LIMITED', reason: 'reference_rubric_draft', responseCode: 'REFERENCE_RUBRIC_RATE_LIMITED',
-  responseMessage: 'Too many rubric conversions. Please wait a few minutes and try again.' });
+const rubricLimiter = require('../middlewares/rubricConversionLimiter');
 
 // One file per request, in memory (checked by signature before anything is written).
 const parseFile = multer({ storage: multer.memoryStorage(), limits: { fileSize: LIMITS.maxFileBytes, files: 1, fields: 5, fieldSize: 1024, parts: 7 } }).single('file');
