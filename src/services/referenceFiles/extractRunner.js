@@ -9,10 +9,10 @@ const { LIMITS, ReferenceFileError } = require('./policy');
 const WORKER = path.join(__dirname, 'extract.worker.js');
 let queue = Promise.resolve();
 
-function runOne(buffer, kind, { timeoutMs, memoryMb, workerPath }) {
+function runOne(buffer, kind, { timeoutMs, memoryMb, workerPath, task }) {
   return new Promise((resolve, reject) => {
     let worker;
-    try { worker = new Worker(workerPath, { workerData: { buffer, kind }, resourceLimits: { maxOldGenerationSizeMb: memoryMb } }); } catch {
+    try { worker = new Worker(workerPath, { workerData: { buffer, kind, task }, resourceLimits: { maxOldGenerationSizeMb: memoryMb } }); } catch {
       return reject(new ReferenceFileError('REFERENCE_FILE_EXTRACTION_FAILED'));
     }
     let done = false;
@@ -32,10 +32,13 @@ function runOne(buffer, kind, { timeoutMs, memoryMb, workerPath }) {
   });
 }
 
-/** Extracts text in a worker: resolves { text, truncated, chars, units } or rejects with a ReferenceFileError. */
+/**
+ * Extracts text in a worker: resolves { text, truncated, chars, units } or rejects with a ReferenceFileError.
+ * With task 'rubric-table' (Word only) it resolves readRubricTable's answer instead.
+ */
 function runExtraction(buffer, kind, options = {}) {
   const settings = { timeoutMs: options.timeoutMs ?? LIMITS.extractionTimeoutMs, memoryMb: options.memoryMb ?? LIMITS.extractionMemoryMb,
-    workerPath: options.workerPath || WORKER };
+    workerPath: options.workerPath || WORKER, task: options.task || 'text' };
   const queueTimeoutMs = options.queueTimeoutMs ?? LIMITS.extractionQueueTimeoutMs;
   let expired = false, queueTimer;
   const deadline = new Promise((_, reject) => {

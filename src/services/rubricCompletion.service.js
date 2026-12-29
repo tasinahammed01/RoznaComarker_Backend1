@@ -5,7 +5,8 @@ const { getRubricAiConfig } = require('./rubricAiConfig.service');
 const { repairAiRubric } = require('../utils/aiRubricRepair');
 const { normalizeRubricDesignerPayload } = require('../utils/rubricNormalizer');
 const logger = require('../utils/logger');
-const { RUBRIC_SCHEMA } = require('./structuredOutputSchemas.service');
+const { RUBRIC_SCHEMA, IMPORTED_RUBRIC_SCHEMA } = require('./structuredOutputSchemas.service');
+const { validateAssignmentRubricInput } = require('./assignmentRubric.service');
 
 class RubricCompletionError extends Error {
   constructor(code, statusCode, message, metadata = {}) { super(message); this.code = code; this.statusCode = statusCode; Object.assign(this, metadata); }
@@ -32,6 +33,22 @@ function validateRubric(value) {
   return rubric;
 }
 
+/**
+ * A rubric read from a teacher's document: the same rules as the rubric editor, so its own marks (5, 4, 3...) are kept. The 100-point scale
+ * above is only for rubrics the AI writes itself. Weights are not judged here: the caller sets equal ones when the document has none.
+ */
+function validateImportedRubric(value) {
+  const rubric = normalizeRubricDesignerPayload(value);
+  if (!rubric || typeof rubric.title !== 'string' || !rubric.levels.every((level) => Number.isInteger(level?.maxPoints))) return null;
+  const weighted = { ...rubric, totalPoints: 100, criteria: rubric.criteria.map((criterion) => ({ ...criterion, weight: 100 / rubric.criteria.length })) };
+  return validateAssignmentRubricInput(weighted, true).length ? null : rubric;
+}
+
+const IMPORT_REPAIR = 'Your rubric cannot be used. Return the full corrected JSON object only. Every criterion needs a different title and exactly one '
+  + 'non-empty cell for each level, and every level needs a different title. Keep the marks and the wording of the document.';
+// The AI answered, but the answer cannot be used: not an outage.
+const UNUSABLE_ANSWER = ['AI_OUTPUT_VALIDATION_FAILED', 'AI_RESPONSE_TRUNCATED'];
+
 function statusFor(error) {
   if (error?.code === 'AI_PROVIDER_NOT_CONFIGURED') return 501;
   if (error?.code === 'AI_PROVIDER_TIMEOUT') return 504;
@@ -42,7 +59,9 @@ function statusFor(error) {
 }
 
 async function completeRubric({ systemInstruction, userPrompt, assignmentId, submissionId, jobId,
-  ocrJobId, sourceHash, caller = 'explicit_rubric_request', purpose = 'rubric_designer' }, dependencies = {}) {
+  ocrJobId, sourceHash, caller = 'explicit_rubric_request', purpose = 'rubric_designer', imported = false }, dependencies = {}) {
+  const validateResult = imported ? validateImportedRubric : validateRubric;
+  const responseSchema = imported ? IMPORTED_RUBRIC_SCHEMA : RUBRIC_SCHEMA;
   const env = dependencies.env || process.env;
   const config = dependencies.config || getRubricAiConfig(env);
   if (!getSemanticAIConfigStatus(config, env).configured) throw new RubricCompletionError('AI_PROVIDER_NOT_CONFIGURED', 501, 'AI provider not configured');
@@ -60,11 +79,11 @@ async function completeRubric({ systemInstruction, userPrompt, assignmentId, sub
     let completion = await runCompletion({
       messages: [{ role: 'system', content: systemInstruction }, { role: 'user', content: userPrompt }], config, env,
       fetchImpl: dependencies.fetchImpl || global.fetch, sleepFn: dependencies.sleepFn,
-      validate: parseCandidate, feature: 'rubric_completion', responseSchema: RUBRIC_SCHEMA,
+      validate: parseCandidate, feature: 'rubric_completion', responseSchema,
       schemaName: 'rubric_generation', metadata: { assignmentId, submissionId, jobId,
         ocrJobId, sourceHash, caller, purpose }
     });
-    let rubric = validateRubric(completion.value || parseCandidate(completion.content));
+    let rubric = validateResult(completion.value || parseCandidate(completion.content));
     if (!rubric) {
       const candidate = completion.value || parseCandidate(completion.content);
       const returnedTotal = Array.isArray(candidate.criteria)
@@ -72,18 +91,18 @@ async function completeRubric({ systemInstruction, userPrompt, assignmentId, sub
       completion = await runCompletion({
         messages: [{ role: 'system', content: systemInstruction }, { role: 'user', content: userPrompt },
           { role: 'assistant', content: JSON.stringify(candidate) },
-          { role: 'user', content: `Repair the complete rubric. The returned criterion weight total was ${returnedTotal}; weights must total exactly 100. Return the full corrected JSON object only.` }],
+          { role: 'user', content: imported ? IMPORT_REPAIR : `Repair the complete rubric. The returned criterion weight total was ${returnedTotal}; weights must total exactly 100. Return the full corrected JSON object only.` }],
         config, env, fetchImpl: dependencies.fetchImpl || global.fetch, sleepFn: dependencies.sleepFn,
         validate: (content) => {
-          const repaired = validateRubric(parseCandidate(content));
+          const repaired = validateResult(parseCandidate(content));
           if (!repaired) throw new RubricCompletionError('RUBRIC_RESPONSE_INVALID', 422,
             'Invalid or incomplete JSON rubric returned from AI');
           return repaired;
-        }, feature: 'rubric_completion_repair', responseSchema: RUBRIC_SCHEMA,
+        }, feature: 'rubric_completion_repair', responseSchema,
         schemaName: 'rubric_generation', metadata: { assignmentId, submissionId, jobId,
           ocrJobId, sourceHash, caller, purpose }
       });
-      rubric = completion.value || validateRubric(parseCandidate(completion.content));
+      rubric = completion.value || validateResult(parseCandidate(completion.content));
     }
     if (!rubric) throw new RubricCompletionError('RUBRIC_RESPONSE_INVALID', 422,
       'Invalid or incomplete JSON rubric returned from AI');
@@ -96,6 +115,7 @@ async function completeRubric({ systemInstruction, userPrompt, assignmentId, sub
     return rubric;
   } catch (error) {
     const normalized = error instanceof RubricCompletionError ? error
+      : imported && UNUSABLE_ANSWER.includes(error?.finalFailureCode) ? new RubricCompletionError('RUBRIC_RESPONSE_INVALID', 422, 'Invalid AI rubric response.')
       : new RubricCompletionError(error?.code || 'RUBRIC_PROVIDER_FAILED', statusFor(error),
         statusFor(error) === 429 ? 'AI quota exceeded. Please try again later.'
           : statusFor(error) === 504 ? 'AI request timed out. Please try again.'
@@ -113,4 +133,4 @@ async function completeRubric({ systemInstruction, userPrompt, assignmentId, sub
   }
 }
 
-module.exports = { RubricCompletionError, validateRubric, statusFor, completeRubric };
+module.exports = { RubricCompletionError, validateRubric, validateImportedRubric, statusFor, completeRubric };

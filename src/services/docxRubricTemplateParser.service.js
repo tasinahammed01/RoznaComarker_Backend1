@@ -1,5 +1,6 @@
 const mammoth = require('mammoth');
 const cheerio = require('cheerio');
+const { rubricFromLevelRows } = require('./docxRubricLevelRows');
 
 class RubricDocxTemplateError extends Error {
   constructor(message, statusCode = 422) {
@@ -76,6 +77,9 @@ function extractTableMatrix($table, $) {
       while (typeof out[col] !== 'undefined') col += 1;
 
       const $td = $(td);
+      // Paragraphs and line breaks in a cell are separate words: without this, "one." + "Two" became "one.Two".
+      $td.find('br').replaceWith(' ');
+      $td.find('p,li,h1,h2,h3,h4,h5,h6').append(' ');
       const text = normalizeCellText($td.text());
       const colspanRaw = $td.attr('colspan');
       const rowspanRaw = $td.attr('rowspan');
@@ -152,11 +156,13 @@ function parseRubricDesignerFromDocxTemplate(params) {
       const $ = cheerio.load(html);
 
       const allCriteria = [];
+      const matrices = [];
       let levels = null;
 
       $('table').each((_, el) => {
         const matrix = extractTableMatrix($(el), $);
         if (!matrix.length) return;
+        matrices.push(matrix);
 
         const maxCols = Math.max(...matrix.map((r) => (Array.isArray(r) ? r.length : 0)));
         if (maxCols < 3) return;
@@ -202,6 +208,12 @@ function parseRubricDesignerFromDocxTemplate(params) {
         }
       });
 
+      // Only a file this layout cannot read is tried the other way round (one row per mark), so every file that worked keeps its result.
+      if (!levels || !allCriteria.length || levels.some((level) => level.maxPoints == null)) {
+        const levelRows = rubricFromLevelRows(matrices, title);
+        if (levelRows) return params.withLayout ? { ...levelRows, levelRows: true } : levelRows;
+      }
+
       if (!levels || !Array.isArray(levels) || levels.length < 2) {
         throw new RubricDocxTemplateError('Invalid rubric DOCX template: could not detect level columns. Please ensure the first row contains the rubric levels.', 422);
       }
@@ -226,7 +238,9 @@ function parseRubricDesignerFromDocxTemplate(params) {
     .catch((err) => {
       if (err instanceof RubricDocxTemplateError) throw err;
       const msg = err && typeof err === 'object' ? safeString(err.message) : '';
-      throw new RubricDocxTemplateError(msg || 'Invalid DOCX rubric template');
+      const failure = new RubricDocxTemplateError(msg || 'Invalid DOCX rubric template');
+      if (/^RUBRIC_/.test(safeString(err && err.code))) failure.code = err.code;
+      throw failure;
     });
 }
 

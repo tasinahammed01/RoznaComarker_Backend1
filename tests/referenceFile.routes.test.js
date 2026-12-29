@@ -27,6 +27,7 @@ const File = require('../src/models/File');
 const ReferenceFile = require('../src/models/ReferenceFile');
 const { parseRubricTextToJson } = require('../src/services/rubricAIParser.service');
 const f = require('./helpers/referenceFileFixtures');
+const { word, levelRows, designerCriteria } = require('./helpers/rubricDocx');
 
 const SECRET = 'Course outline for 9B: persuasive essays about the river crossing, with evidence from the two council reports.';
 const RUBRIC = 'Essay Rubric\nCriteria | Excellent (4 points) | Proficient (3 points) | Developing (2 points) | Beginning (1 point)\n'
@@ -272,6 +273,24 @@ describe('rubric detection, draft and apply', () => {
     const classFile = await rubricFile('classes', klass._id);
     const refused = await request(app).post(`/api/reference-files/${classFile.id}/rubric-draft`).set(auth(token));
     expect([refused.status, refused.body.code]).toEqual([400, 'REFERENCE_RUBRIC_ASSIGNMENT_ONLY']);
+  });
+
+  test('a Word marks table (one row per mark) is drafted as written, without the AI; a mark that is a range is refused', async () => {
+    const draftOf = async rows => {
+      const res = await upload('assignments', assignment._id, await word(rows), 'Writing Marking Criteria.docx', { fields: { markedAsRubric: 'true' } });
+      const file = (await ready(res.body.data.file.id)).body.data.file;
+      return request(app).post(`/api/reference-files/${file.id}/rubric-draft`).set(auth(token));
+    };
+    const draft = await draftOf(levelRows());
+    expect(draft.status).toBe(200);
+    expect(draft.body.data).toEqual({ hasExistingRubric: false, notes: ['WEIGHTS_SET_EQUALLY'], rubricDesigner: { title: 'River essay rubric', totalPoints: 100,
+      levels: [5, 4, 3, 2, 1].map(mark => ({ title: String(mark), maxPoints: mark })), criteria: designerCriteria() } });
+    expect((await Assignment.findById(assignment._id).lean()).rubrics).toBeUndefined();
+
+    const unclear = await draftOf(levelRows(['4-5', '3', '2', '1', '0']));
+    expect([unclear.status, unclear.body.code]).toEqual([422, 'REFERENCE_RUBRIC_CONVERSION_FAILED']);
+    expect(unclear.body.message).toContain('is a range or has more than one number');
+    expect(parseRubricTextToJson).not.toHaveBeenCalled();
   });
 
   test('a file still being read, or that failed, cannot be drafted', async () => {

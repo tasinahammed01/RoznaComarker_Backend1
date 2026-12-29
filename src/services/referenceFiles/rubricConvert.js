@@ -4,6 +4,7 @@
 // The result is a draft for the teacher to review and edit; nothing is saved here. When conversion fails, the file stays normal reference
 // material and the teacher is told why.
 const { validateAssignmentRubricInput } = require('../assignmentRubric.service');
+const { isUnclearMark, MESSAGES } = require('../docxRubricLevelRows');
 
 class RubricConversionError extends Error {
   constructor(code, message, issues = []) { super(message); this.name = 'RubricConversionError'; this.code = code; this.issues = issues; }
@@ -34,7 +35,7 @@ function toDesigner(parsed, fallbackTitle) {
     levels,
     criteria: rows.map((row, index) => {
       const cells = Array.isArray(row?.descriptions) ? row.descriptions : Array.isArray(row?.cells) ? row.cells : [];
-      return { title: clean(row?.title ?? row?.name, 120), weight: weights[index], cells: levels.map((_, i) => clean(cells[i], 1000)) };
+      return { title: clean(row?.title ?? row?.name, 120), weight: weights[index], cells: levels.map((_, i) => clean(cells[i], 4000)) };
     })
   };
   return { designer, notes: equalized ? ['WEIGHTS_SET_EQUALLY'] : [] };
@@ -50,9 +51,28 @@ async function convertTextToRubric(text, { fallbackTitle = 'Rubric', parse = req
   }
   const { designer, notes } = toDesigner(parsed, fallbackTitle);
   if (!designer) throw new RubricConversionError('REFERENCE_RUBRIC_CONVERSION_FAILED', FAILED, ['NO_RUBRIC_STRUCTURE']);
+  // A level that is only a range ("4-5") has no single mark: the AI's number for it would be a guess.
+  if (designer.levels.some(level => isUnclearMark(level.title)))
+    throw new RubricConversionError('REFERENCE_RUBRIC_CONVERSION_FAILED', MESSAGES.RUBRIC_MARK_UNCLEAR, ['RUBRIC_MARK_UNCLEAR']);
   const issues = validateAssignmentRubricInput(designer, true);
   if (issues.length) throw new RubricConversionError('REFERENCE_RUBRIC_CONVERSION_FAILED', FAILED, issues);
   return { rubricDesigner: designer, notes };
 }
 
-module.exports = { convertTextToRubric, toDesigner, weightsFor, RubricConversionError };
+const equalWeights = criteria => Math.max(...criteria.map(row => row.weight)) - Math.min(...criteria.map(row => row.weight)) <= 1;
+/**
+ * The rubric table of a Word file, read as it is written (no AI), or null when the AI should read the text instead. `read` runs the table
+ * parser on the stored file (in the extraction worker). A marks table that is unclear is refused with its own message, never sent to the AI.
+ */
+async function convertTableToRubric(read, { text = '' } = {}) {
+  let answer;
+  try { answer = await read(); } catch { return null; }
+  if (answer?.refused) throw new RubricConversionError('REFERENCE_RUBRIC_CONVERSION_FAILED', MESSAGES[answer.refused] || FAILED, [answer.refused]);
+  const designer = answer?.rubricDesigner;
+  if (!designer || validateAssignmentRubricInput(designer, true).length) return null;
+  // The table parser has no weights for the "Criteria" layout. When the file mentions some, the AI reads them.
+  if (!answer.levelRows && /weight|%/iu.test(text)) return null;
+  return { rubricDesigner: designer, notes: equalWeights(designer.criteria) ? ['WEIGHTS_SET_EQUALLY'] : [] };
+}
+
+module.exports = { convertTableToRubric, convertTextToRubric, toDesigner, weightsFor, RubricConversionError };
