@@ -7,6 +7,7 @@ const { normalizeRubricDesignerPayload } = require('../utils/rubricNormalizer');
 const logger = require('../utils/logger');
 const { RUBRIC_SCHEMA, IMPORTED_RUBRIC_SCHEMA } = require('./structuredOutputSchemas.service');
 const { validateAssignmentRubricInput } = require('./assignmentRubric.service');
+const wireSchema = require('./adaptivePracticeWireSchema.service');
 
 class RubricCompletionError extends Error {
   constructor(code, statusCode, message, metadata = {}) { super(message); this.code = code; this.statusCode = statusCode; Object.assign(this, metadata); }
@@ -61,9 +62,10 @@ function statusFor(error) {
 async function completeRubric({ systemInstruction, userPrompt, assignmentId, submissionId, jobId,
   ocrJobId, sourceHash, caller = 'explicit_rubric_request', purpose = 'rubric_designer', imported = false }, dependencies = {}) {
   const validateResult = imported ? validateImportedRubric : validateRubric;
-  const responseSchema = imported ? IMPORTED_RUBRIC_SCHEMA : RUBRIC_SCHEMA;
   const env = dependencies.env || process.env;
   const config = dependencies.config || getRubricAiConfig(env);
+  // Gemini refuses the import schema with 400 when it carries its length and item-count limits; validateImportedRubric judges the answer.
+  const responseSchema = imported ? wireSchema.forModel(config.chain?.[0]?.model || config.model, IMPORTED_RUBRIC_SCHEMA) : RUBRIC_SCHEMA;
   if (!getSemanticAIConfigStatus(config, env).configured) throw new RubricCompletionError('AI_PROVIDER_NOT_CONFIGURED', 501, 'AI provider not configured');
   const startedAt = Date.now();
   try {

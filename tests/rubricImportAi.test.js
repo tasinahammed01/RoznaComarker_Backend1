@@ -7,6 +7,7 @@ const { parseRubricTextToJson } = require('../src/services/rubricAIParser.servic
 const { convertTextToRubric, convertTableToRubric } = require('../src/services/referenceFiles/rubricConvert');
 const { validateRubric, validateImportedRubric, completeRubric } = require('../src/services/rubricCompletion.service');
 const { MESSAGES } = require('../src/services/docxRubricLevelRows');
+const { RUBRIC_SCHEMA, IMPORTED_RUBRIC_SCHEMA } = require('../src/services/structuredOutputSchemas.service');
 const logger = require('../src/utils/logger');
 
 const CRITERIA = ['TASK RESPONSE', 'ORGANIZATION', 'GRAMMAR', 'VOCABULARY'];
@@ -74,6 +75,58 @@ test.each([['a server error', { status: 503 }], ['no credits', { status: 402 }],
     answer(reply);
     expect((await failure()).code).toBe('REFERENCE_RUBRIC_AI_UNAVAILABLE');
   });
+
+describe('the schema sent to the provider', () => {
+  const BOUNDS = ['minLength', 'maxLength', 'minItems', 'maxItems'];
+  const boundsIn = schema => Object.entries(schema || {}).flatMap(([key, value]) => (BOUNDS.includes(key) ? [key] : value && typeof value === 'object' ? boundsIn(value) : []));
+  const sent = body => body.response_format.json_schema.schema;
+  /** Gemini in production: 400 for an import schema with length or item-count limits (after PR #65), an answer otherwise. */
+  const gemini = (...replies) => {
+    answer(...replies);
+    const reply = global.fetch;
+    global.fetch = jest.fn(async (url, options) => {
+      if (!boundsIn(sent(JSON.parse(options.body))).length) return reply(url, options);
+      return { ok: false, status: 400, headers: { get: () => null }, text: async () => JSON.stringify({ error: { code: 400, message: 'Request contains an invalid argument.' } }) };
+    });
+  };
+
+  test('Gemini gets the import schema without limits, in the first call and in the repair', async () => {
+    const bad = rubric(); bad.criteria[0].cells.pop();
+    gemini(bad, rubric());
+    const { rubricDesigner } = await convert();
+    expect(rubricDesigner.levels.map(level => level.maxPoints)).toEqual([5, 4, 3, 2, 1]);
+    expect(bodies).toHaveLength(2);
+    for (const body of bodies) {
+      const schema = sent(body);
+      expect(schema.required).toEqual(['title', 'totalPoints', 'levels', 'criteria']);
+      expect(schema.additionalProperties).toBe(false);
+      expect(schema.properties.criteria.items.required).toEqual(['title', 'weight', 'cells']);
+      expect(schema.properties.criteria.items.properties.cells.items).toEqual({ type: 'string', description: 'Not empty; at most 4000 characters.' });
+    }
+  });
+
+  test('another model still gets the full import schema', async () => {
+    process.env.ASSESSMENT_AI_MODEL = 'openai/gpt-6-astra';
+    try { answer(rubric()); await convert(); } finally { delete process.env.ASSESSMENT_AI_MODEL; }
+    expect(sent(bodies[0])).toEqual(IMPORTED_RUBRIC_SCHEMA);
+  });
+
+  test('a rubric the AI writes itself keeps its own schema', async () => {
+    answer(new Error('stop here'));
+    await completeRubric({ systemInstruction: 'x', userPrompt: 'y' }).catch(() => {});
+    expect(sent(bodies[0])).toEqual(RUBRIC_SCHEMA);
+  });
+
+  test.each([
+    ['one level', () => rubric([5])], ['eleven levels', () => rubric([11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1])],
+    ['no criteria', () => ({ ...rubric(), criteria: [] })],
+    ['an empty cell', () => { const value = rubric(); value.criteria[1].cells[2] = ' '; return value; }],
+    ['a cell too many', () => { const value = rubric(); value.criteria[1].cells.push('extra'); return value; }]
+  ])('the limits are still enforced on the answer: %s is refused', async (_name, value) => {
+    gemini(value());
+    expect(await failure()).toMatchObject({ code: 'REFERENCE_RUBRIC_CONVERSION_FAILED' });
+  });
+});
 
 test('a mark that is a range is refused, whatever number the AI chose for it', async () => {
   answer(rubric([5, 3], { titles: ['4-5', '3'] }));
