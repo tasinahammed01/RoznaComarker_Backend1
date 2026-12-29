@@ -106,4 +106,18 @@ async function extractText(buffer, kind) {
   return { text, truncated, chars: text.length, units: raw.units };
 }
 
-module.exports = { extractText, normalizeReferenceText, slideText, decodeXml };
+/**
+ * The rubric table of a Word file: { rubricDesigner, levelRows }, { refused: code } for a marks table that is unclear, or {} when there is
+ * no rubric table this parser can read.
+ */
+async function readRubricTable(buffer) {
+  const { zip } = await checkContent(buffer, 'docx');
+  zip.close();
+  const { parseRubricDesignerFromDocxTemplate } = require('../docxRubricTemplateParser.service');
+  try {
+    const { levelRows = false, ...rubricDesigner } = await parseRubricDesignerFromDocxTemplate({ buffer, withLayout: true });
+    return { rubricDesigner, levelRows };
+  } catch (error) { return error?.code ? { refused: error.code } : {}; }
+}
+
+module.exports = { readRubricTable, extractText, normalizeReferenceText, slideText, decodeXml };

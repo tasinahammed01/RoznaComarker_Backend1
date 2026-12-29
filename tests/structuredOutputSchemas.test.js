@@ -135,7 +135,7 @@ describe('assessment structured output schemas', () => {
   });
 
   test('all bounded canonical schemas are closed at their root', () => {
-    for (const schema of [schemas.RUBRIC_SCHEMA, schemas.DETAILED_FEEDBACK_SCHEMA,
+    for (const schema of [schemas.RUBRIC_SCHEMA, schemas.IMPORTED_RUBRIC_SCHEMA, schemas.DETAILED_FEEDBACK_SCHEMA,
       schemas.semanticCorrectionsSchema('hash'), schemas.semanticRubricAssessmentSchema('hash')]) {
       expect(schema).toMatchObject({ type: 'object', additionalProperties: false });
       expect(Array.isArray(schema.required)).toBe(true);

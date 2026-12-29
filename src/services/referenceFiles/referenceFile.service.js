@@ -17,8 +17,9 @@ const { ensureActivePlan, getLimit, bytesToMB } = require('../../middlewares/usa
 const { normalizeAssignmentRubric } = require('../assignmentRubric.service');
 const { LIMITS, ReferenceFileError, safeDisplayName } = require('./policy');
 const { checkReferenceFile } = require('./fileCheck');
-const { processReferenceFile, resumeReferenceFiles, referencesRoot } = require('./processing');
-const { convertTextToRubric, RubricConversionError } = require('./rubricConvert');
+const { processReferenceFile, resumeReferenceFiles, readStoredFile, referencesRoot } = require('./processing');
+const { runExtraction } = require('./extractRunner');
+const { convertTableToRubric, convertTextToRubric, RubricConversionError } = require('./rubricConvert');
 
 const fail = (status, code, message, extra = {}) => Object.assign(new Error(message), { statusCode: status, code, ...extra });
 const notFound = () => fail(404, 'NOT_FOUND', 'Not found.');
@@ -211,13 +212,19 @@ async function rubricFile(teacherId, id, select = '') {
   return doc;
 }
 
-/** A rubric draft (designer format) for the teacher to review; nothing is saved. Free. */
+/** The rubric table of a stored Word file, read in the extraction worker. A busy worker is not waited for long: the AI reads the text then. */
+const readTable = async doc => runExtraction(await readStoredFile(doc), 'docx', { task: 'rubric-table', queueTimeoutMs: 20000 });
+
+/** A rubric draft (designer format) for the teacher to review; nothing is saved. Free. A Word table is read as written; anything else by the AI. */
 async function draftRubric(teacherId, id, { parse } = {}) {
   const doc = await rubricFile(teacherId, id, '+text');
   const assignment = await Assignment.findById(doc.assignment).select('title rubric rubrics').lean();
+  const fallbackTitle = `${assignment?.title || 'Assignment'} rubric`.slice(0, 120);
   try {
-    const { rubricDesigner, notes } = await convertTextToRubric(doc.text, { fallbackTitle: `${assignment?.title || 'Assignment'} rubric`.slice(0, 120), parse });
-    logger.info({ message: 'Reference rubric drafted', code: 'REFERENCE_RUBRIC_DRAFTED', referenceFileId: String(doc._id), criteria: rubricDesigner.criteria.length,
+    const table = doc.kind === 'docx' ? await convertTableToRubric(() => readTable(doc), { text: doc.text }) : null;
+    if (table) table.rubricDesigner.title = fallbackTitle;
+    const { rubricDesigner, notes } = table || await convertTextToRubric(doc.text, { fallbackTitle, parse });
+    logger.info({ message: 'Reference rubric drafted', code: 'REFERENCE_RUBRIC_DRAFTED', referenceFileId: String(doc._id), source: table ? 'table' : 'ai', criteria: rubricDesigner.criteria.length,
       levels: rubricDesigner.levels.length });
     return { rubricDesigner, notes, hasExistingRubric: normalizeAssignmentRubric(assignment || {}).status !== 'absent' };
   } catch (error) {

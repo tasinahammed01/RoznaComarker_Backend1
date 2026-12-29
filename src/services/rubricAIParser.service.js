@@ -114,13 +114,15 @@ Return ONLY valid JSON.
 Required structure:
 {
   "title": "Rubric Title",
+  "totalPoints": 100,
   "levels": [
-    { "title": "Below Expectation", "maxPoints": 10 }
+    { "title": "level name from the document", "maxPoints": 5 }
   ],
   "criteria": [
     {
-      "title": "Content Relevance",
-      "cells": ["level1 desc", "level2 desc", "level3 desc", "level4 desc"]
+      "title": "criterion name from the document",
+      "weight": 0,
+      "cells": ["description for level 1", "description for level 2"]
     }
   ]
 }
@@ -128,7 +130,14 @@ Required structure:
 Rules:
 - Output MUST be a single JSON object.
 - Do not include markdown, code fences, or commentary.
-- Each criteria.cells length MUST equal levels.length.
+- The document may list criteria as rows and levels as columns, or levels as rows and criteria as columns. Its text is given cell by cell.
+- Copy every criterion name, level name and description word for word. Never shorten or reword them.
+- maxPoints is the mark the document gives that level (for example 5, 4, 3, 2, 1). Never convert it to a percentage or another scale.
+- Keep the levels in the order of the document. If a level has no name, use its mark as the title (for example "5").
+- If a level's mark is a range (for example "4-5"), copy the range into its title.
+- totalPoints is always 100. It is not the total of the document.
+- weight is the criterion's percentage in the document. Use 0 when the document gives none.
+- Each criteria.cells length MUST equal levels.length, in the same order.
 - If levels are missing, infer a standard 4-level rubric.
 - If numeric scores are missing, infer increasing integer scores.
 `;
@@ -144,7 +153,7 @@ async function parseRubricTextToJson({ text }) {
 
   let rubric;
   try {
-    rubric = await completeRubric({ systemInstruction: buildSystemPrompt(),
+    rubric = await completeRubric({ imported: true, systemInstruction: buildSystemPrompt(),
       userPrompt: extractedText.length > 25000 ? extractedText.slice(0, 25000) : extractedText });
   } catch (error) {
     error.statusCode = error.statusCode || 502;

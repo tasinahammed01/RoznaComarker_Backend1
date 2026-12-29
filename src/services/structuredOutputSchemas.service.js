@@ -25,6 +25,21 @@ const RUBRIC_SCHEMA = closedObject({
   }) }
 });
 
+// A rubric read from a teacher's document: the document's own marks and size, not the 100-point scale of a generated rubric.
+// weight 0 means the document gives none.
+const IMPORTED_RUBRIC_SCHEMA = closedObject({
+  title: string(240, { minLength: 1 }),
+  totalPoints: { type: 'integer', const: 100 },
+  levels: { type: 'array', minItems: 2, maxItems: 10, items: closedObject({
+    title: string(120, { minLength: 1 }), maxPoints: { type: 'integer', minimum: 0, maximum: 1000 }
+  }) },
+  criteria: { type: 'array', minItems: 1, maxItems: 30, items: closedObject({
+    title: string(240, { minLength: 1 }),
+    weight: { type: 'integer', minimum: 0, maximum: 100 },
+    cells: { type: 'array', minItems: 2, maxItems: 10, items: string(4000, { minLength: 1 }) }
+  }) }
+});
+
 function categoryCorrectionItem(category, categorySymbols = CATEGORY_SYMBOLS) {
   const canonicalSymbols = [...new Set(Object.values(categorySymbols).flat())];
   return closedObject({
@@ -130,7 +145,7 @@ const DETAILED_FEEDBACK_SCHEMA = closedObject({
   overall: closedObject({ score: { type: 'number', minimum: 0, maximum: 5 }, text: string(1200, { minLength: 1 }) })
 });
 
-module.exports = { RUBRIC_SCHEMA, DETAILED_FEEDBACK_SCHEMA, CORRECTION_CATEGORIES, CORRECTION_KINDS,
+module.exports = { RUBRIC_SCHEMA, IMPORTED_RUBRIC_SCHEMA, DETAILED_FEEDBACK_SCHEMA, CORRECTION_CATEGORIES, CORRECTION_KINDS,
   CORRECTION_SEVERITIES, CORRECTION_FIELDS, MAX_RUBRIC_EVIDENCE_IDS,
   NO_TRANSCRIPT_EVIDENCE_SENTINEL, uniqueIds,
   CATEGORY_SYMBOLS, semanticCorrectionsSchema, semanticRubricAssessmentSchema };
