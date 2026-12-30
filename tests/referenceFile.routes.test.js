@@ -284,7 +284,7 @@ describe('rubric detection, draft and apply', () => {
     const draft = await draftOf(levelRows());
     expect(draft.status).toBe(200);
     expect(draft.body.data).toEqual({ hasExistingRubric: false, notes: ['WEIGHTS_SET_EQUALLY'], rubricDesigner: { title: 'River essay rubric', totalPoints: 100,
-      levels: [5, 4, 3, 2, 1].map(mark => ({ title: String(mark), maxPoints: mark })), criteria: designerCriteria() } });
+      levels: [5, 4, 3, 2, 1].map((maxPoints, i) => ({ title: ['Excellent', 'Very Good', 'Good', 'Fair', 'Poor'][i], maxPoints })), criteria: designerCriteria() } });
     expect((await Assignment.findById(assignment._id).lean()).rubrics).toBeUndefined();
 
     const unclear = await draftOf(levelRows(['4-5', '3', '2', '1', '0']));

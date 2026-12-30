@@ -53,7 +53,7 @@ test('a PDF gives the teacher\'s marks and criterion names in one AI call, and s
   const before = await counts();
   const res = await send(teacher, await pdf(LINES), 'Rubric.PDF');
   expect(res.status).toBe(200);
-  expect(res.body).toEqual({ success: true, rubric: { title: 'Marking criteria', totalPoints: 100, levels: MARKS.map(mark => ({ name: String(mark), score: mark })),
+  expect(res.body).toEqual({ success: true, rubric: { title: 'Marking criteria', totalPoints: 100, levels: MARKS.map((score, i) => ({ name: ['Excellent', 'Very Good', 'Good', 'Fair', 'Poor'][i], score })),
     criteria: CRITERIA.map(title => ({ title, weight: 25, descriptions: MARKS.map(mark => `${title} at ${mark}`) })) } });
   expect(calls).toHaveLength(1);
   expect(calls[0].messages[1].content).toContain('TASK RESPONSE ORGANIZATION');
