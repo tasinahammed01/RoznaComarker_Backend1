@@ -48,7 +48,7 @@ const wire = input => {
   return { sourceHash: input.sourceHash,
     categories: Object.fromEntries(rubricAI.DEGRADED_CATEGORIES.map(category => [category, { score: 20, maxScore: 20, comment: 'Clear work.', strengthEvidence: evidence, improvementEvidence: [] }])),
     customCriteria: input.customRubric.criteria.map(criterion => {
-      const level = criterion.levels.find(item => item.title === String(marks[criterion.title]));
+      const level = criterion.levels.find(item => item.percentage === marks[criterion.title] * 20);
       return { criterionId: criterion.id, percentage: level.percentage, levelTitle: level.title, comment: 'As described.', evidenceIds: evidenceCatalog.map(item => item.evidenceId) };
     }) };
 };
@@ -68,13 +68,13 @@ afterEach(() => { jest.restoreAllMocks(); expect(network).not.toHaveBeenCalled()
 
 const as = call => call.set('Authorization', `Bearer ${f.teacher.token}`);
 /** Import file, then Update: what the Edit assignment form sends. */
-async function importAndSave() {
+async function importAndSave({ numberTitles = false } = {}) {
   const imported = await as(request(app).post('/api/rubrics/parse-template')).attach('file', await word(levelRows()), 'Writing Marking Criteria.docx');
   expect(imported.status).toBe(200);
   expect((await Assignment.findById(f.essay._id).lean()).rubrics?.criteria).toBeUndefined();     // importing saves nothing
   const { levels, criteria } = imported.body.rubric;
   const rubrics = { totalPoints: 100, criteria: criteria.map(row => ({ name: row.title, weight: row.weight,
-    levels: levels.map((level, i) => ({ title: level.name, score: level.score, description: row.descriptions[i] })) })) };
+    levels: levels.map((level, i) => ({ title: numberTitles ? String(level.score) : level.name, score: level.score, description: row.descriptions[i] })) })) };
   const saved = await as(request(app).patch(`/api/assignments/${f.essay._id}`)).send({ rubrics });
   expect([saved.status, saved.body.message]).toEqual([200, saved.body.message]);
 }
@@ -103,4 +103,22 @@ test.each([
   expect(overallScore).toBe(overall);
   expect(feedback.overallScore).toBe(overall);
   expect(overall).toBe((given.reduce((sum, mark) => sum + mark, 0) / 20) * 100);
+});
+
+test('the same marking gives the same scores with level names as with the numbers 5 to 1 as titles', async () => {
+  marks = Object.fromEntries(CRITERIA.map((title, i) => [title, [5, 4, 3, 1][i]]));
+  const results = [];
+  for (const numberTitles of [true, false]) {
+    await importAndSave({ numberTitles });
+    const { customRubricScores, overallScore, rubricScores } = await markEssay();
+    results.push({ overallScore, custom: customRubricScores.overallScore, rubricScores, titles: customRubricScores.criteria.map(row => row.selectedLevel),
+      criteria: customRubricScores.criteria.map(({ title, normalizedWeight, configuredLevelPercentage, weightedPoints, rubricScore, rubricMaxScore }) =>
+        ({ title, normalizedWeight, configuredLevelPercentage, weightedPoints, rubricScore, rubricMaxScore })) });
+    await Submission.deleteMany({}); await SubmissionFeedback.deleteMany({}); await Assignment.updateOne({ _id: f.essay._id }, { $unset: { rubrics: 1 } });
+  }
+  const [{ titles: numbers, ...before }, { titles: names, ...after }] = results;
+  expect(numbers).toEqual(['5', '4', '3', '1']);
+  expect(names).toEqual(['Excellent', 'Very Good', 'Good', 'Poor']);
+  expect(after).toEqual(before);
+  expect(after.overallScore).toBe(65);
 });

@@ -25,6 +25,7 @@ const {
   RubricExcelTemplateError,
   parseRubricDesignerFromExcelTemplate
 } = require('../services/rubricExcelTemplateParser.service');
+const { withLevelNames } = require('../services/rubricLevelNames');
 
 function sendError(res, statusCode, message) {
   return res.status(statusCode).json({
@@ -75,7 +76,7 @@ async function parseRubricTemplate(req, res) {
   }
 
   try {
-    if (isPdfUpload(file)) return res.json({ success: true, rubric: await importPdfRubric(file.buffer) });
+    if (isPdfUpload(file)) return res.json({ success: true, rubric: withLevelNames(await importPdfRubric(file.buffer)) });
 
     const ext = getUploadedFileExtension(file);
     if (!isSupportedRubricTemplateExtension(ext)) {
@@ -129,7 +130,7 @@ async function parseRubricTemplate(req, res) {
 
     return res.json({
       success: true,
-      rubric: formattedRubric
+      rubric: withLevelNames(formattedRubric)
     });
   } catch (err) {
     const statusCode = err && typeof err === 'object' && Number.isFinite(err.statusCode) ? err.statusCode : 500;

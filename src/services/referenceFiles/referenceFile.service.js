@@ -20,6 +20,7 @@ const { checkReferenceFile } = require('./fileCheck');
 const { processReferenceFile, resumeReferenceFiles, readStoredFile, referencesRoot } = require('./processing');
 const { runExtraction } = require('./extractRunner');
 const { convertTableToRubric, convertTextToRubric, RubricConversionError } = require('./rubricConvert');
+const { withLevelNames } = require('../rubricLevelNames');
 
 const fail = (status, code, message, extra = {}) => Object.assign(new Error(message), { statusCode: status, code, ...extra });
 const notFound = () => fail(404, 'NOT_FOUND', 'Not found.');
@@ -226,7 +227,7 @@ async function draftRubric(teacherId, id, { parse } = {}) {
     const { rubricDesigner, notes } = table || await convertTextToRubric(doc.text, { fallbackTitle, parse });
     logger.info({ message: 'Reference rubric drafted', code: 'REFERENCE_RUBRIC_DRAFTED', referenceFileId: String(doc._id), source: table ? 'table' : 'ai', criteria: rubricDesigner.criteria.length,
       levels: rubricDesigner.levels.length });
-    return { rubricDesigner, notes, hasExistingRubric: normalizeAssignmentRubric(assignment || {}).status !== 'absent' };
+    return { rubricDesigner: withLevelNames(rubricDesigner), notes, hasExistingRubric: normalizeAssignmentRubric(assignment || {}).status !== 'absent' };
   } catch (error) {
     if (!(error instanceof RubricConversionError)) throw error;
     logger.warn({ message: 'Reference rubric draft failed', code: error.code, referenceFileId: String(doc._id), issues: error.issues.length });
