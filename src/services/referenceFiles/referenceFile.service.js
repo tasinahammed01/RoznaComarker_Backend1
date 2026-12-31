@@ -13,7 +13,8 @@ const Assignment = require('../../models/assignment.model');
 const User = require('../../models/user.model');
 const logger = require('../../utils/logger');
 const { withActiveStatus } = require('../classLifecycle.service');
-const { ensureActivePlan, getLimit, bytesToMB } = require('../../middlewares/usage.middleware');
+const { bytesToMB, incrementUsage } = require('../../middlewares/usage.middleware');
+const ownedStorage = require('../ownedStorage.service');
 const { normalizeAssignmentRubric } = require('../assignmentRubric.service');
 const { LIMITS, ReferenceFileError, safeDisplayName } = require('./policy');
 const { checkReferenceFile } = require('./fileCheck');
@@ -82,11 +83,11 @@ function resumeInBackground() {
   return resuming;
 }
 
-async function reserveStorage(teacher, megabytes) {
-  const limit = getLimit(await ensureActivePlan(teacher), 'storageMB');
-  const reserved = limit === null ? { modifiedCount: 0 } : await User.updateOne({ _id: teacher._id,
-    $expr: { $lte: [{ $add: [{ $ifNull: ['$usage.storageMB', 0] }, megabytes] }, limit] } }, { $inc: { 'usage.storageMB': megabytes } });
-  if (!reserved.modifiedCount) throw fail(413, 'REFERENCE_FILE_STORAGE_FULL', 'Your storage is full. Free up space or upgrade your plan to add more files.');
+async function reserveStorage(teacher, bytes, megabytes) {
+  const hold = await ownedStorage.reserveStorage(teacher, bytes);
+  if (!hold) throw fail(413, 'REFERENCE_FILE_STORAGE_FULL', 'Your storage is full. Free up space or upgrade your plan to add more files.');
+  await incrementUsage(teacher._id, { storageMB: megabytes });
+  return hold;
 }
 const releaseStorage = (teacherId, megabytes) => (megabytes > 0 ? User.updateOne({ _id: teacherId },
   [{ $set: { 'usage.storageMB': { $max: [0, { $subtract: [{ $ifNull: ['$usage.storageMB', 0] }, megabytes] }] } } }], { updatePipeline: true }) : null);
@@ -123,7 +124,7 @@ async function uploadReferenceFile({ teacher, target, file, requestId, markedAsR
 
   // bytesToMB rounds to 0.01 MB, so a small file would count as 0: every file counts at least 0.01 MB.
   const megabytes = Math.max(0.01, bytesToMB(file.buffer.length));
-  await reserveStorage(teacher, megabytes);
+  const hold = await reserveStorage(teacher, file.buffer.length, megabytes);
   const filename = `${crypto.randomUUID()}${checked.extension}`;
   const absolute = path.join(referencesRoot(), filename);
   let fileDoc = null;
@@ -164,7 +165,7 @@ async function uploadReferenceFile({ teacher, target, file, requestId, markedAsR
       if (raced) return raced;
     }
     throw error;
-  }
+  } finally { await hold.release(); }
 }
 
 /** The files of a class, or of an assignment plus (read-only) the class files that also apply to it. */

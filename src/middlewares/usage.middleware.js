@@ -232,91 +232,43 @@ function enforceUsageLimit(metric, amountOrGetter) {
   };
 }
 
-function enforceStorageLimitFromUploadedFile() {
+/**
+ * Refuses the uploaded files when they do not fit in the storage that pays for them, and holds their space until the answer is sent.
+ * `teacherOf(req)`: the teacher whose class the files are for; without one, or when it finds nobody, the signed-in user's own storage pays.
+ */
+function enforceStorageLimitFromUploadedFiles({ teacherOf } = {}) {
   return async function storageLimitMiddleware(req, res, next) {
+    const files = Array.isArray(req.files) && req.files.length ? req.files : req.file ? [req.file] : [];
+    const refuse = (status, message, code) => {
+      for (const file of files) tryDeleteUploadedFile(file);
+      return code ? res.status(status).json({ success: false, code, message }) : sendError(res, status, message);
+    };
     try {
       const user = req.user;
-      if (!user) {
-        tryDeleteUploadedFile(req.file);
-        return sendError(res, 401, 'Unauthorized');
-      }
+      if (!user) return refuse(401, 'Unauthorized');
 
-      const planDoc = await ensureActivePlan(user);
-      req.plan = planDoc;
-
-      const file = req.file;
-      if (!file) return next();
-
-      const limit = getLimit(planDoc, 'storageMB');
-      if (limit === null) {
-        tryDeleteUploadedFile(file);
-        return sendError(res, 403, 'No active plan');
-      }
-
-      const fileMB = bytesToMB(file.size);
-      const current = getUsage(user, 'storageMB');
-
-      if (current + fileMB > limit) {
-        tryDeleteUploadedFile(file);
-        return sendError(res, 403, 'Limit exceeded: storage');
-      }
-
-      req.uploadSizeMB = fileMB;
-      return next();
-    } catch (err) {
-      tryDeleteUploadedFile(req.file);
-      return sendError(res, 500, 'Failed to validate storage limits');
-    }
-  };
-}
-
-function enforceStorageLimitFromUploadedFiles() {
-  return async function storageLimitMultiMiddleware(req, res, next) {
-    try {
-      const user = req.user;
-      if (!user) {
-        try {
-          const list = Array.isArray(req.files) ? req.files : [];
-          for (const f of list) tryDeleteUploadedFile(f);
-        } catch {
-          // ignore
-        }
-        return sendError(res, 401, 'Unauthorized');
-      }
-
-      const planDoc = await ensureActivePlan(user);
-      req.plan = planDoc;
-
-      const files = Array.isArray(req.files) ? req.files : [];
+      req.plan = await ensureActivePlan(user);
       if (!files.length) return next();
 
-      const limit = getLimit(planDoc, 'storageMB');
-      if (limit === null) {
-        for (const f of files) tryDeleteUploadedFile(f);
-        return sendError(res, 403, 'No active plan');
+      const storage = require('../services/ownedStorage.service');   // it uses this file too
+      const teacher = teacherOf ? await teacherOf(req) : null;
+      if (!teacher && getLimit(req.plan, 'storageMB') === null) return refuse(403, 'No active plan');
+      const hold = await storage.reserveStorage(teacher || user, files.reduce((sum, file) => sum + (Number(file.size) || 0), 0));
+      if (!hold) {
+        const { status, message, code } = storage.TEACHER_STORAGE_FULL;
+        return teacher ? refuse(status, message, code) : refuse(403, 'Limit exceeded: storage');
       }
+      // Not on 'close': after a lost connection the files may still be saved, and the hold ends by itself.
+      res.once('finish', hold.release);
 
-      const totalMB = files.reduce((sum, f) => sum + bytesToMB(f && f.size), 0);
-      const current = getUsage(user, 'storageMB');
-
-      if (current + totalMB > limit) {
-        for (const f of files) tryDeleteUploadedFile(f);
-        return sendError(res, 403, 'Limit exceeded: storage');
-      }
-
-      req.uploadSizeMB = totalMB;
+      req.uploadSizeMB = files.reduce((sum, file) => sum + bytesToMB(file.size), 0);
       return next();
-    } catch {
-      try {
-        const list = Array.isArray(req.files) ? req.files : [];
-        for (const f of list) tryDeleteUploadedFile(f);
-      } catch {
-        // ignore
-      }
-      return sendError(res, 500, 'Failed to validate storage limits');
+    } catch (err) {
+      return refuse(500, 'Failed to validate storage limits');
     }
   };
 }
+const enforceStorageLimitFromUploadedFile = enforceStorageLimitFromUploadedFiles;
 
 async function incrementUsage(userId, increments) {
   const inc = {};

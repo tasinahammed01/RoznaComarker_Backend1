@@ -210,11 +210,12 @@ describe('upload, status, list and remove', () => {
   });
 
   test('storage full: refused, nothing stored, usage unchanged', async () => {
-    await User.updateOne({ _id: teacher._id }, { $set: { 'usage.storageMB': 499.99 } });
+    await require('./helpers/fillStorage').fillStorage(teacher._id, 499.99);
     const res = await upload('classes', klass._id, await f.docx([SECRET], { extra: { 'word/media/noise.bin': crypto.randomBytes(100 * 1024) } }), 'outline.docx');
     expect([res.status, res.body.code]).toEqual([413, 'REFERENCE_FILE_STORAGE_FULL']);
     expect(await ReferenceFile.countDocuments()).toBe(0);
-    expect((await User.findById(teacher._id)).usage.storageMB).toBe(499.99);
+    expect((await User.findById(teacher._id)).usage?.storageMB || 0).toBe(0);
+    expect(await File.countDocuments({ uploadedBy: teacher._id })).toBe(1);   // the file that was there is untouched
   });
 
   test('assignment list shows its files and, read-only, the class files; remove is a soft delete and idempotent', async () => {

@@ -89,8 +89,7 @@ async function getMySubscription(req, res) {
     const providerStatus = user.paypalSubscriptionStatus || null;
     const referrals = user.role === 'teacher' ? await referralSummary(user) : null;
 
-    const ownedStorage = user.role === 'teacher' ? await calculateOwnedStorageUsage(user._id)
-      : { usedBytes: Math.round(Number(user.usage?.storageMB || 0) * 1024 * 1024), fileCount: 0 };
+    const ownedStorage = await calculateOwnedStorageUsage(user._id);
     const storage = buildStorageContract(ownedStorage.usedBytes, planDoc);
     return sendSuccess(res, {
       plan: publicAccountPlan(planDoc),

@@ -118,6 +118,8 @@ const userSchema = new mongoose.Schema(
       aiWorksheets: { type: Number, default: 0, min: 0 },
       storageMB: { type: Number, default: 0, min: 0 }
     },
+    // Space held by uploads that are being saved right now (ownedStorage.service.js reserveStorage). Never sent to a client.
+    storageHolds: { type: [{ _id: false, id: String, bytes: Number, until: Date }], default: undefined, select: false },
     photoURL: {
       type: String,
       trim: true

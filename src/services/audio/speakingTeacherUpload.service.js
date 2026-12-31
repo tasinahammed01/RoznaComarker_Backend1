@@ -25,6 +25,7 @@ const teacherUploads = require('../teacherUpload.service');
 const { withActiveStatus } = require('../classLifecycle.service');
 const speakingSubmission = require('./speakingSubmission.service');
 const processing = require('./processing');
+const { incrementUsage } = require('../../middlewares/usage.middleware');
 const logger = require('../../utils/logger');
 
 const CREDIT_BLOCK = 'INSUFFICIENT_ASSESSMENT_CREDITS';
@@ -217,7 +218,8 @@ async function save({ req, teacher, ctx, now = () => new Date() }) {
     }
 
     const megabytes = speakingSubmission.storageMBFor(upload.sizeBytes);
-    await speakingSubmission.reserveStorage(teacher, megabytes);
+    const hold = await speakingSubmission.reserveStorage(teacher, upload.sizeBytes);
+    await incrementUsage(teacher._id, { storageMB: megabytes });
     const undo = [() => speakingSubmission.releaseStorage(teacher._id, megabytes)];
     try {
       const file = await File.create({ originalName: `recording${upload.extension}`, filename: upload.filename, path: upload.storedPath,
@@ -273,7 +275,7 @@ async function save({ req, teacher, ctx, now = () => new Date() }) {
     } catch (error) {
       for (const step of undo.reverse()) await Promise.resolve().then(step).catch(() => {});
       throw error;
-    }
+    } finally { await hold.release(); }
   });
 }
 

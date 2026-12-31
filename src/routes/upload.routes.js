@@ -1,6 +1,7 @@
 const express = require('express');
 
 const uploadController = require('../controllers/upload.controller');
+const uploadService = require('../services/upload.service');
 
 const { verifyJwtToken } = require('../middlewares/jwtAuth.middleware');
 const { requireRole } = require('../middlewares/role.middleware');
@@ -58,7 +59,7 @@ router.post(
   body('assignmentId').isMongoId().withMessage('Invalid assignment id'),
   body('submissionId').optional().isMongoId().withMessage('Invalid submission id'),
   handleUploadValidationResult,
-  enforceStorageLimitFromUploadedFile(),
+  enforceStorageLimitFromUploadedFile({ teacherOf: uploadService.teacherOfAssignment }),
   uploadController.uploadOriginal
 );
 

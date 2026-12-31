@@ -23,7 +23,8 @@ const input = require('./teacherUploadInput.service');
 const { pendingAnalysisState } = require('./submissionAnalysisLifecycle.service');
 const { scheduleSubmissionAnalysis } = require('./assessmentRecovery.service');
 const { withActiveStatus } = require('./classLifecycle.service');
-const { ensureActivePlan, getLimit, bytesToMB } = require('../middlewares/usage.middleware');
+const { bytesToMB, incrementUsage } = require('../middlewares/usage.middleware');
+const ownedStorage = require('./ownedStorage.service');
 const logger = require('../utils/logger');
 
 const MAX_PAGES_PER_STUDENT = 20;
@@ -116,12 +117,10 @@ async function withTeacherLease(teacherId, fn) {
   finally { await Lease.updateOne({ _id: id, owner }, { $set: { until: new Date(0) } }).catch(() => {}); }
 }
 
-async function reserveStorage(teacher, totalMB) {
-  const plan = await ensureActivePlan(teacher);
-  const limit = getLimit(plan, 'storageMB');
-  const reserved = limit === null ? { modifiedCount: 0 } : await User.updateOne({ _id: teacher._id,
-    $expr: { $lte: [{ $add: [{ $ifNull: ['$usage.storageMB', 0] }, totalMB] }, limit] } }, { $inc: { 'usage.storageMB': totalMB } });
-  if (!reserved.modifiedCount) throw fail(413, 'Your storage is full. Free up space or upgrade your plan to upload more work.', 'STORAGE_LIMIT');
+async function reserveStorage(teacher, files) {
+  const hold = await ownedStorage.reserveStorage(teacher, files.reduce((sum, file) => sum + (Number(file.size) || 0), 0));
+  if (!hold) throw fail(413, 'Your storage is full. Free up space or upgrade your plan to upload more work.', 'STORAGE_LIMIT');
+  return hold;
 }
 const releaseStorage = (teacherId, totalMB) => totalMB > 0
   ? User.updateOne({ _id: teacherId }, [{ $set: { 'usage.storageMB': { $max: [0, { $subtract: [{ $ifNull: ['$usage.storageMB', 0] }, totalMB] }] } } }], { updatePipeline: true })
@@ -157,7 +156,7 @@ function analysisReset(ocrJobId, now) {
  */
 async function save({ req, teacher, assignmentId }) {
   const body = req.body || {};
-  let committed = false, storageMB = 0, persisted = [];
+  let committed = false, storageMB = 0, persisted = [], hold = null;
   try {
     const ctx = await ownedContext(teacher._id, assignmentId);
     const key = access.hash(input.requestKey(body.requestKey));
@@ -201,8 +200,9 @@ async function save({ req, teacher, assignmentId }) {
         if (credits.available < 1)
           throw fail(402, 'You have no assessment credits left. Add credits to upload more work.', 'INSUFFICIENT_CREDITS', { available: 0 });
       }
+      hold = await reserveStorage(teacher, files);
       storageMB = files.reduce((sum, file) => sum + bytesToMB(file.size), 0);
-      await reserveStorage(teacher, storageMB);
+      await incrementUsage(teacher._id, { storageMB });
       req.uploadOwner = { _id: teacher._id, role: 'teacher' };
       const stored = await require('../controllers/submission.controller').persistUploadedFiles(req, 'submissions', file => persisted.push(file));
       if (stored.error) throw fail(stored.error.statusCode || 400, stored.error.message, 'TEACHER_UPLOAD_STORE_FAILED');
@@ -255,11 +255,11 @@ async function save({ req, teacher, assignmentId }) {
     if (!committed) {
       await discardTemporaryUploads(req);
       if (persisted.length) await deleteStoredFiles(persisted).catch(() => {});
-      if (storageMB > 0 && error.code !== 'STORAGE_LIMIT') await releaseStorage(teacher._id, storageMB);
+      if (storageMB > 0) await releaseStorage(teacher._id, storageMB);
       if (error.code === 11000) throw fail(409, 'This upload was already saved.', 'TEACHER_UPLOAD_DUPLICATE');
     }
     throw error;
-  }
+  } finally { await hold?.release(); }
 }
 
 /**

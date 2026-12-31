@@ -12,7 +12,8 @@ const { assignmentType } = require('../config/assignmentCapabilities');
 const { freeTrialOn, readSettings } = require('../config/freeTrial');
 const { removeUpload, isTrialFile, MAX_MB, MAX_PAGES } = require('../middlewares/freeTrialUpload.middleware');
 const { normalizedIp } = require('../middlewares/rateLimit.middleware');
-const { ensureActivePlan, getLimit, bytesToMB } = require('../middlewares/usage.middleware');
+const { bytesToMB, incrementUsage } = require('../middlewares/usage.middleware');
+const ownedStorage = require('../services/ownedStorage.service');
 const recovery = require('../services/assessmentRecovery.service');
 const { pendingAnalysisState } = require('../services/submissionAnalysisLifecycle.service');
 const { withActiveStatus } = require('../services/classLifecycle.service');
@@ -81,8 +82,7 @@ async function payableDemo(settings) {
     logger.warn({ event: 'free_trial_unavailable', reason: 'demo_credits' });
     throw slots.full();
   }
-  const storageLimit = getLimit(await ensureActivePlan(demo.owner), 'storageMB');
-  if (storageLimit === null || Number(demo.owner.usage?.storageMB || 0) + MAX_MB > storageLimit) throw unavailable('demo_storage');
+  if (!await ownedStorage.hasRoomFor(demo.owner, MAX_MB * 1024 * 1024)) throw unavailable('demo_storage');
   return demo;
 }
 
@@ -215,15 +215,15 @@ const submit = endpoint('submit', async (req, res) => {
   file.gptSourcePreflight = await source.checkPages(await source.pagesFor(file), sourceOf(trial, req.demo), { run: false });
   if (!(await runs.textFits(file.gptSourcePreflight.bindings, settings.maxInputWords))) throw runs.tooLong();
   const submissionId = new mongoose.Types.ObjectId(), ocrJobId = new mongoose.Types.ObjectId().toString(), now = new Date(), megabytes = bytesToMB(file.size);
-  let stored = null, storage = false, used = false;
+  let stored = null, storage = false, used = false, hold = null;
   await runs.takePlace({ submissionId, max: settings.maxRunning, now });
   try {
     await runs.useSlot(trial, { submissionId, retentionDays: settings.retentionDays, now });
     used = true;
-    const limit = getLimit(await ensureActivePlan(owner), 'storageMB');
-    storage = limit !== null && Boolean((await User.updateOne({ _id: owner._id,
-      $expr: { $lte: [{ $add: [{ $ifNull: ['$usage.storageMB', 0] }, megabytes] }, limit] } }, { $inc: { 'usage.storageMB': megabytes } })).modifiedCount);
-    if (!storage) throw unavailable('demo_storage');
+    hold = await ownedStorage.reserveStorage(owner, file.size);
+    if (!hold) throw unavailable('demo_storage');
+    await incrementUsage(owner._id, { storageMB: megabytes });
+    storage = true;
     req.uploadOwner = { _id: owner._id, role: 'teacher' };
     const saved = await require('./submission.controller').persistUploadedFiles(req, 'submissions', doc => { stored = doc; });
     if (saved.error) throw unavailable('file_not_saved');
@@ -242,7 +242,7 @@ const submit = endpoint('submit', async (req, res) => {
     if (used) await runs.returnSlot(trial, submissionId);
     await runs.leavePlace(submissionId);
     throw error;
-  }
+  } finally { await hold?.release(); }
   req.file = null; // saved: no later problem may remove it
   recovery.scheduleSubmissionAnalysis(submissionId, ocrJobId);
   res.status(202).json({ success: true, data: { status: 'processing', token: req.get('X-Trial-Token') } });

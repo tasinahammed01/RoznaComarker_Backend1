@@ -196,7 +196,7 @@ describe('no paid call without a valid reserved slot', () => {
   });
   test.each(doors)('%s: no room left to store files is found out before the upload', async (_name, door) => {
     const who = await visitor();
-    await User.updateOne({ _id: demo.teacher.user._id }, { $set: { 'usage.storageMB': 495 } });
+    await require('./helpers/fillStorage').fillStorage(demo.teacher.user._id, 495);
     expect(answered(await door(who, await photo()))).toEqual([503, 'TRIAL_UNAVAILABLE']);
     expect(paid()).toEqual(NOTHING);
     expect(storedUploads()).toEqual([]);

@@ -62,7 +62,6 @@ const {
 } = require("./middlewares/upload.middleware");
 const {
   enforceStorageLimitFromUploadedFile,
-  enforceStorageLimitFromUploadedFiles,
 } = require("./middlewares/usage.middleware");
 
 const swaggerUi = require("swagger-ui-express");
@@ -279,7 +278,6 @@ app.post(
     }
     return next();
   },
-  enforceStorageLimitFromUploadedFiles(),
   (req, res, next) => {
     req.params = req.params || {};
     req.params.assignmentId =

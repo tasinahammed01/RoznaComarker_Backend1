@@ -392,3 +392,12 @@ describe('guest feedback links', () => {
     expect((await open(uploaded, access.issueToken().token)).status).toBe(410);
   });
 });
+
+test('no storage left: the upload is refused, nothing is stored and the existing file stays', async () => {
+  await require('./helpers/fillStorage').fillStorage(teacher._id, 500);
+  const before = storedCount();
+  const res = await upload();
+  expect([res.status, res.body.code]).toEqual([413, 'STORAGE_LIMIT']);
+  expect([await Submission.countDocuments(), await File.countDocuments(), storedCount()]).toEqual([0, 1, before]);
+  expect((await User.findById(teacher._id).select('+storageHolds').lean()).storageHolds || []).toEqual([]);
+});

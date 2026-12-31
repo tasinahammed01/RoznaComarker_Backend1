@@ -13,7 +13,8 @@ const uploads = require('./submission.controller');
 const accounting = require('../services/assessmentCreditRouter.service');
 const { pendingAnalysisState } = require('../services/submissionAnalysisLifecycle.service');
 const { scheduleSubmissionAnalysis } = require('../services/assessmentRecovery.service');
-const { ensureActivePlan, getLimit, bytesToMB } = require('../middlewares/usage.middleware');
+const { bytesToMB, incrementUsage } = require('../middlewares/usage.middleware');
+const { reserveStorage, TEACHER_STORAGE_FULL } = require('../services/ownedStorage.service');
 const { showMarksToStudent, redactStudentMarks, suggestionsHidden } = require('../services/assignmentAccessPolicy.service');
 const studentIdentity = require('../services/studentTeacherIdentity.service');
 const email = require('../services/email.service');
@@ -25,7 +26,19 @@ const ok = (res, data) => res.json({ success: true, data });
 // Essay similarity notice (config/essaySimilarityNotice.js): stored only when the upload page showed this exact version and the feature is on.
 const similarityNoticeFields = body => require('../config/essaySimilarityNotice').noticeFields(body, { enabled: require('../services/similarity/policy').similarityEnabled() });
 
+/** Takes the space of the uploaded files in the teacher's storage, or refuses. clean() ends the hold. */
+async function reserveFor(req, owner) {
+  const totalMB = req.files.reduce((sum, file) => sum + bytesToMB(file.size), 0);
+  req.guestStorageHold = await reserveStorage(owner, req.files.reduce((sum, file) => sum + (Number(file.size) || 0), 0));
+  if (!req.guestStorageHold) throw access.fail(TEACHER_STORAGE_FULL.status, TEACHER_STORAGE_FULL.message, TEACHER_STORAGE_FULL.code);
+  await incrementUsage(owner._id, { storageMB: totalMB });
+  req.guestStorageReservation = { ownerId: owner._id, totalMB };
+}
 async function clean(req, documents = []) {
+  if (req.guestStorageHold && !req.guestPreserveUncertainFiles) {
+    const hold = req.guestStorageHold; req.guestStorageHold = null;
+    await hold.release();
+  }
   if (req.guestRevisionLease) {
     const lease = req.guestRevisionLease; req.guestRevisionLease = null;
     await Submission.updateOne({ _id: req.params.submissionId, 'guestRevisionLease.owner': lease }, { $unset: { guestRevisionLease: 1 } });
@@ -152,13 +165,7 @@ const revise = endpoint(async (req, res) => {
   }
   const credit = await accounting.canRunAssessment({ teacherUserId: owner._id, assignmentId: assignment._id, user: owner });
   if (!credit.allowed) throw access.fail(403, 'Your teacher has no assessment credits available.', 'INSUFFICIENT_ASSESSMENT_CREDITS');
-  const totalMB = req.files.reduce((sum, file) => sum + bytesToMB(file.size), 0);
-  const limit = getLimit(await ensureActivePlan(owner), 'storageMB');
-  if (limit === null) throw access.fail(403, 'Your teacher cannot receive more uploads right now.');
-  const reserved = await User.updateOne({ _id: owner._id,
-    $expr: { $lte: [{ $add: [{ $ifNull: ['$usage.storageMB', 0] }, totalMB] }, limit] } }, { $inc: { 'usage.storageMB': totalMB } });
-  if (!reserved.modifiedCount) throw access.fail(403, 'Your teacher cannot receive more uploads right now.');
-  req.guestStorageReservation = { ownerId: owner._id, totalMB };
+  await reserveFor(req, owner);
   req.uploadOwner = { _id: owner._id, role: 'teacher' }; req.guestPersistedFiles = [];
   const json = res.json.bind(res);
   res.json = async body => {
@@ -239,20 +246,10 @@ const submit = endpoint(async (req, res) => {
   }
   const credit = await accounting.canRunAssessment({ teacherUserId: owner._id, assignmentId: assignment._id, user: owner });
   if (!credit.allowed) throw access.fail(403, 'Your teacher has no assessment credits available. Please contact your teacher.', 'INSUFFICIENT_ASSESSMENT_CREDITS');
-  const totalMB = req.files.reduce((sum, f) => sum + bytesToMB(f.size), 0);
-  const plan = await ensureActivePlan(owner);
-  const storageLimit = getLimit(plan, 'storageMB');
-  if (storageLimit === null || Number(owner.usage?.storageMB || 0) + totalMB > storageLimit) {
-    throw access.fail(403, 'Your teacher cannot receive more uploads right now.');
-  }
   const issued = access.issueToken();
   const id = new mongoose.Types.ObjectId();
   const link = access.returnUrl(id, issued.token); // validate configuration before persistence
-  const reserved = await User.updateOne({ _id: owner._id,
-    $expr: { $lte: [{ $add: [{ $ifNull: ['$usage.storageMB', 0] }, totalMB] }, storageLimit] } },
-  { $inc: { 'usage.storageMB': totalMB } });
-  if (!reserved.modifiedCount) throw access.fail(403, 'Your teacher cannot receive more uploads right now.');
-  req.guestStorageReservation = { ownerId: owner._id, totalMB };
+  await reserveFor(req, owner);
   // Storage belongs to the real assignment owner; no guest User or Firebase UID.
   req.uploadOwner = { _id: owner._id, role: 'teacher' };
   req.guestPersistedFiles = [];
@@ -291,6 +288,7 @@ const submit = endpoint(async (req, res) => {
   // Once committed, upload cleanup must never remove the assessment's source files.
   req.guestCommitted = true;
   req.files = [];
+  await req.guestStorageHold.release(); req.guestStorageHold = null;
   if (correctionShadowStagingHook.enabled()) correctionShadowStagingHook.trackResponse(created._id, created.ocrJobId, res);
   scheduleSubmissionAnalysis(created._id, created.ocrJobId);
   // Only the unique insert winner reaches this accepted-submission boundary.

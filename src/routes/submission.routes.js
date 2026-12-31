@@ -144,7 +144,6 @@ router.post(
     return next();
   },
   enforceImagePreflight,
-  enforceStorageLimitFromUploadedFiles(),
   submissionController.submitByQrToken
 );
 
@@ -242,7 +241,6 @@ router.post(
     return next();
   },
   enforceImagePreflight,
-  enforceStorageLimitFromUploadedFiles(),
   submissionController.submitByAssignmentId
 );
 

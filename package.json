@@ -28,6 +28,7 @@
     "report:rubric-marks": "node scripts/reportRubricMarks.js",
     "report:rubric-points": "node scripts/reportRubricPoints.js",
     "report:suggestion-messages": "node scripts/reportSuggestionMessages.js",
+    "report:teacher-storage": "node scripts/teacherStorageReport.js",
     "report:unsent-emails": "node scripts/reportUnsentEmails.js",
     "free-trial:setup": "node scripts/setupFreeTrialDemo.js",
     "free-trial:cleanup": "node scripts/cleanupFreeTrials.js",

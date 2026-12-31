@@ -289,16 +289,23 @@ describe('refusals of the file itself (nothing kept, nothing reserved)', () => {
     await expectNothingKept();
   });
 
-  test('the student\'s storage is full: 413, nothing kept and usage unchanged', async () => {
-    await User.updateOne({ _id: f.student.user._id }, { $set: { 'usage.storageMB': 499.99 } });
+  test('the teacher\'s storage is full: 403, nothing kept and usage unchanged', async () => {
+    await require('./helpers/fillStorage').fillStorage(f.teacher.user._id, 499.99);
     const res = await upload();
-    expect(res.status).toBe(413);
-    expect(res.body.code).toBe('SPEAKING_STORAGE_FULL');
+    expect(res.status).toBe(403);
+    expect(res.body.code).toBe('TEACHER_STORAGE_FULL');
     await settle();
     expect(await AudioRecording.countDocuments()).toBe(0);
     expect(await File.countDocuments({ type: 'audio' })).toBe(0);
     expect(audioFiles()).toEqual([]);
-    expect(await storageMB(f.student.user._id)).toBeCloseTo(499.99, 6);
+    expect(await storageMB(f.student.user._id)).toBe(0);
+  });
+
+  test('the student\'s own full storage does not stop class work', async () => {
+    await User.updateOne({ _id: f.student.user._id }, { $set: { 'usage.storageMB': 9999 } });
+    await require('./helpers/fillStorage').fillStorage(f.student.user._id, 500, 'student');
+    expect((await upload()).status).toBe(201);
+    await settle();
   });
 });
 
@@ -486,11 +493,11 @@ describe('the essay recovery worker never selects an audio submission', () => {
 });
 
 describe('storage accounting', () => {
-  test('owned storage counts the audio for the student and for the class teacher', async () => {
+  test('owned storage counts the audio for the class teacher only', async () => {
     const { file } = await makeAudioSubmission(f);
     const forStudent = await calculateOwnedStorageUsage(f.student.user._id);
     const forTeacher = await calculateOwnedStorageUsage(f.teacher.user._id);
-    expect(forStudent).toMatchObject({ usedBytes: file.sizeBytes, fileCount: 1 });
+    expect(forStudent).toMatchObject({ usedBytes: 0, fileCount: 0 });
     expect(forTeacher).toMatchObject({ usedBytes: file.sizeBytes, fileCount: 1 });
     expect(await calculateOwnedStorageUsage(f.otherTeacher.user._id)).toMatchObject({ usedBytes: 0, fileCount: 0 });
   });

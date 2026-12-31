@@ -537,6 +537,16 @@ test('assignment disabled during image preflight is checked again before persist
   expect(await File.countDocuments()).toBe(0);
   expect(dispatch).not.toHaveBeenCalled();
 });
+test('the teacher has no storage left: refused with a plain message, nothing is stored and nothing is deleted', async () => {
+  await require('./helpers/fillStorage').fillStorage(teacher._id, 500);
+  const filesBefore = fs.existsSync(root) ? fs.readdirSync(root).sort() : [];
+  const res = await send();
+  expect([res.status, res.body.code]).toEqual([403, 'TEACHER_STORAGE_FULL']);
+  expect(await Submission.countDocuments()).toBe(0);
+  expect(await File.countDocuments()).toBe(1);
+  expect(fs.readdirSync(root).sort()).toEqual(filesBefore);
+  expect((await User.findById(teacher._id).select('+storageHolds').lean()).storageHolds || []).toEqual([]);
+});
 test('a second-file persistence failure cleans partial File records, bytes and storage reservation', async () => {
   const before = (await User.findById(teacher._id)).usage.storageMB;
   const filesBefore = fs.existsSync(root) ? fs.readdirSync(root).sort() : [];

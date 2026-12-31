@@ -3,7 +3,7 @@
 // - Before the file is read (prepareStudentUpload): an Idempotency-Key, an active speaking assignment in an active class, an active membership,
 //   the plan's submission limit (first upload only), the replacement rule, and a courtesy check that the owning teacher still has speech-to-text
 //   minutes (read-only; the worker's reservation stays the real guard).
-// - After the file passed the upload checks (commitStudentUpload): storage is reserved atomically against the student's quota, then the File,
+// - After the file passed the upload checks (commitStudentUpload): space is held in the teacher's storage, then the File,
 //   the AudioRecording and the Submission are created (or the submission is pointed at the new recording) and transcription is queued.
 //   Every failure after the reservation undoes what was done and releases the storage; the uncommitted file is deleted by the upload middleware.
 // - Replacement: allowed before the due date and before marking (no feedback on the submission). The old recording's transcription is
@@ -23,6 +23,7 @@ const User = require('../../models/user.model');
 const logger = require('../../utils/logger');
 const { withActiveStatus } = require('../classLifecycle.service');
 const { ensureActivePlan, getLimit, incrementUsage } = require('../../middlewares/usage.middleware');
+const ownedStorage = require('../ownedStorage.service');
 const { readLimits, MIN_DURATION_SECONDS } = require('./policy');
 const { resolveStoredAudioPath } = require('./storage');
 const { effectiveMaxRecordingSeconds } = require('./speakingAssignment');
@@ -171,11 +172,11 @@ async function prepareStudentUpload({ user, assignmentId, requestId, env = proce
 }
 
 // ---- Storage ------------------------------------------------------------------------------------------------------------------------------
-async function reserveStorage(user, megabytes) {
-  const limit = getLimit(await ensureActivePlan(user), 'storageMB');
-  const reserved = limit === null ? { modifiedCount: 0 } : await User.updateOne({ _id: user._id,
-    $expr: { $lte: [{ $add: [{ $ifNull: ['$usage.storageMB', 0] }, megabytes] }, limit] } }, { $inc: { 'usage.storageMB': megabytes } });
-  if (!reserved.modifiedCount) throw fail(413, 'SPEAKING_STORAGE_FULL', 'Your storage is full. Free up space and upload the recording again.');
+/** A teacher's own upload. */
+async function reserveStorage(teacher, bytes) {
+  const hold = await ownedStorage.reserveStorage(teacher, bytes);
+  if (!hold) throw fail(413, 'SPEAKING_STORAGE_FULL', 'Your storage is full. Free up space and upload the recording again.');
+  return hold;
 }
 const releaseStorage = (userId, megabytes) => (userId && megabytes > 0 ? User.updateOne({ _id: userId },
   [{ $set: { 'usage.storageMB': { $max: [0, { $subtract: [{ $ifNull: ['$usage.storageMB', 0] }, megabytes] }] } } }], { updatePipeline: true }) : null);
@@ -201,7 +202,10 @@ async function discardRecording(recording) {
 async function commitStudentUpload({ user, context, upload, now = () => new Date() }) {
   const { assignment, classDoc, existing, requestId } = context;
   const megabytes = storageMBFor(upload.sizeBytes);
-  await reserveStorage(user, megabytes);
+  const teacher = await User.findById(assignment.teacher);
+  const hold = teacher && await ownedStorage.reserveStorage(teacher, upload.sizeBytes);
+  if (!hold) throw fail(ownedStorage.TEACHER_STORAGE_FULL.status, ownedStorage.TEACHER_STORAGE_FULL.code, ownedStorage.TEACHER_STORAGE_FULL.message);
+  await incrementUsage(user._id, { storageMB: megabytes });
   const undo = [() => releaseStorage(user._id, megabytes)];
   try {
     const file = await File.create({ originalName: `recording${upload.extension}`, filename: upload.filename, path: upload.storedPath,
@@ -253,7 +257,7 @@ async function commitStudentUpload({ user, context, upload, now = () => new Date
   } catch (error) {
     for (const step of undo.reverse()) await Promise.resolve().then(step).catch(() => {});
     throw error;
-  }
+  } finally { await hold.release(); }
 }
 
 // ---- Reads and actions by submission id ---------------------------------------------------------------------------------------------------

@@ -23,7 +23,8 @@ const AudioRecording = require('../../models/AudioRecording');
 const File = require('../../models/File');
 const access = require('../guestAccess.service');
 const accounting = require('../assessmentCreditRouter.service');
-const { ensureActivePlan, getLimit } = require('../../middlewares/usage.middleware');
+const { incrementUsage } = require('../../middlewares/usage.middleware');
+const { reserveStorage } = require('../ownedStorage.service');
 const { withActiveStatus } = require('../classLifecycle.service');
 const { readLimits } = require('./policy');
 const { effectiveMaxRecordingSeconds } = require('./speakingAssignment');
@@ -94,14 +95,12 @@ async function commit({ context, body, upload, now = () => new Date() }) {
   const credit = await accounting.canRunAssessment({ teacherUserId: owner._id, assignmentId: assignment._id, user: owner });
   if (!credit.allowed) throw fail(403, 'Your teacher has no assessment credits available. Please contact your teacher.', 'INSUFFICIENT_ASSESSMENT_CREDITS');
   const megabytes = speakingSubmission.storageMBFor(upload.sizeBytes);
-  const storageLimit = getLimit(await ensureActivePlan(owner), 'storageMB');
-  if (storageLimit === null) throw teacherFull();
   const issued = access.issueToken();
   const id = new mongoose.Types.ObjectId();
   const link = access.speakingReturnUrl(id, issued.token);   // the frontend URL is validated before anything is stored
-  const reserved = await User.updateOne({ _id: owner._id, $expr: { $lte: [{ $add: [{ $ifNull: ['$usage.storageMB', 0] }, megabytes] }, storageLimit] } },
-    { $inc: { 'usage.storageMB': megabytes } });
-  if (!reserved.modifiedCount) throw teacherFull();
+  const hold = await reserveStorage(owner, upload.sizeBytes);
+  if (!hold) throw teacherFull();
+  await incrementUsage(owner._id, { storageMB: megabytes });
   const undo = [() => speakingSubmission.releaseStorage(owner._id, megabytes)];
   const undoAll = async () => { for (const step of undo.reverse()) await Promise.resolve().then(step).catch(() => {}); };
   try {
@@ -143,7 +142,7 @@ async function commit({ context, body, upload, now = () => new Date() }) {
   } catch (error) {
     await undoAll();
     throw error;
-  }
+  } finally { await hold.release(); }
   processing.kickAudioWorker();
   logger.info({ event: 'speaking_guest_submission_created', submissionId: String(id), sizeBytes: upload.sizeBytes, durationSeconds: Math.round(upload.durationSeconds) });
   await notifyTeacher({ owner, assignment, classDoc, submissionId: id, displayName: guest.displayName });

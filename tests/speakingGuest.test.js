@@ -278,14 +278,14 @@ describe('a guest uploads a recording', () => {
   });
 
   test('the teacher\'s storage full: refused, nothing kept, the teacher\'s storage unchanged', async () => {
-    await User.updateOne({ _id: f.teacher.user._id }, { $set: { 'usage.storageMB': 1e9 } });
+    await require('./helpers/fillStorage').fillStorage(f.teacher.user._id, 1e6);
     const res = await submit();
     expect(res.status).toBe(403);
     expect(res.body.code).toBe('TEACHER_STORAGE_FULL');
     await settle();
     expect(await AudioRecording.countDocuments()).toBe(0);
     expect(audioFiles()).toEqual([]);
-    expect(await storageMB(f.teacher.user._id)).toBe(1e9);
+    expect(await storageMB(f.teacher.user._id)).toBe(0);
   });
 
   test('the speaking upload route refuses an essay assignment', async () => {

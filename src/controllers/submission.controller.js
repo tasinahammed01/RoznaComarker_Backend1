@@ -32,6 +32,7 @@ const { createNotification } = require('../services/notification.service');
 const logger = require('../utils/logger');
 
 const { bytesToMB, ensureActivePlan, getLimit, incrementUsage } = require('../middlewares/usage.middleware');
+const ownedStorage = require('../services/ownedStorage.service');
 const { getPublicApiUrl, buildPublicUploadUrl } = require('../utils/publicApiUrl');
 const { showMarksToStudent, redactStudentMarks, suggestionsHidden } = require('../services/assignmentAccessPolicy.service');
 const { submissionForStudent: submissionWithoutTeacher, ocrCorrectionsForStudent } = require('../services/studentTeacherIdentity.service');
@@ -538,7 +539,7 @@ async function upsertSubmission(args) {
       await cleanupUnpersistedRequestFiles(req);return sendError(res,409,'Your upload is saved and is still being processed.');
     }
     return await upsertSubmissionLocked(args);
-  }finally{await Lease.updateOne({_id:id,owner},{$set:{until:new Date(0)},$unset:{owner:1}});}
+  }finally{await req.storageHold?.release();await Lease.updateOne({_id:id,owner},{$set:{until:new Date(0)},$unset:{owner:1}});}
 }
 async function upsertSubmissionLocked({ req, res, assignment, qrToken }) {
   const submissionStartedAt = Date.now();
@@ -605,6 +606,20 @@ async function upsertSubmissionLocked({ req, res, assignment, qrToken }) {
     if (isLate && assignment.allowLateResubmission !== true) {
       return sendError(res, 403, 'Deadline passed');
     }
+  }
+
+  // Class work is stored in the teacher's storage. A guest's new draft has its space already (guestSubmission.controller).
+  if (!guestRevision) {
+    const uploaded = Array.isArray(req.files) && req.files.length ? req.files : [req.file].filter(Boolean);
+    const owner = await User.findById(classDoc.teacher);
+    const hold = owner && await ownedStorage.reserveStorage(owner, uploaded.reduce((sum, file) => sum + (Number(file.size) || 0), 0));
+    if (!hold) {
+      await cleanupUnpersistedRequestFiles(req);
+      const { status: refused, message, code } = ownedStorage.TEACHER_STORAGE_FULL;
+      return sendError(res, refused, message, code);
+    }
+    req.storageHold = hold;   // released by upsertSubmission
+    req.uploadSizeMB = uploaded.reduce((sum, file) => sum + bytesToMB(file.size), 0);
   }
 
   const contentIdentity = await fileContentIdentity(req);

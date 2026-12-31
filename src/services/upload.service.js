@@ -8,6 +8,7 @@ const Assignment = require('../models/assignment.model');
 const Class = require('../models/class.model');
 const Membership = require('../models/membership.model');
 const Submission = require('../models/Submission');
+const User = require('../models/user.model');
 
 const { ApiError } = require('../middlewares/error.middleware');
 
@@ -41,6 +42,15 @@ async function getAssignmentOrThrow(assignmentId) {
   }
 
   return { assignment, classDoc };
+}
+
+/** The teacher whose storage takes this student's upload; null leaves the refusal to the upload itself (no such assignment, not a member). */
+async function teacherOfAssignment(req) {
+  try {
+    const { classDoc } = await getAssignmentOrThrow(req.body?.assignmentId);
+    await assertStudentMembershipOrThrow(req.user._id, classDoc._id);
+    return await User.findById(classDoc.teacher);
+  } catch (error) { if (error instanceof ApiError) return null; throw error; }
 }
 
 async function assertStudentMembershipOrThrow(studentId, classId) {
@@ -188,6 +198,7 @@ function getAbsolutePathForStoredFile(folder, filename) {
 }
 
 module.exports = {
+  teacherOfAssignment,
   getUploadsRoot,
   toStoredPath,
   getAbsolutePathForStoredFile,
